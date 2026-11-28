@@ -25,6 +25,11 @@ describe('#1679 D369 — no refetch on focus', () => {
   it.each(['joint-display', 'joint-display-pin-facts'])('the view’s %s read', key => {
     expect(queryOptions(view, key)).toMatch(/refetchOnWindowFocus: false/)
   })
+  // The guided flow (D316) shares the view's compute key, so its observer alone would bring the
+  // refetch back for the view's read too; its Listing is the heaviest read of all (2026-11-24e).
+  it.each(['joint-display', 'joint-display-listing'])('the guided flow’s %s read', key => {
+    expect(queryOptions(src('components/canvas/joint-display/GuidedFlow.tsx'), key)).toMatch(/refetchOnWindowFocus: false/)
+  })
   it('the misfit counts (`useMisfitReads`)', () => {
     expect(queryOptions(src('components/canvas/joint-display/useMisfitReads.ts'), 'joint-display-cases'))
       .toMatch(/refetchOnWindowFocus: false/)

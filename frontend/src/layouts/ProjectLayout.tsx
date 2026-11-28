@@ -13,6 +13,8 @@ import KeyboardHelpDialog from '@/components/KeyboardHelpDialog'
 import { detectWorkspace } from './workspace'
 import { deriveBreadcrumbs } from './breadcrumbs'
 import { scratchpadContextHint } from '@/lib/scratchpad-context'
+import { documentTitle, projectPageTitle } from '@/lib/page-title'
+import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 // Toaster moved to App.tsx
 
 export type { BreadcrumbSegment } from './breadcrumbs'
@@ -29,6 +31,9 @@ export interface ProjectLayoutContext {
   /** The `?` dialog. Exposed so a dense keyboard surface can POINT at it —
    *  the key is global, but nothing on the page said so (#663). */
   openKeyboardHelp: () => void
+  /** The Export dialog — the ONE door to a project export and its choices (#1754:
+   *  the Overview's button exported a .mmproject itself, always with recordings). */
+  openExport: () => void
   isCodebookOpen: boolean
   isMemosOpen: boolean
   setBreadcrumbLabel: (label: string) => void
@@ -136,6 +141,9 @@ export default function ProjectLayout() {
     enabled: !isNaN(projectId),
   })
 
+  // #1770 (F-7): the window names the page and the project, not only the app.
+  useDocumentTitle(documentTitle(projectPageTitle(location.pathname), project?.name))
+
   const activeWorkspace = detectWorkspace(location.pathname)
   const isCompact = detectCompact(location.pathname)
 
@@ -204,6 +212,7 @@ export default function ProjectLayout() {
   const openMemos = useCallback(() => { bringToFront(setMemosZ); setIsMemosOpen(true) }, [bringToFront])
   const closeMemos = useCallback(() => setIsMemosOpen(false), [])
   const openKeyboardHelp = useCallback(() => setIsKeyboardHelpOpen(true), [])
+  const openExport = useCallback(() => setIsExportOpen(true), [])
 
   // Global keyboard shortcuts: Cmd+K → search, ? → keyboard help
   useEffect(() => {
@@ -234,10 +243,11 @@ export default function ProjectLayout() {
     openMemos,
     closeMemos,
     openKeyboardHelp,
+    openExport,
     isCodebookOpen,
     isMemosOpen,
     setBreadcrumbLabel,
-  }), [project, projectId, isCompact, openSearch, openCodebook, closeCodebook, openMemos, closeMemos, openKeyboardHelp, isCodebookOpen, isMemosOpen, setBreadcrumbLabel])
+  }), [project, projectId, isCompact, openSearch, openCodebook, closeCodebook, openMemos, closeMemos, openKeyboardHelp, openExport, isCodebookOpen, isMemosOpen, setBreadcrumbLabel])
 
   return (
     <div className="h-screen flex flex-col">
@@ -351,6 +361,7 @@ export default function ProjectLayout() {
         onOpenChange={setIsExportOpen}
         projectId={projectId}
         projectName={project?.name}
+        datasetCount={project?.dataset_count}
       />
 
       <KeyboardHelpDialog

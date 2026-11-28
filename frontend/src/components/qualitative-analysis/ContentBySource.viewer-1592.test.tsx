@@ -89,6 +89,7 @@ function renderReader(source: string) {
           observations={[{ id: 9, name: 'Playground' }] as never}
           selectedSourceId={source} onSourceSelect={() => {}} source="all"
           coderLens={null} viewerId={ALICE} blind={false}
+          lensCodeIds={new Set(CODES.map(c => c.id))}  // #1758: every code ticked
           onCodeChange={() => {}}
         />
       </MemoryRouter>

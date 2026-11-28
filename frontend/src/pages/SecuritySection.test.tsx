@@ -40,3 +40,20 @@ describe('SecuritySection — the recovery-key hint (#1120)', () => {
     expect(hint).not.toHaveTextContent(/new machine/i)
   })
 })
+
+/**
+ * #1739 (the 2026-11-20 audit's A1-4): "Your database is encrypted" stood alone,
+ * while every merge or overwrite leaves a full, unencrypted `.mmproject` safety copy
+ * in the backup folder — the project's transcripts, participants and memos, kept
+ * until deleted. The sentence beside the claim now names what it does not cover.
+ */
+describe('SecuritySection — what the encryption does not cover (#1739)', () => {
+  it('says the safety copies, documents and recordings are not encrypted', () => {
+    render(<SecuritySection />)
+
+    const claim = screen.getByText(/Your database is encrypted on this device/)
+    expect(claim).toHaveTextContent(/safety copies/)
+    expect(claim).toHaveTextContent(/documents and recordings/)
+    expect(claim).toHaveTextContent(/are not encrypted\./)
+  })
+})

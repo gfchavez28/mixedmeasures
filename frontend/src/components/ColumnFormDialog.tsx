@@ -422,9 +422,19 @@ export function ColumnFormDialog({
                       <Loader2 className="w-3 h-3 animate-spin" /> Validating...
                     </span>
                   )}
-                  {!previewLoading && preview?.valid && (
+                  {/* #1781 (CB-9): "Valid" only when the formula can also RUN —
+                      it once sat above "could not be evaluated", two answers at once. */}
+                  {!previewLoading && preview?.valid && !preview.evaluation_error && (
                     <span className="text-xs text-green-600 dark:text-green-400 flex items-center gap-1">
                       <CheckCircle2 className="w-3 h-3" /> Valid
+                    </span>
+                  )}
+                  {!previewLoading && preview?.valid && preview.evaluation_error && (
+                    <span
+                      className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1"
+                      data-testid="formula-evaluation-error"
+                    >
+                      <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" /> {preview.evaluation_error}
                     </span>
                   )}
                   {/* #1368 — the server's sentences, not a count of them: "(1 warning)"

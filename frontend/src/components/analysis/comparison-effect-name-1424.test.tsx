@@ -51,7 +51,8 @@ describe('#1424 — an effect-size type this client does not know is never calle
   it('the strip calls it "ES", not d', () => {
     const { container } = render(<ComparisonTestStrip rows={[row(unknown, GROUPS_2)]} sigLevels={SIG} />)
     expect(container.textContent).toContain('ES = 0.60')
-    expect(container.textContent).not.toContain('d = 0.60')
+    // Either spelling of d — #1782 put a basis after it, which a bare 'd = 0.60' never matches.
+    expect(container.textContent).not.toMatch(/\bd(?: \([^)]*\))? = 0\.60/)
   })
 
   it('the table heads it "ES" and titles it "effect size", not d / Cohen’s d', () => {
@@ -109,12 +110,13 @@ describe('r3-9 — the two-group header names what its columns hold', () => {
     const mw = t({ test_type: 'mann_whitney_u', statistic: 18, df: 8, effect_size: -0.44,
       effect_size_type: 'rank_biserial_r', effect_size_label: 'medium', p_method: 'exact' })
     render(<GroupComparisonTable groups={GROUPS_2} rows={[row(mw, GROUPS_2)]} sigLevels={SIG} nonparametric />)
-    expect(groupHeaders()).toEqual(['a', 'b', 'Test'])
+    // #1768: the test's block comes first, beside the variable.
+    expect(groupHeaders()).toEqual(['Test', 'a', 'b'])
   })
 
   it('positive control (passes before and after): Δ, p and d still sit under "Difference"', () => {
     render(<GroupComparisonTable groups={GROUPS_2} rows={[row(t({}), GROUPS_2)]} sigLevels={SIG} />)
-    expect(groupHeaders()).toEqual(['a', 'b', 'Difference'])
+    expect(groupHeaders()).toEqual(['Difference', 'a', 'b'])
   })
 })
 
@@ -133,8 +135,49 @@ describe('positive controls (pass before and after): the real pairings are uncha
     render(<GroupComparisonTable groups={GROUPS_3} rows={[row(kw, GROUPS_3)]} sigLevels={SIG} nonparametric />)
     expect(headers()).toContain('ε²')
     cleanup()
-    const welch = t({ effect_size_ci_lower: 0.12, effect_size_ci_upper: 1.18 })
+    const welch = t({ effect_size_ci_lower: 0.12, effect_size_ci_upper: 1.18, effect_size_basis: 'pooled_sd' })
     const { container } = render(<ComparisonTestStrip rows={[row(welch, GROUPS_2)]} sigLevels={SIG} />)
-    expect(container.textContent).toContain('d = 0.62 [0.12, 1.18] (medium)')
+    expect(container.textContent).toContain('d (pooled SD) = 0.62 [0.12, 1.18] (medium)')
+  })
+})
+
+// #1782 (F-10, the 2026-11-19 external review's M4): the table names a WELCH t-test,
+// which pools nothing, and its d is the pooled-SD kind (`pooled_cohens_d`). The SERVER
+// states it (`effect_size_basis`); the screen says it where the test is named, in the
+// strip and in the cell's title — and never infers it from the type.
+describe('#1782 — Cohen’s d says it is on the pooled SD, because the server says so', () => {
+  const pooled = t({ effect_size_basis: 'pooled_sd' })
+
+  it('the table states it beside the test it names', () => {
+    render(<GroupComparisonTable groups={GROUPS_2} rows={[row(pooled, GROUPS_2)]} sigLevels={SIG} />)
+    expect(screen.getByText("Welch's t-test (unequal variances) — d on the pooled SD")).toBeInTheDocument()
+    expect(screen.getByTitle(/^Cohen's d \(pooled SD\) = 0\.620/)).toBeInTheDocument()
+  })
+
+  it('the strip states it', () => {
+    const { container } = render(<ComparisonTestStrip rows={[row(pooled, GROUPS_2)]} sigLevels={SIG} />)
+    expect(container.textContent).toContain('d (pooled SD) = 0.62 (medium)')
+  })
+
+  it('no stated basis (a server before #1782) says none — never inferred from the type', () => {
+    render(<GroupComparisonTable groups={GROUPS_2} rows={[row(t({}), GROUPS_2)]} sigLevels={SIG} />)
+    expect(screen.getByText("Welch's t-test (unequal variances)")).toBeInTheDocument()
+    expect(screen.getByTitle(/^Cohen's d = 0\.620/)).toBeInTheDocument()
+  })
+
+  it('an unknown basis (a newer server) says none either', () => {
+    const { container } = render(<ComparisonTestStrip rows={[row(t({ effect_size_basis: 'average_sd' }), GROUPS_2)]} sigLevels={SIG} />)
+    expect(container.textContent).toContain('d = 0.62 (medium)')
+    expect(container.textContent).not.toMatch(/average/)
+  })
+
+  it('control: an ANOVA (ω²) says nothing about a pooled SD', () => {
+    const anova = t({
+      test_type: 'one_way_anova', df: 2, df2: 21, statistic: 8.1, effect_size: 0.3,
+      effect_size_type: 'eta_squared', omega_squared: 0.25, omega_squared_label: 'large',
+    })
+    const { container } = render(<GroupComparisonTable groups={GROUPS_3} rows={[row(anova, GROUPS_3)]} sigLevels={SIG} />)
+    expect(screen.getByText('One-way ANOVA')).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/pooled/)
   })
 })

@@ -85,12 +85,14 @@ describe('#842 — the size refusal reaches the researcher', () => {
   // first scan in this file pays and the rest are nearly free.
   it('finds the real call sites (the scan is not blind)', { timeout: SOURCE_SCAN_TIMEOUT_MS }, () => {
     // POPULATION self-check (#730): `toEqual([])` below passes by finding nothing.
+    // Two files since #1754: the Overview's button opens the Export dialog now, so its
+    // own `exportProject` call (the third file, fourth handler) is gone.
     const files = callSites().map(c => c.file)
-    expect(files.length).toBeGreaterThanOrEqual(3)
+    expect(files.length).toBeGreaterThanOrEqual(2)
     expect(files).toContain(join('components', 'ExportDialog.tsx'))
     expect(files).toContain(join('pages', 'Dashboard.tsx'))
     const handlers = callSites().flatMap(c => handlersFor(c.src))
-    expect(handlers.length).toBeGreaterThanOrEqual(4)
+    expect(handlers.length).toBeGreaterThanOrEqual(3)
   })
 
   it('no call site swallows the server’s reason', { timeout: SOURCE_SCAN_TIMEOUT_MS }, () => {

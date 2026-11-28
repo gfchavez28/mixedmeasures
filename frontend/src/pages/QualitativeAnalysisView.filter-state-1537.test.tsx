@@ -20,6 +20,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import {
   NO_PARTICIPANT_MATCHES_VALUES, PARTICIPANT_FILTER_RULE, givenFilterNote, noParticipantMatchesNotice,
 } from '@/lib/participant-filter'
+import { COOCCURRENCE_ONE_CODE_TICKED } from '@/lib/qual-comparison'
 
 const frequencies = vi.fn()
 const demographicFilters = vi.fn()
@@ -348,10 +349,13 @@ describe('#1538 — values no participant holds together read nothing and say so
     expect(notice.id).not.toBe('')
 
     fireEvent.click(screen.getByRole('button', { name: 'Exports' }))
+    // #1758 (AL-16): the header's button is named for its file, as the Exports list's is — two
+    // doors to one file, both waiting.
+    const frequencyDoors = screen.getAllByRole('button', { name: 'Frequencies CSV' })
+    expect(frequencyDoors).toHaveLength(2)
     const doors = [
-      screen.getByRole('button', { name: /^Export CSV/ }),
+      ...frequencyDoors,
       screen.getByRole('button', { name: /^Add to Materials/ }),
-      screen.getByRole('button', { name: 'Frequencies CSV' }),
       screen.getByRole('button', { name: 'Segments CSV' }),
       screen.getByRole('button', { name: 'Co-occurrence CSV' }),
       screen.getByRole('button', { name: 'Source Data CSV' }),
@@ -394,6 +398,34 @@ describe('#1538 — values no participant holds together read nothing and say so
     const segments = screen.getByRole('button', { name: 'Segments CSV' })
     expect(segments).not.toHaveAttribute('aria-disabled')
     fireEvent.click(segments)
+    await waitFor(() => expect(codedSegments).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('#1758 (review) — a saved saturation curve is named for what it counts', () => {
+  it('with code A ticked it is “All codes” — the curve counts every code', async () => {
+    renderPage('&chart=saturation&docs=201')
+    const add = await screen.findByRole('button', { name: /^Add to Materials/ })
+    await waitFor(() => expect(add).not.toBeDisabled())
+    fireEvent.click(add)
+    await waitFor(() => expect(createMaterial).toHaveBeenCalledTimes(1))
+    expect(JSON.stringify(createMaterial.mock.calls[0])).toContain('"auto_name":"All codes"')
+  })
+})
+
+describe('#1758 (review) — with ONE code ticked the Co-occurrence CSV waits, and says why', () => {
+  it('this harness ticks one code: the door is aria-disabled, described by the sentence, and refuses its click', async () => {
+    renderPage('&docs=201')
+    fireEvent.click(await screen.findByRole('button', { name: 'Exports' }))
+    const door = screen.getByRole('button', { name: 'Co-occurrence CSV' })
+    expect(door).toHaveAttribute('aria-disabled', 'true')
+    expect(door).not.toBeDisabled()   // focusable: the tab stop is the disclosure (#754)
+    const note = document.getElementById(door.getAttribute('aria-describedby') ?? '')
+    expect(note).toHaveTextContent(COOCCURRENCE_ONE_CODE_TICKED)
+    fireEvent.click(door)
+    expect(codeCooccurrence).not.toHaveBeenCalled()
+    // Control in the same render: the Segments CSV beside it acts.
+    fireEvent.click(screen.getByRole('button', { name: 'Segments CSV' }))
     await waitFor(() => expect(codedSegments).toHaveBeenCalledTimes(1))
   })
 })

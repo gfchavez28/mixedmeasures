@@ -418,9 +418,11 @@ Being honest about scope:
   it. If no OS keychain is available, the app says so plainly and runs
   unencrypted rather than storing a key insecurely. Two honest limits: only the
   database is encrypted — the documents and recordings you import are kept
-  beside it as ordinary files, and inside a `.mmbackup` archive too — and
-  encryption does not defend against software already running as *your* OS
-  user; full-disk encryption (FileVault / BitLocker) is the answer for both.
+  beside it as ordinary files, and inside a `.mmbackup` archive too, and the
+  safety copy the app saves before a merge or an overwrite is an unencrypted
+  project file — and encryption does not defend against software already
+  running as *your* OS user; full-disk encryption (FileVault / BitLocker) is the
+  answer for both.
   Development builds run from source use a plaintext database for
   inspectability. See [SECURITY.md](SECURITY.md) for the full posture.
   **If your data is sensitive, also store it on an encrypted disk / user profile
@@ -493,7 +495,7 @@ aliases, but the `MM_`-prefixed form takes precedence when both are set.
 ```bash
 # Backend
 cd backend && source venv/bin/activate
-pip install -r requirements-dev.txt
+python -m pip install --require-hashes -r requirements-dev-lock.txt   # the versions CI tests
 python -m pytest tests/
 
 # Frontend

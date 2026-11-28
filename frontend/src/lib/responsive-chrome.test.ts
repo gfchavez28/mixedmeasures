@@ -461,7 +461,8 @@ describe('#830(a) — the coder name collapses at a breakpoint', () => {
     expect(bp('TAB_LABEL')).toBe('lg')
     // The coder label's threshold is a CONTENT-box width, not a screen size, so
     // it is not comparable to `lg`/`xl` — it is asserted by the #899 cases above.
-    // It must still be the one that survives longest, which at 656px it is.
+    // It must still be the one that survives longest, which at 696px it is (656 until
+    // the compact rail gained Export, #1764 OT-17).
     const coderPx = Number(railSource.match(/@min-\[(\d+)px\]\/\w+:not-sr-only/)?.[1])
     expect(coderPx, 'the coder label must collapse LAST of the three').toBeLessThan(1024)
   })

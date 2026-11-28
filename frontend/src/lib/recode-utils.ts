@@ -184,3 +184,25 @@ export function recodeMappingPayload(
   }
   return { mapping: kept, exclude_values: excludeValues, ranges }
 }
+
+/**
+ * #1762 (DW-7) — why *Flip Values* cannot act on this mapping, or `null` when it can.
+ *
+ * Flip reflects each response's value about the scale's ends (`max + min − v`), so with fewer
+ * than two DIFFERENT values among the responses it is not excluding there is nothing to
+ * reflect: on a constant column the press changed nothing and said nothing. Excluded
+ * responses keep their own value under a flip, so they count for neither end.
+ */
+export function flipBlockedReason(
+  mapping: Record<string, number | string>,
+  excludeValues: readonly string[],
+): string | null {
+  const excluded = new Set(excludeValues)
+  const values = new Set<number>()
+  for (const [label, value] of Object.entries(mapping)) {
+    if (excluded.has(label)) continue
+    const n = Number(value)
+    if (Number.isFinite(n)) values.add(n)
+  }
+  return values.size >= 2 ? null : 'needs at least two responses with different values'
+}

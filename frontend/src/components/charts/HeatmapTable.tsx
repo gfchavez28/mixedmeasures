@@ -193,7 +193,10 @@ export default function HeatmapTable({
                   <td
                     key={data.columnLabels[ci]}
                     className="text-center px-2 py-2 tabular-nums"
-                    style={{ ...style, fontSize: fmt.labelFontSize, fontWeight: 600 }}
+                    // #1757 AQ-11: a cell's number is DATA, sized by the *Data* font
+                    // (it followed *Label*, so *Data* did nothing on a heatmap). Both
+                    // default to 12, so an unchanged chart draws as before.
+                    style={{ ...style, fontSize: fmt.dataLabelFontSize, fontWeight: 600 }}
                     title={titleText}
                   >
                     {displayVal}

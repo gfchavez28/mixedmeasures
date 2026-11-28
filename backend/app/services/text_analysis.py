@@ -46,8 +46,9 @@ def _validate_text_columns(
 def treat_as_empty_for_project(db: Session, project_id: int) -> list[str]:
     """The project's treat-as-empty strings (defaults when no config row).
 
-    Read-only on purpose: analysis GETs must not create a TextCodingConfig row
-    (unlike the workbench's get-or-create `_get_config`).
+    Read-only on purpose: no GET may create a TextCodingConfig row — the
+    workbench's reads take this too since #1726, and its get-or-create
+    `_get_config` belongs to `update_config` alone.
     """
     raw = (
         db.query(TextCodingConfig.treat_as_empty)

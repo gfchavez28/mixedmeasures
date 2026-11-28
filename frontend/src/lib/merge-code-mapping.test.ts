@@ -3,6 +3,7 @@ import type { MergeCodePreview, MergeCodeCandidate } from './api'
 import {
   defaultCodeDecisions, combinedLabel, applyBulkCode, buildCodeMapping,
   codeDecisionSummary, buildMergePlan, MERGE_LINK_BAR, MERGE_COLLAPSE_BAR,
+  bulkCodeTargets, nameMatchKind, namePercent,
   type LocalCodeLite,
 } from './merge-code-mapping'
 
@@ -65,6 +66,81 @@ describe('applyBulkCode (stricter bar for the destructive collapse)', () => {
 
   it('bars are link 0.70 < collapse 0.95', () => {
     expect(MERGE_LINK_BAR).toBeLessThan(MERGE_COLLAPSE_BAR)
+  })
+
+  it('#1763 IW-16: "link" never replaces a collapse — not one the other button made, not one made by hand', () => {
+    const start = defaultCodeDecisions(previews)
+    const collapsed = applyBulkCode('collapse', previews, start, names)
+    const out = applyBulkCode('link', previews, collapsed, names)
+    expect(out.exact).toEqual({ action: 'collapse', target_code_id: 2 }) // was overwritten with a link
+    expect(out.close).toEqual({ action: 'link', target_code_id: 1, combined_label: 'Empathy / Empathic' })
+    const handLinked = { ...start, exact: { action: 'link' as const, target_code_id: 3, combined_label: 'Role / Active listening' } }
+    expect(applyBulkCode('collapse', previews, handLinked, names).exact).toEqual(handLinked.exact)
+  })
+})
+
+describe('#1763 IW-15/16 — what a bulk button would change', () => {
+  const exact = preview({ uuid: 'exact', name: 'Active listening', candidates: [cand({ code_id: 2, name: 'Active Listening', similarity: 1.0 })] })
+  const near = preview({ uuid: 'near', name: 'Trust building', candidates: [cand({ code_id: 4, name: 'Trust-building', similarity: 0.96 })] })
+  const close = preview({ uuid: 'close', name: 'Empathic', candidates: [cand({ code_id: 1, name: 'Empathy', similarity: 0.88 })] })
+  const weak = preview({ uuid: 'weak', name: 'Power', candidates: [cand({ code_id: 3, name: 'Role', similarity: 0.2, confident: false })] })
+  const previews = [exact, near, close, weak]
+  const ids = (ps: { uuid: string }[]) => ps.map(p => p.uuid)
+
+  it('on arrival "Add all as new" changes nothing — every row is already new (IW-15)', () => {
+    expect(bulkCodeTargets('new', previews, defaultCodeDecisions(previews))).toEqual([])
+  })
+
+  it('collapse targets near-exact AND exact rows; link every row at or past the link bar', () => {
+    const start = defaultCodeDecisions(previews)
+    expect(ids(bulkCodeTargets('collapse', previews, start))).toEqual(['exact', 'near'])
+    expect(ids(bulkCodeTargets('link', previews, start))).toEqual(['exact', 'near', 'close'])
+  })
+
+  it('after a collapse, link targets only what is still new, and "new" targets what changed', () => {
+    const collapsed = applyBulkCode('collapse', previews, defaultCodeDecisions(previews), {})
+    expect(ids(bulkCodeTargets('link', previews, collapsed))).toEqual(['close'])
+    expect(ids(bulkCodeTargets('collapse', previews, collapsed))).toEqual([])
+    expect(ids(bulkCodeTargets('new', previews, collapsed))).toEqual(['exact', 'near'])
+  })
+
+  it('the targets ARE what the action changes — one predicate for the button and the act', () => {
+    const states = [
+      defaultCodeDecisions(previews),
+      applyBulkCode('collapse', previews, defaultCodeDecisions(previews), {}),
+      applyBulkCode('link', previews, defaultCodeDecisions(previews), {}),
+    ]
+    for (const decisions of states) {
+      for (const action of ['new', 'collapse', 'link'] as const) {
+        const after = applyBulkCode(action, previews, decisions, {})
+        const changed = previews.filter(p => JSON.stringify(after[p.uuid]) !== JSON.stringify(decisions[p.uuid]))
+        expect(ids(changed)).toEqual(ids(bulkCodeTargets(action, previews, decisions)))
+      }
+    }
+  })
+
+  it('a row note and the buttons share one vocabulary (IW-16: "exact" was ≥99% on the row, ≥95% on the button)', () => {
+    expect(nameMatchKind(1.0)).toBe('exact')
+    expect(nameMatchKind(0.99)).toBe('exact')
+    expect(nameMatchKind(0.96)).toBe('near-exact')
+    expect(nameMatchKind(MERGE_COLLAPSE_BAR)).toBe('near-exact')
+    expect(nameMatchKind(0.94)).toBe('close')
+  })
+
+  it('the printed percent never claims a bar the match misses — floored, and the tier reads it (the review’s 0.9474)', () => {
+    // "Parental involvement" vs "Parent involvement" is 0.9474: rounded it printed
+    // "95%" beside "Close" and a footnote saying Collapse acts at ≥95%.
+    expect(namePercent(0.9474)).toBe(94)
+    expect(nameMatchKind(0.9474)).toBe('close')
+    expect(namePercent(0.95)).toBe(95)
+    expect(namePercent(0.7)).toBe(70)
+    expect(nameMatchKind(0.9899)).toBe('near-exact') // 98%: not "exact"
+    // …and the tier agrees with what the bulk Collapse acts on, either side of its bar.
+    for (const similarity of [0.9474, 0.9499, 0.95, 0.9501]) {
+      const p = preview({ uuid: 'p', candidates: [cand({ similarity })] })
+      const collapses = bulkCodeTargets('collapse', [p], defaultCodeDecisions([p])).length === 1
+      expect(collapses).toBe(nameMatchKind(similarity) !== 'close')
+    }
   })
 })
 

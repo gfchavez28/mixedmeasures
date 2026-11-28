@@ -265,6 +265,7 @@ function StandardRenderer({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every category; rows are sized to their labels
             dataKey="label"
             width={yAxisWidth}
             tick={(props: Record<string, unknown>) => <StackedYAxisTick {...(props as StackedYAxisTickProps)} chartData={chartData} showVariableN={showVariableN} chartN={chartN} fmt={fmt} maxCharsPerLine={maxCharsPerLine} isGrouped={isGrouped} colors={chartTheme} />}
@@ -476,6 +477,7 @@ function DivergingRenderer({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every category; rows are sized to their labels
             dataKey="label"
             width={yAxisWidth}
             tick={(props: Record<string, unknown>) => <StackedYAxisTick {...(props as StackedYAxisTickProps)} chartData={chartData} showVariableN={showVariableN} chartN={chartN} fmt={fmt} maxCharsPerLine={maxCharsPerLine} isGrouped={isGrouped} colors={chartTheme} />}

@@ -279,9 +279,25 @@ describe('RatingSweep — the per-code filter', () => {
   })
 
   it('the All chip is pressed to begin with', async () => {
+    getRatingQueue.mockResolvedValue(queue({
+      total: 9,
+      per_code: [
+        { code_id: 7, code_name: 'District support', outstanding: 5 },
+        { code_id: 9, code_name: 'Pacing adherence', outstanding: 4 },
+      ],
+    }))
     renderSweep()
     const all = await screen.findByRole('button', { name: /All codes/ })
     expect(all).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('#1765 (AL-36): with ONE code to rate there is no chip row — its chip and All codes are one queue', async () => {
+    // The default fixture's queue holds one scaled code. The passage is the positive control:
+    // the page has answered, so the row's absence is a decision, not a load.
+    renderSweep()
+    expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /All codes/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /District support 1/ })).not.toBeInTheDocument()
   })
 
   /**
@@ -349,13 +365,17 @@ describe('RatingSweep — the per-code filter', () => {
     // empty, so there are no chips to list — and gated purely on having them
     // the row disappears with the filter still set and no control to clear it.
     // This is the one state the unfiltered `per_code` does not already cover.
+    // Two codes to begin with, so there is a chip to choose (#1765: one code shows no row).
     getRatingQueue.mockImplementation((_pid: unknown, opts: { codeId?: number }) =>
       Promise.resolve(opts?.codeId === 9
         ? queue({ entries: [], total: 0, per_code: [] })
         : queue({
             entries: [entry()],
-            total: 1,
-            per_code: [{ code_id: 9, code_name: 'Pacing adherence', outstanding: 1 }],
+            total: 2,
+            per_code: [
+              { code_id: 7, code_name: 'District support', outstanding: 1 },
+              { code_id: 9, code_name: 'Pacing adherence', outstanding: 1 },
+            ],
           })))
     renderSweep()
     fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 1/ }))

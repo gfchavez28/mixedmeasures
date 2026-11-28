@@ -236,7 +236,7 @@ describe('#1131 — the dialog’s description carries the decision', () => {
     const details = document.querySelector('details')!
     expect(details).not.toHaveAttribute('open')
     expect(details.querySelector('summary')).toHaveTextContent('Where the copies are, and what the record recognises')
-    expect(details).toHaveTextContent(/Automatic and On quit backups are replaced over time/)
+    expect(details).toHaveTextContent(/Automatic, On quit and Downloaded backups are replaced over time/)
     expect(details).toHaveTextContent(/Settings › Backup & Data/)
     expect(details).toHaveTextContent(/its capitals count \(P01 and p01 can be two people\)/)
     expect(screen.getByText('This will stay').parentElement)

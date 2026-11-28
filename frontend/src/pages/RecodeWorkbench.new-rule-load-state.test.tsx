@@ -71,7 +71,7 @@ describe('#963 — the New Rule form while its lists are loading', () => {
   it('says it is loading instead of claiming the variable has no responses', () => {
     mount(load('loading'))
     expect(screen.getByRole('status')).toHaveTextContent(/Loading this variable/i)
-    expect(screen.queryByText(/No response values found/i)).toBeNull()
+    expect(screen.queryByTestId('nothing-to-map')).toBeNull()
     expect(screen.queryByText(/No labels available for preview/i)).toBeNull()
   })
 
@@ -98,7 +98,7 @@ describe('#963 — the New Rule form after its lists fail', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/could not be loaded/i)
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(valueInputs()).toHaveLength(0)
-    expect(screen.queryByText(/No response values found/i)).toBeNull()
+    expect(screen.queryByTestId('nothing-to-map')).toBeNull()
   })
 
   it('keeps the failure notice up while the retry runs, with Retry still focusable', () => {
@@ -115,6 +115,38 @@ describe('#963 — the New Rule form after its lists fail', () => {
     fireEvent.change(screen.getByLabelText('Definition name'), { target: { value: 'Banded' } })
     expect(createButton()).toBeDisabled()
     expect(createButton()).toHaveAttribute('title', expect.stringMatching(/could not be loaded/i))
+    fireEvent.click(createButton())
+    expect(onCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('#1762 (DW-6) — a new rule over a variable whose every answer is missing', () => {
+  const allMissing = () => ({
+    column_id: 7,
+    total: 4,
+    frequencies: [
+      { value_text: '99', count: 3, is_na: true },
+      { value_text: 'Refused', count: 1, is_na: true },
+    ] as unknown as ValueFrequency[],
+  })
+
+  it('says there is nothing to map, and Create saves no empty rule', () => {
+    const onCreate = vi.fn()
+    render(
+      <NewDefinitionForm
+        existingDefinitions={[]}
+        onCreate={onCreate}
+        isCreating={false}
+        selectedColumn={column()}
+        frequenciesData={allMissing()}
+        seedLoad={load('ready')}
+      />,
+    )
+    expect(screen.getByTestId('nothing-to-map')).toHaveTextContent(/counted as missing/i)
+    expect(screen.queryByText(/Use the input below/i)).toBeNull()
+    fireEvent.change(screen.getByLabelText('Definition name'), { target: { value: 'Empty' } })
+    expect(createButton()).toBeDisabled()
+    expect(createButton()).toHaveAttribute('title', 'There is nothing for a rule to map')
     fireEvent.click(createButton())
     expect(onCreate).not.toHaveBeenCalled()
   })
@@ -145,7 +177,9 @@ describe('#963 — POSITIVE CONTROL: the form is fully operable once both lists 
 
   it('still makes the honest empty claim when the answer really is "none"', () => {
     mount(load('ready'), { freqs: false })
-    expect(screen.getByText(/No response values found/i)).toBeInTheDocument()
+    // #1762 (DW-6): the claim no longer points at an input that is not on screen.
+    expect(screen.getByTestId('nothing-to-map')).toHaveTextContent(/has no answers yet/i)
+    expect(screen.queryByText(/Use the input below/i)).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
   })
 

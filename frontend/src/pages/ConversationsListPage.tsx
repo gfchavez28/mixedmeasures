@@ -15,9 +15,9 @@ import { routeDroppedFiles } from '@/lib/import-routing'
 import { DROPPED_RECORDING_TITLE, DROPPED_RECORDING_DETAIL } from '@/lib/source-kind-copy'
 import { formatBytes } from '@/lib/format'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
-import { sortSources } from '@/lib/source-list-sort'
+import { progressAllTied, sortSources } from '@/lib/source-list-sort'
 import SourceListToolbar from '@/components/SourceListToolbar'
-import { DATE_AND_NAME_SORTS, type SortChoice } from '@/lib/source-list-toolbar'
+import { DATE_AND_NAME_SORTS, withProgressTie, type SortChoice } from '@/lib/source-list-toolbar'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import InlineEditableText from '@/components/InlineEditableText'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
@@ -282,7 +282,7 @@ export default function ConversationsListPage() {
         showListControls={conversations.length > 0}
         searchText={searchText}
         onSearchChange={setSearchText}
-        sortChoices={CONVERSATION_SORTS}
+        sortChoices={withProgressTie(CONVERSATION_SORTS, progressAllTied(conversations))}
         sortBy={sortBy}
         sortDir={sortDir}
         onSortChange={(key, dir) => { setSortBy(key); setSortDir(dir) }}

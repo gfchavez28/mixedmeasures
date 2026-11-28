@@ -19,9 +19,10 @@ are left in on purpose; the steps below point them out as you reach them.
 
 ## Before you start
 
-Download and unzip the raw files. You should have four datasets (CSV), eight
-principal interviews, four teacher focus groups, two program documents, and this
-guide. Open Mixed Measures and you're ready.
+Download and unzip the raw files. You should have three datasets and an earlier
+fidelity round (CSV), eight principal interviews, four teacher focus groups, two
+program documents, and a small teacher roster (`teacher_roster.csv`). Open Mixed
+Measures and you're ready.
 
 ---
 
@@ -43,11 +44,11 @@ is recorded as `M` where every other row spells out `Male`, so any chart of
 grid cleans it up whenever you run into it.
 
 **3. Import the fidelity checklist.**
-Import `fidelity_checklist.csv` as *Implementation Fidelity (May)*. Each of the
-24 teachers has a classroom-observation `Fidelity_Score` (0–100), their
-`Training_Hours`, and an `Observer_Notes` field. Three of those notes read "N/A"
-— Mixed Measures treats "N/A" as missing, not as a category, which you'll see
-reflected in the Data Quality tab.
+Import `fidelity_checklist.csv` as *Implementation Fidelity*. This is the spring
+observation round: each of the 24 teachers has a classroom-observation
+`Fidelity_Score` (0–100), their `Training_Hours`, and an `Observer_Notes` field.
+Three of those notes read "N/A" — Mixed Measures treats "N/A" as missing, not as
+a category, which you'll see reflected in the Data Quality tab.
 
 **4. Import the school profiles.**
 Import `school_profiles.csv` as *School Profiles* — one row per school, with
@@ -55,25 +56,25 @@ enrollment, the percentage of students on free or reduced-price lunch (`Pct_FRL`
 and the principal's last name.
 
 **5. Append the earlier fidelity round.**
-Open *Implementation Fidelity (May)* and use **Append** to add
+Open *Implementation Fidelity* and use **Append** to add
 `fidelity_december.csv` — an earlier observation round with the same columns.
-The dataset grows from 24 to 48 rows. Look closely: two December rows use teacher
-IDs `T3` and `T7`, where the rest of your data uses `T03` and `T07`. That
-mismatch is the kind of join-key inconsistency real data is full of; you can fix
-it with an inline edit so those two teachers line up.
+The dataset grows from 24 to 48 rows, two per teacher. Look closely: two December
+rows use teacher IDs `T3` and `T7`, where the rest of your data uses `T03` and
+`T07`. That mismatch is the kind of join-key inconsistency real data is full of;
+you can fix it with an inline edit so those two teachers line up.
 
 **6. See which schools improved.**
 A couple of quick moves in the Quantitative workspace tell the headline story:
 
-- Add a **computed column** `Gain = Post_Score - Pre_Score` on Student
+- Add a **computed column** `Score Gain = Post_Score - Pre_Score` on Student
   Assessments. (Use a computed column, not a blank manual column — Mixed Measures
   fills it in for every row from the formula.)
-- Run a **group comparison** of `Post_Score` by `School`, and another of `Gain`
-  by `School`. Three schools (Maple Ridge, Brookside, Franklin) pull clearly
-  ahead; Washington actually declines. Look closely at the group axis, though:
-  *nine* groups, in an eight-school district. Two rows are misspelled `Frankin`
-  — the same kind of stray value as the teacher IDs in step 5, and the same
-  cure: fix the two cells with an inline edit and re-run, and the comparison
+- Run a **group comparison** of `Post_Score` by `School`, and another of
+  `Score Gain` by `School`. Three schools (Maple Ridge, Brookside, Franklin) pull
+  clearly ahead; Washington actually declines. Look closely at the group axis,
+  though: *nine* groups, in an eight-school district. Two rows are misspelled
+  `Frankin` — the same kind of stray value as the teacher IDs in step 5, and the
+  same cure: fix the two cells with an inline edit and re-run, and the comparison
   settles to eight schools. (The Recode workbench's value counts catch it too —
   *Frankin · 2*. The finished reference project leaves the typo in place, so its
   headline ANOVA runs on all nine groups as imported.)
@@ -82,8 +83,7 @@ A couple of quick moves in the Quantitative workspace tell the headline story:
   summary and that the gaps aren't random — itself a finding.
 - On the fidelity dataset, a **correlation matrix** of `Fidelity_Score`,
   `Training_Hours`, and `Years_Experience` shows training hours and fidelity
-  moving together tightly. Schools that trained their teachers implemented the
-  program faithfully.
+  moving together tightly.
 
 So the numbers raise the real question: *why* did some schools pull ahead?
 
@@ -100,7 +100,9 @@ facilitator in each. Name them by school, e.g. *PI – Maple Ridge (Thomas)*.
 Import the four `fg_*.csv` files as conversations (`Speaker` → speaker, `Text` →
 text; no timestamps). Two files label the facilitator "Moderator" and two say
 "Facilitator" — normalize them all to **Facilitator** as you map speakers, so the
-four conversations stay consistent.
+four conversations stay consistent. One thing the file names hide: *High Gain B*
+is half Jefferson teachers, and the district counts Jefferson as a moderate-gain
+school.
 
 **9. Import the program documents.**
 Import `trailhead_implementation_guide.txt` and
@@ -121,49 +123,77 @@ themes you expect — for example:
 - *Barriers* — competing priorities, material delays, staff turnover
 - *Teacher Attitudes* — buy-in, skepticism, feeling unsupported
 
-You don't need to match these exactly; the point is to give yourself a vocabulary
-before you start reading.
+Write a one-line definition for each code; you'll lean on them when a passage
+could go two ways. You don't need to match these exactly, and expect to add a
+code or two as you read — the finished project added *Assessment misalignment*
+on its first pass, because the district benchmarks came up everywhere.
 
 **11. Code the transcripts.**
 Work through the interviews and focus groups, applying codes to the passages that
-matter. A pattern emerges fast: the high-gain principals describe *protected
-training time* and *regular classroom walkthroughs*; the struggling schools
-describe *cancelled training*, *competing initiatives*, and, at Roosevelt, a
-*staff-turnover* crisis that derailed everything. You can code the document
-paragraphs and even the open-ended observer notes the same way.
+say something about them, and leave the facilitator's questions uncoded. A
+pattern emerges fast: the high-gain principals describe *protected training time*
+and *regular classroom walkthroughs*; the struggling schools describe *cancelled
+training*, *competing initiatives*, and, at Roosevelt, a *staff-turnover* crisis
+that derailed everything. The finished project also **rates** one code —
+*Training adequacy*, from 1 (well short of the 24-hour requirement) to 3 (met or
+exceeded) — wherever a passage says how much training was received. You can code
+the document paragraphs the same way.
 
-**12. Link the principals to their schools.**
-On the Participants page, create a participant for each of the eight principals
-and link each one to the matching row in *School Profiles* (the `Principal` last
-name is the key). Now a principal is one identity across their interview and
-their school's numbers.
+**12. Link the people to their records.**
+On the Participants page, link each of the eight principals to the matching row
+in *School Profiles* (the `Principal` last name is the key). Then use
+`teacher_roster.csv` to link each focus-group teacher to their **spring** row in
+*Implementation Fidelity*: the fidelity file carries only teacher IDs, and the
+roster is the key from a first name to an ID. Now a teacher is one identity
+across what they said and how they were observed. Leave the students unlinked:
+none of them was interviewed, so there is no one to link a student's row to —
+they join the rest of the study by school instead.
+
+**13. (Optional) Add a second coder.**
+From the coder menu, add a second coder, switch to them, and code one high-gain
+and one low-gain focus group on your own, so the two readings can be compared.
+The finished project's *Sam Reyes* coded *High Gain A* and *Low Gain A* this way,
+and differs from the lead coder in a few places, one rating included.
 
 ---
 
 ## Part 3 — Integration: bring the strands together
 
-**13. Recode math anxiety so it points the same way.**
+**14. Recode math anxiety so it points the same way.**
 `Math_Anxiety` is scored so that *higher = more anxious*, which runs opposite to
 the test scores. Apply a **ScaleMap** recode that flips it
 (`1→5, 2→4, 3→3, 4→2, 5→1`) so higher means *less* anxiety, matching the
 direction of `Post_Score`. Now the two can be compared and correlated cleanly.
 
-**14. Build the canvas.**
+**15. Group the schools as the district does.**
+On *Implementation Fidelity*, make a new variable, *Outcome group*, that groups
+`School` the way the district report does: Maple Ridge, Brookside and Franklin
+are *high gain*; Jefferson and Lincoln *moderate gain*; Garfield and Roosevelt
+*flat*; Washington *declined*. Because the teachers are linked to their fidelity
+rows, this groups the teachers too.
+
+**16. Build the canvas.**
 Open the canvas and lay out the argument with at least three themes:
 
-- **Assessment Outcomes** — the `Post_Score`-by-school comparison, plus a few
-  excerpts from the high-gain principals.
-- **Implementation Barriers** — the coded excerpts from the struggling schools'
-  focus groups and interviews.
-- **The Training Gap** — the guide's 24-hour minimum set against the actual
-  training hours, which were far lower in the schools that fell behind.
+- **Assessment Outcomes** — the `Post_Score`-by-school comparison.
+- **Implementation Barriers** — quotes from the struggling schools' focus groups
+  and interviews.
+- **The Training Gap** — the guide's 24-hour minimum set against what teachers
+  describe receiving.
 
-Drag the cards, draw relationships between them (one theme *explains* another,
-the fidelity numbers are *confirmed by* the interviews), and write a short
-introduction. The canvas is where the quantitative "what" and the qualitative
-"why" become a single, defensible finding: **the schools that improved are the
-ones that trained their teachers and protected the time to teach the program
-well.**
+Then add a **joint display**: in a section, type `/` and choose *Joint display*.
+Group it by *Outcome group*, take the focus groups as one strand and
+*Implementation Fidelity* as the other, and give it a row per construct — the
+training teachers received (*Training adequacy* beside `Training_Hours`), teaching
+it as designed (*Reversion to old methods* beside `Fidelity_Score`), principal
+leadership. Pin a quote or two per group, record how the strands fit, and write
+what the row means.
+
+The joint display is where the quantitative "what" and the qualitative "why"
+meet, and where they disagree. In the finished project they agree that the
+high-gain schools trained their teachers and protected the time to teach the
+program well — and disagree about how much training the middle schools got:
+Jefferson's records show 26 to 30 hours, while its teachers describe 8 to 10.
 
 ---
 

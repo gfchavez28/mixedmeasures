@@ -1383,6 +1383,15 @@ def bulk_set_missing_values(
                 reason="Computed columns cannot carry a missing declaration.",
             ))
             continue
+        # #1745 — the single door refuses a tool-maintained column (#926); this
+        # door must SKIP it on the same predicate, or a sentinel that equals a
+        # real score makes every participant with that score missing.
+        managed_refusal = managed_column_refusal(col, ACTION_MISSING_VALUES)
+        if managed_refusal:
+            skipped.append(BulkMissingValuesSkip(
+                column_id=col.id, column_label=label, reason=managed_refusal,
+            ))
+            continue
         if col.column_type in (ColumnType.OPEN_TEXT, ColumnType.IDENTIFIER):
             skipped.append(BulkMissingValuesSkip(
                 column_id=col.id, column_label=label,

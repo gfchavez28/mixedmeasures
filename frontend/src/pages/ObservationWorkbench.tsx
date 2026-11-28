@@ -37,6 +37,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 import { toast } from 'sonner'
+import { LINKED_CLIP_HIDDEN_MESSAGE, LINKED_PASSAGE_HIDDEN_TOAST_ID } from '@/lib/note-passage-hidden'
 import {
   Check, ChevronLeft, ChevronRight, Combine, LocateFixed, Lock, LockOpen,
   NotebookPen, PanelRightClose, PanelRightOpen, Pencil, Quote, Redo2, Scissors,
@@ -60,7 +61,7 @@ import {
   gapsInExtent, laneCodeIds, MAX_CLIP_FILL_BANDS, nextGapStart, pointMark, unionIntervals,
   type ArmedMark, type Interval,
 } from '@/lib/clip-timeline'
-import { playheadRowSuffix, findClipsAtTime, recordingEndsAtTimelineTime } from '@/lib/playback-utils'
+import { playheadRowSuffix, findClipsAtTime, recordingEndsAtTimelineTime, isMediaFileMissing } from '@/lib/playback-utils'
 import ClipTimeline, { type BoundaryPreview } from '@/components/observations/ClipTimeline'
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { CodeSetStrip } from '@/components/CodeSetStrip'
@@ -68,6 +69,8 @@ import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
 import { useHistory } from '@/hooks/useHistory'
 import { useSegmentSelection } from '@/hooks/useSegmentSelection'
+import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
+import { useSelectOnSource } from '@/hooks/useSelectOnSource'
 import { useCodeChordShortcuts, type UseCodeChordShortcutsResult } from '@/hooks/useCodeChordShortcuts'
 import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
 import { useCollapsibleColumn } from '@/hooks/useCollapsibleColumn'
@@ -85,6 +88,7 @@ import {
   computeCoverage, distinctVisibleCodeIds, isCodeAppliedByActiveCoder,
   isSegmentCodedVisible, visibleCodeChipRows,
 } from '@/lib/coding-progress'
+import { nothingUncodedMessage } from '@/lib/jump-uncoded'
 import { mergeArchivedIntoCoderMap, chipHiddenWithArchived } from '@/lib/coder-color'
 import {
   FREEZE_BEFORE_YOU_DISTRIBUTE,
@@ -228,16 +232,32 @@ function describeClipDeletion(clip: ObservationSegment, quoted: boolean): string
  * path (parseTimecode accepts 225 / 3:45 / 3:45.2 / 1:03:45.2). Reseeds from
  * the committed value via the render-time reset pattern; Escape reverts.
  */
-function TimecodeField({ label, value, onCommit }: {
+function TimecodeField({ label, value, onCommit, blockedReason = null }: {
   label: string
   value: number
   onCommit: (v: number) => void
+  /** #1760 CW-12 — a persistent mode (a frozen clip set) that forbids the edit:
+   *  the field stays focusable and readable, takes no typing, and says why in
+   *  its name (`lib/mode-disabled.ts`'s mode arm, D22). It used to take the
+   *  edit, toast a refusal, and keep the rejected text. */
+  blockedReason?: string | null
 }) {
   const [text, setText] = useState(formatTimecode(value))
   const [seed, setSeed] = useState(value)
   if (seed !== value) {
     setSeed(value)
     setText(formatTimecode(value))
+  }
+  if (blockedReason) {
+    return (
+      <Input
+        value={formatTimecode(value)}
+        readOnly
+        aria-disabled
+        aria-label={`${label} — ${blockedReason}`}
+        className={cn('h-6 w-24 text-xs tabular-nums', MODE_DISABLED_CLASS)}
+      />
+    )
   }
   const commit = () => {
     const parsed = parseTimecode(text)
@@ -260,6 +280,13 @@ function TimecodeField({ label, value, onCommit }: {
       className="h-6 w-24 text-xs tabular-nums"
     />
   )
+}
+
+/** Whether the clip list's search shows a clip — the ONE predicate behind the
+ *  list, Follow, and the acts that must clear the search to show their clip (#1766). */
+function clipMatchesSearch(clip: { text: string }, searchText: string): boolean {
+  const q = searchText.trim().toLowerCase()
+  return !q || clip.text.toLowerCase().includes(q)
 }
 
 export default function ObservationWorkbench() {
@@ -323,6 +350,7 @@ export default function ObservationWorkbench() {
     retry: retryUnanswered,
   })
   const clips = useMemo(() => clipsQuery.data ?? [], [clipsQuery.data])
+  const clipsFetching = clipsQuery.isFetching
   /**
    * #963 — whether the clip list is an ANSWER. Driven on the running app with
    * the request held back 14 s, on an observation that has SIX clips: the page
@@ -404,7 +432,18 @@ export default function ObservationWorkbench() {
   })
 
   const [selectedClips, setSelectedClips] = useState<number[]>([])
+  // #1766 review — a selection belongs to ONE observation; the route is not
+  // keyed, so moving to another kept the old clip selected and a chord coded it.
+  const [selectionSourceId, setSelectionSourceId] = useState(observationId)
+  if (selectionSourceId !== observationId) {
+    setSelectionSourceId(observationId)
+    setSelectedClips([])
+  }
+  // #1800 — an undo or redo replayed after that move selects nothing here.
+  const selectOnSource = useSelectOnSource(observationId, setSelectedClips)
   const [searchText, setSearchText] = useState('')
+  const searchTextRef = useRef(searchText)
+  searchTextRef.current = searchText
   /** #963 — the Retry landing for the clip list; see the notice that uses it. */
   const clipSearchRef = useRef<HTMLInputElement>(null)
   const [editingClipId, setEditingClipId] = useState<number | null>(null)
@@ -457,10 +496,20 @@ export default function ObservationWorkbench() {
   const notesPanelRef = useRef<ObservationNotesPanelHandle | null>(null)
 
   const filteredClips = useMemo(() => {
-    const q = searchText.trim().toLowerCase()
-    if (!q) return clips
-    return clips.filter(c => c.text.toLowerCase().includes(q))
+    if (!searchText.trim()) return clips
+    return clips.filter(c => clipMatchesSearch(c, searchText))
   }, [clips, searchText])
+  /** #1746: which clips are on screen — a row's merge neighbour must be one. */
+  const shownClipIds = useMemo(() => new Set(filteredClips.map(c => c.id)), [filteredClips])
+  const allClipIds = useMemo(() => new Set(clips.map(c => c.id)), [clips])
+  // #1766: a search that hides a selected clip deselects it, and says so.
+  useDropHiddenSelection({
+    shownIds: shownClipIds,
+    knownIds: allClipIds,
+    selectedIds: selectedClips,
+    onSelectionChange: setSelectedClips,
+    units: { one: 'clip', many: 'clips' },
+  })
 
   const clipMap = useMemo(() => {
     const map = new Map<number, ObservationSegment>()
@@ -576,7 +625,14 @@ export default function ObservationWorkbench() {
           start_time: start, end_time: end,
         })
         clipId = created.id
-        setSelectedClips([created.id])
+        // #1766: the new clip is what was asked for — a search that would hide
+        // it (a fresh clip has no label) is cleared, not the clip deselected.
+        // Read LIVE: a redo runs long after the closure was made. #1800: and
+        // only on this observation — a redo after moving to another touches
+        // neither that one's search nor its selection.
+        selectOnSource(observationId, [created.id], () => {
+          if (!clipMatchesSearch(created, searchTextRef.current)) setSearchText('')
+        })
         invalidateClips()
       },
       undo: async () => {
@@ -587,7 +643,7 @@ export default function ObservationWorkbench() {
         }
       },
     })
-  }, [frozen, refuseFrozen, history, projectId, observationId, invalidateClips])
+  }, [frozen, refuseFrozen, history, projectId, observationId, invalidateClips, selectOnSource])
 
   // ── Boundary edits (drag commit · nudge flush · timecode entry) ──────────
   const commitBoundary = useCallback(async (
@@ -1308,9 +1364,9 @@ export default function ObservationWorkbench() {
   // (D22/D29), unlike its clip-SET siblings i/o/p.
   //
   // ⚠️ Every REACHABLE failure is named here, before the call, because
-  // `useHistory.execute` swallows a thrown error and toasts a generic
-  // "Action failed" — so a message raised from inside redo() cannot reach the
-  // researcher intact. The two pre-checks use the same predicates the backend
+  // `useHistory.execute` swallows a thrown error and toasts only the engine's
+  // written reason or a generic sentence (`saveFailureMessage`, #1776) — so a
+  // message raised from inside redo() cannot reach the researcher intact. The two pre-checks use the same predicates the backend
   // validates with (`clipContainsRange` mirrors its containment arm), which
   // makes its 400s unreachable from this path rather than merely unlikely; the
   // backend stays the authority and still refuses. What's left for the generic
@@ -1455,28 +1511,28 @@ export default function ObservationWorkbench() {
       redo: async () => {
         const halves = await observationsApi.splitClip(projectId, observationId, clipId, at)
         halfIds = halves.map(h => h.id)
-        setSelectedClips(halfIds)
+        // The row icons show the new quote homes, but the EVENT is invisible —
+        // say it once, in the region that already announces boundary commits.
+        // #1800: only on this observation, with the selection.
+        selectOnSource(observationId, halfIds, () => setAnnounceText(
+          quotes > 0
+            ? `Clip split. ${quotes} ${quotes === 1 ? 'quote' : 'quotes'} kept.`
+            : 'Clip split.',
+        ))
         invalidateClips()
         // Splitting carries every coder's layer onto both halves, so the
         // cross-surface coded counts move (#450).
         invalidateDerivedCounts(queryClient, projectId)
-        // The row icons show the new quote homes, but the EVENT is invisible —
-        // say it once, in the region that already announces boundary commits.
-        setAnnounceText(
-          quotes > 0
-            ? `Clip split. ${quotes} ${quotes === 1 ? 'quote' : 'quotes'} kept.`
-            : 'Clip split.',
-        )
       },
       undo: async () => {
         // Both half ids, captured above — never sibling discovery (§8h.3).
         await observationsApi.unsplitClip(projectId, observationId, halfIds)
-        setSelectedClips([clipId])
+        selectOnSource(observationId, [clipId])
         invalidateClips()
         invalidateDerivedCounts(queryClient, projectId)
       },
     })
-  }, [selectedClip, history, projectId, observationId, invalidateClips, quoteCountOn, queryClient])
+  }, [selectedClip, history, projectId, observationId, invalidateClips, quoteCountOn, queryClient, selectOnSource])
 
   /**
    * Merge a given set of clips. Parameterized for #670: Conversations offers
@@ -1497,27 +1553,27 @@ export default function ObservationWorkbench() {
       redo: async () => {
         const merged = await observationsApi.mergeClips(projectId, observationId, ids)
         mergedId = merged.id
-        setSelectedClips([merged.id])
-        invalidateClips()
-        invalidateDerivedCounts(queryClient, projectId)
         // Whole-clip quotes COLLAPSE to one, so "N kept" would overstate it —
-        // the honest line names what went in, not what came out.
-        setAnnounceText(
+        // the honest line names what went in, not what came out. #1800: only on
+        // this observation, with the selection.
+        selectOnSource(observationId, [merged.id], () => setAnnounceText(
           quotes > 0
             ? `${ids.length} clips merged. ${quotes} ${quotes === 1 ? 'quote' : 'quotes'} carried.`
             : `${ids.length} clips merged.`,
-        )
+        ))
+        invalidateClips()
+        invalidateDerivedCounts(queryClient, projectId)
       },
       undo: async () => {
         if (mergedId !== null) {
           await observationsApi.unmergeClip(projectId, observationId, mergedId)
-          setSelectedClips(ids)
+          selectOnSource(observationId, ids)
           invalidateClips()
           invalidateDerivedCounts(queryClient, projectId)
         }
       },
     })
-  }, [history, projectId, observationId, invalidateClips, quoteCountOn, queryClient])
+  }, [history, projectId, observationId, invalidateClips, quoteCountOn, queryClient, selectOnSource])
 
   const mergeSelection = useCallback(
     () => mergeClipIds(selectedClips),
@@ -1720,6 +1776,14 @@ export default function ObservationWorkbench() {
     (units: ObservationSegment[], t: number) => findClipsAtTime(units, t).map(c => c.id),
     [],
   )
+  // #1766: playback selects only clips the list SHOWS — Follow, a scrub's
+  // nearest clip and Play's first clip (the selection may hold only what is
+  // listed; a hidden one would be dropped with a notice, and a scrub took the
+  // researcher's own selection with it — the review's probe O1).
+  const clipIsListed = useCallback(
+    (clip: ObservationSegment) => clipMatchesSearch(clip, searchText),
+    [searchText],
+  )
 
   const {
     isPlaying,
@@ -1747,6 +1811,7 @@ export default function ObservationWorkbench() {
     // The 1500 ms chord timeout un-freezes via the hook's own setState.
     followPlayhead: followOn && chordPrefix === null,
     findUnitsAtTime: followFinder,
+    isSelectable: clipIsListed,
   })
 
   if (currentPlaybackTime !== null) playheadRef.current = currentPlaybackTime
@@ -1852,7 +1917,7 @@ export default function ObservationWorkbench() {
       // The conversation `j` walk: anchor on the selection, wrap once, over the
       // DISPLAYED list so the scroll always lands.
       const pool = filteredClips
-      if (pool.length === 0) return false
+      if (clips.length === 0) return false
       const currentId = selectedClips.length > 0 ? selectedClips[0] : null
       const currentIdx = currentId != null ? pool.findIndex(c => c.id === currentId) : -1
       for (let offset = 1; offset <= pool.length; offset++) {
@@ -1866,7 +1931,13 @@ export default function ObservationWorkbench() {
           return true
         }
       }
-      setAnnounceText('Every clip is coded')
+      // #1747: the walk covered the SEARCHED list. Nothing uncoded in it, so
+      // every uncoded clip is one the search hides — the gauge's own count.
+      setAnnounceText(nothingUncodedMessage({
+        units: { one: 'clip', many: 'clips' },
+        narrowedBy: searchText.trim() ? 'search' : null,
+        hiddenUncoded: frozenCoverage.total - frozenCoverage.codedVisible,
+      }))
       return true
     }
     if (coverageExtent <= 0) {
@@ -1992,9 +2063,18 @@ export default function ObservationWorkbench() {
   const clipNavAppliedRef = useRef(false)
   const pendingDeepLinkSeekRef = useRef<number | null>(null)
   useEffect(() => {
-    if (clipNavAppliedRef.current || clips.length === 0) return
     const clipParam = searchParams.get('clip')
-    if (!clipParam) return
+    // #1848: a link is spent by clearing it from the address (the end of this effect), and once
+    // it has gone the next one is read — the conversation door's shape (#1841 b). The flag was
+    // never reset and the route is not keyed, so after one link every later `?clip=` in the open
+    // workbench, in this observation or another, selected nothing and said nothing (measured
+    // 2026-11-27n: `?clip=42` landed, then `?clip=43` left 42 selected). It still holds while the
+    // cleared address has not landed, so a re-render in between cannot apply a link twice.
+    if (!clipParam) {
+      clipNavAppliedRef.current = false
+      return
+    }
+    if (clipNavAppliedRef.current || clips.length === 0) return
     // WAIT for the element before consuming the link (found live, slab 5c).
     // `seekToTime` gates its element seek on `hasPlayableMedia` and a mounted
     // ref, so firing as soon as the CLIPS arrive set the app clock while the
@@ -2005,14 +2085,39 @@ export default function ObservationWorkbench() {
     // until `&t=` made them differ. An observation with no playable media must
     // still consume the link (select + clear), hence the `hasPlayableMedia`
     // arm rather than an unconditional wait.
-    if (hasPlayableMedia && !isMediaReady) return
-    clipNavAppliedRef.current = true
+    // 🔴 #1822: …and so must one whose element will NEVER be ready — the file is known missing
+    // (`media_size_bytes` null: a project exported without its recordings arrives so) or the
+    // element failed. The wait was forever there: a Ctrl+K pick, a quote's *Go to source* or a
+    // note's link selected nothing and left `?clip=` in the URL (driven 2026-11-26f). The seek is
+    // then only the app clock's, which `seekToTime` already gates.
+    const mediaWillNotLoad = mediaError !== null || isMediaFileMissing(observation)
+    if (hasPlayableMedia && !isMediaReady && !mediaWillNotLoad) return
     const clipId = Number(clipParam)
     const clip = clips.find(c => c.id === clipId)
+    // #1841 (b): a clip this observation does not show (a merge or split hid it — the list
+    // holds shown clips only) is decided only once no re-read is in flight: cached clips shown
+    // during one may not hold a clip made since.
+    if (!clip && clipsFetching) return
+    clipNavAppliedRef.current = true
+    if (!clip && /^\d+$/.test(clipParam)) {
+      // It used to be spent with nothing selected and nothing said. #1819's sentence, naming
+      // the clip: a link does not know what made it. A malformed id is spent silently.
+      toast.info(LINKED_CLIP_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID })
+    }
     if (clip) {
+      // #1766 review: a link selects ONE clip on purpose, so a search hiding it
+      // is cleared (the scroll then waits a frame for the full list).
+      // The scroll index is in the list the Virtuoso RENDERS: the full list
+      // once the search is cleared (a frame later), else the shown one.
+      const revealing = !clipMatchesSearch(clip, searchText)
+      if (revealing) setSearchText('')
       setSelectedClips([clipId])
-      const index = clips.findIndex(c => c.id === clipId)
-      if (index >= 0) virtuosoRef.current?.scrollIntoView({ index, behavior: 'auto' })
+      const index = (revealing ? clips : filteredClips).findIndex(c => c.id === clipId)
+      const scroll = () => virtuosoRef.current?.scrollIntoView({ index, behavior: 'auto' })
+      if (index >= 0) {
+        if (revealing) requestAnimationFrame(scroll)
+        else scroll()
+      }
       // Seek PAUSED — arriving from search must never start the tape (the
       // CodingWorkbench ?segment= posture). `&t=` (slab 5c) lands on a quote's
       // own moment; absent or unparseable, the clip's start.
@@ -2032,7 +2137,7 @@ export default function ObservationWorkbench() {
       pendingDeepLinkSeekRef.current = deepLinkSeekTarget(clip, searchParams.get('t'))
     }
     setSearchParams({}, { replace: true })
-  }, [clips, searchParams, setSearchParams, hasPlayableMedia, isMediaReady])
+  }, [clips, clipsFetching, searchParams, setSearchParams, hasPlayableMedia, isMediaReady, mediaError, observation, searchText, filteredClips])
 
   // Consumes the deferred deep-link seek. Declared AFTER usePlayback, so on the
   // commit where the selection lands, its selection-seek (start − lead-in) runs
@@ -2444,11 +2549,13 @@ export default function ObservationWorkbench() {
               <span className="font-medium">Selected clip</span>
               <label className="flex items-center gap-1">
                 Start
-                <TimecodeField label="Start time" value={startValue} onCommit={commitField('start')} />
+                <TimecodeField label="Start time" value={startValue} onCommit={commitField('start')}
+                  blockedReason={frozen ? FROZEN_OPS_REASON : null} />
               </label>
               <label className="flex items-center gap-1">
                 End
-                <TimecodeField label="End time" value={endValue} onCommit={commitField('end')} />
+                <TimecodeField label="End time" value={endValue} onCommit={commitField('end')}
+                  blockedReason={frozen ? FROZEN_OPS_REASON : null} />
               </label>
               <span className="tabular-nums text-mm-text-faint">
                 {clip.start_time === clip.end_time ? 'point event' : formatTimecode(endValue - startValue)}
@@ -2535,6 +2642,23 @@ export default function ObservationWorkbench() {
             the recording plays, then <kbd className="px-1 border border-mm-border-medium rounded">O</kbd>, to
             mark your first clip — or drag a range on the timeline above.
           </div>
+        ) : filteredClips.length === 0 ? (
+          // #1760 CW-11: a search matching nothing left a blank pane — the
+          // conversation workbench's sentence and its way back.
+          <div className="flex-1 p-8 text-center text-mm-text-muted">
+            <p>No clips match your search</p>
+            <Button
+              variant="link"
+              className="mt-2"
+              onClick={() => {
+                setSearchText('')
+                // The button goes with the sentence; land on the search box.
+                clipSearchRef.current?.focus()
+              }}
+            >
+              Clear search
+            </Button>
+          </div>
         ) : (
           <div className="flex-1 min-h-0">
             <Virtuoso<ObservationSegment, ClipListContext>
@@ -2562,6 +2686,14 @@ export default function ObservationWorkbench() {
                 // must mean the next clip on the TIMELINE, not the next one that
                 // happens to match the search box.
                 const clipIndex = clips.findIndex(c => c.id === clip.id)
+                // #1746 — …and that timeline neighbour must be ON SCREEN: under a
+                // search it can be a clip the search hides, and the merge then
+                // wrote onto a clip the researcher could not see. Not "the next
+                // row shown" instead: merging across a hidden clip would swallow it.
+                const nextClip = clipIndex >= 0 ? clips[clipIndex + 1] : undefined
+                const prevClip = clipIndex > 0 ? clips[clipIndex - 1] : undefined
+                const nextHidden = nextClip !== undefined && !shownClipIds.has(nextClip.id)
+                const prevHidden = prevClip !== undefined && !shownClipIds.has(prevClip.id)
                 // D27: the timeline is aria-hidden — the LIST row carries the
                 // accessible now-playing/coded state. Selection wins visually.
                 const atPlayhead = atPlayheadIds.has(clip.id)
@@ -2893,16 +3025,16 @@ export default function ObservationWorkbench() {
                       * (resequenced by time after every op), so neighbours are
                       * simply the next and previous entries. */}
                     <ContextMenuItem
-                      disabled={frozen || clipIndex < 0 || clipIndex >= clips.length - 1}
-                      onClick={() => void mergeClipIds([clip.id, clips[clipIndex + 1].id])}
+                      disabled={frozen || nextClip === undefined || nextHidden}
+                      onClick={() => { if (nextClip && !nextHidden) void mergeClipIds([clip.id, nextClip.id]) }}
                     >
-                      Merge with Next
+                      Merge with Next{nextHidden && !frozen && ' — hidden by the search'}
                     </ContextMenuItem>
                     <ContextMenuItem
-                      disabled={frozen || clipIndex <= 0}
-                      onClick={() => void mergeClipIds([clips[clipIndex - 1].id, clip.id])}
+                      disabled={frozen || prevClip === undefined || prevHidden}
+                      onClick={() => { if (prevClip && !prevHidden) void mergeClipIds([prevClip.id, clip.id]) }}
                     >
-                      Merge with Previous
+                      Merge with Previous{prevHidden && !frozen && ' — hidden by the search'}
                     </ContextMenuItem>
                     <ContextMenuItem disabled={!canMerge} onClick={() => void mergeSelection()}>
                       Merge Selected Clips
@@ -3086,6 +3218,17 @@ export default function ObservationWorkbench() {
                 onCreateNote={handleCreateNote}
                 isCreating={createNoteMutation.isPending}
                 onJumpToClip={(segId) => {
+                  // #1766: a jump to a clip the search hides clears the search,
+                  // so the clip is shown (and kept selected) — then scrolls in
+                  // the full list once that render lands.
+                  const target = clipMap.get(segId)
+                  if (target && !clipMatchesSearch(target, searchText)) {
+                    setSearchText('')
+                    setSelectedClips([segId])
+                    const index = clips.findIndex(c => c.id === segId)
+                    if (index >= 0) requestAnimationFrame(() => virtuosoRef.current?.scrollIntoView({ index, behavior: 'auto' }))
+                    return
+                  }
                   setSelectedClips([segId])
                   const index = filteredClips.findIndex(c => c.id === segId)
                   if (index >= 0) virtuosoRef.current?.scrollIntoView({ index, behavior: 'auto' })

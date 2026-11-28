@@ -54,4 +54,24 @@ describe('the formula preview', () => {
     await waitFor(() => expect(screen.getByText('Valid')).toBeTruthy(), { timeout: 2000 })
     expect(screen.queryByTestId('formula-warnings')).toBeNull()
   })
+
+  // #1781 (CB-9): `[School] + 1` showed a green "Valid" above "could not be
+  // evaluated" — two answers at once, and the save then refused.
+  it('a formula that cannot RUN says why in the status, and never "Valid"', async () => {
+    const CANNOT_RUN = 'The formula is written correctly but cannot run on the first rows: '
+      + '+ needs a number on each side, and one side here is not a number.'
+    vi.mocked(datasetsApi.previewComputedColumn).mockResolvedValue({
+      valid: true, error: null, evaluation_error: CANNOT_RUN, warnings: [], preview_rows: [], r_expression: null,
+    } as never)
+    render(
+      <ColumnFormDialog
+        open onOpenChange={() => {}} onSubmit={() => {}} isSubmitting={false}
+        submitError={null} title="Computed" mode="computed" projectId={1} datasetId={2}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText('Formula'), { target: { value: '[School] + 1' } })
+    await waitFor(() => expect(screen.getByText(CANNOT_RUN)).toBeTruthy(), { timeout: 2000 })
+    expect(document.getElementById('formula-status')!.contains(screen.getByText(CANNOT_RUN))).toBe(true)
+    expect(screen.queryByText('Valid')).toBeNull()
+  })
 })

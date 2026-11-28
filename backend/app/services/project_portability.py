@@ -35,10 +35,24 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from . import magnitude, media_storage
-from .archive_safety import assert_expanded_size_within_limit, assert_member_within
+from .archive_safety import (
+    MAX_MANIFEST_ENTRY_BYTES,
+    MAX_MERGE_PREVIEW_ENTRY_BYTES,
+    MAX_PROJECT_JSON_ENTRY_BYTES,
+    assert_expanded_size_within_limit,
+    assert_member_within,
+    read_entry_bounded,
+    refuse_unsupported_compression,
+)
+from .import_vocabulary import (
+    LEGACY_ALIASES,
+    refuse_non_finite_values,
+    refuse_unknown_values,
+    refuse_unknown_values_in_file,
+)
 from .dataset_rows import materialise_manual_cells  # #897
 from .id_set import in_id_set  # #994
-from .participant_dataset import MANAGED_COLUMN_SOURCE  # #921
+from .participant_dataset import MANAGED_COLUMN_SOURCE, clear_tool_column_rules  # #921, #1799
 from .participant_scores import (  # #922; the unarchive mark, Batch 6
     build_managed_spec, mark_participant_scores_stale, parse_managed_spec,
 )
@@ -1713,7 +1727,9 @@ def _read_manifest_and_check_format(zf: zipfile.ZipFile) -> dict:
     if "project.json" not in names:
         raise ValueError("Invalid project file: missing project.json")
 
-    manifest = json.loads(zf.read("manifest.json"))
+    # #1724: read whole, so bounded first — this runs at /validate-import, when the
+    # file has merely been CHOSEN.
+    manifest = json.loads(read_entry_bounded(zf, "manifest.json", limit=MAX_MANIFEST_ENTRY_BYTES))
 
     if manifest.get("format_type") != "mmproject":
         raise ValueError(
@@ -1770,6 +1786,8 @@ def validate_project_file(file_path: Path) -> dict:
 
             # #696: MAX_UPLOAD_SIZE caps the archive, not what it expands to.
             assert_expanded_size_within_limit(zf)
+            # #1797: and no member may be compressed a way that decompresses unbounded.
+            refuse_unsupported_compression(zf)
 
             manifest = _read_manifest_and_check_format(zf)
 
@@ -1787,6 +1805,66 @@ def validate_project_file(file_path: Path) -> dict:
 
     except zipfile.BadZipFile:
         raise ValueError("Invalid project file: not a valid ZIP file")
+
+
+#: What a merge does not import (Track J · J3-2) — the frozen structure the target already
+#: owns and the colleague's analysis and workspace — emptied by `blank_for_merge`, which
+#: `import_project` and #1813 (a)'s validate-time refusal both call.
+MERGE_BLANKED_KEYS: tuple[str, ...] = (
+    "code_equivalence_groups", "code_sets", "equivalence_groups", "recode_definitions",
+    "analysis_domains", "analysis_domain_members", "metric_definitions",
+    "computed_results", "row_scores", "statistical_tests",
+    "material_collections", "materials", "canvases", "canvas_themes",
+    "canvas_theme_relationships", "canvas_pending_items", "scratchpad_entries",
+)
+MERGE_NULLED_KEYS: tuple[str, ...] = ("text_coding_config", "quote_board_config")
+
+
+def blank_for_merge(data: dict) -> None:
+    """Empty, in place, the sections a merge does not import (their loops become no-ops)."""
+    for key in MERGE_BLANKED_KEYS:
+        data[key] = []
+    for key in MERGE_NULLED_KEYS:
+        data[key] = None
+
+
+def read_project_json(file_path: Path) -> dict:
+    """The archive's `project.json`, parsed under its #1724/#1797 bounds."""
+    with zipfile.ZipFile(str(file_path)) as zf:
+        refuse_unsupported_compression(zf)
+        data = json.loads(read_entry_bounded(zf, "project.json", limit=MAX_PROJECT_JSON_ENTRY_BYTES))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid project file: project.json is not a project")
+    return data
+
+
+def streamed_entity_keys(file_path: Path) -> set[str]:
+    """The `JSONL_ENTITY_KEYS` whose `.jsonl` member the archive holds — the keys the import
+    reads from the member (`_attach_entity_rows`), never from `project.json`."""
+    with zipfile.ZipFile(str(file_path)) as zf:
+        refuse_unsupported_compression(zf)  # #1797: every opener asks, though this reads names only
+        names = set(zf.namelist())
+    return {key for key in JSONL_ENTITY_KEYS if _entity_entry_name(key) in names}
+
+
+def refuse_values_every_import_refuses(data: dict, *, streamed: set[str]) -> None:
+    """#1813 (a) — at `/validate-import`, the file-value refusals (#1722's closed values,
+    #1798's non-finite numbers) EVERY import mode would give, so a merge or overwrite of a
+    refused file stops before its confirm flow instead of at Run.
+
+    `_preflight_import_refusals` asks them after a MERGE has blanked its sections, so a value
+    only in a blanked section (a recode rule, a canvas) refuses an overwrite and not a merge —
+    and validate does not know the mode yet. So this asks of a merge-blanked COPY: a refusal
+    there is one the merge gives, and the overwrite (which checks a superset) and a new import
+    give it too. Anything only an overwrite refuses is still refused at Run, before any write.
+    ``streamed`` (`streamed_entity_keys`) are dropped from the copy too: the import reads those
+    from their `.jsonl` members, never an inline copy in `project.json` (the review's find —
+    a hand-edited inline list holding *Infinity* would be refused here and imported there).
+    ``data`` is left as it was.
+    """
+    merged = {k: v for k, v in data.items() if k not in streamed}
+    blank_for_merge(merged)
+    refuse_unknown_values_in_file(merged)
 
 
 # ── Import ──────────────────────────────────────────────────────────────
@@ -1874,6 +1952,15 @@ def _entity_kwargs(
     # on uuid) imports with fresh_uuid=False to PRESERVE cross-copy identity.
     if fresh_uuid and "uuid" in valid_cols and not (overrides and "uuid" in overrides):
         kwargs["uuid"] = str(uuid.uuid4())
+    # #1722 / #1723: the backstop to the pre-flight's check of closed values — every row
+    # either insert path builds passes here, so a model the file check does not list is
+    # still refused (inside the transaction, which the caller rolls back). Cached per
+    # model; a model with no closed column (the data-scaled ones) costs one dict lookup.
+    refuse_unknown_values(model, kwargs)
+    # #1798: and every number column is finite. The pre-flight walks only rows already
+    # in memory, so this is where a v7 file's `.jsonl` rows (an answer's number, a
+    # passage's times) are checked — one lookup per number column of the model.
+    refuse_non_finite_values(model, kwargs)
     return kwargs
 
 
@@ -2835,7 +2922,11 @@ def _merge_preview_inputs(zf: zipfile.ZipFile) -> dict:
     """
     if _MERGE_PREVIEW_ENTRY in zf.namelist():
         try:
-            block = json.loads(zf.read(_MERGE_PREVIEW_ENTRY))
+            # An oversized entry is an ArchiveEntryTooLargeError, a ValueError: it falls
+            # back like any other unreadable entry (#1724).
+            block = json.loads(read_entry_bounded(
+                zf, _MERGE_PREVIEW_ENTRY, limit=MAX_MERGE_PREVIEW_ENTRY_BYTES,
+            ))
         except (ValueError, OSError, zipfile.BadZipFile):
             block = None
         if (
@@ -2846,7 +2937,7 @@ def _merge_preview_inputs(zf: zipfile.ZipFile) -> dict:
             _fill_block_provenance(zf, block)
             return block
 
-    data = json.loads(zf.read("project.json"))
+    data = json.loads(read_entry_bounded(zf, "project.json", limit=MAX_PROJECT_JSON_ENTRY_BYTES))
     # The two walks the previews used to do, kept together so the fallback's counts and
     # the export's two `GROUP BY`s stay the same two questions. The exported `user_id` /
     # `code_id` are the coder's / code's `_original_id` in the same file.
@@ -2894,7 +2985,9 @@ def _fill_block_provenance(zf: zipfile.ZipFile, block: dict) -> None:
     if not missing:
         return
     try:
-        coders = json.loads(zf.read("project.json")).get("coders", [])
+        coders = json.loads(
+            read_entry_bounded(zf, "project.json", limit=MAX_PROJECT_JSON_ENTRY_BYTES)
+        ).get("coders", [])
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, AttributeError):
         return
     stored = {c.get("_original_id"): c.get("machine_provenance") for c in coders}
@@ -2938,6 +3031,7 @@ def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
     """
     from ..auth import SYSTEM_CODER_TYPES
     with zipfile.ZipFile(str(file_path), "r") as zf:
+        refuse_unsupported_compression(zf)  # #1797
         inputs = _merge_preview_inputs(zf)
 
     # The install's coders once, for every file coder's options (a roster, never
@@ -3045,6 +3139,7 @@ def build_merge_code_preview(
     shared-frozen — no divergence — which is the common case). Categories are shown
     for context only; they are never matched on (R5). Read-only — no DB writes."""
     with zipfile.ZipFile(str(file_path), "r") as zf:
+        refuse_unsupported_compression(zf)  # #1797
         inputs = _merge_preview_inputs(zf)
 
     file_codes = inputs["codes"]
@@ -3656,7 +3751,17 @@ def _preflight_import_refusals(
     on a v≤6 file that is the whole-document parse `merge_preview.json` exists to avoid.
     All five are hand-edited, legacy or stale-screen states — and so is the sixth, a
     coding copy of a file whose coders carry no identity (#1469, an older build's file).
+    🔴 **EXCEPT the file-value check below, for a file with a local copy (#1813 (a)):** there
+    the additions preview parses `project.json` anyway, so validate asks
+    `refuse_values_every_import_refuses` of that one parse — merge-blanked, never stricter
+    than a merge — and a merge or overwrite of a refused file stops before its confirm flow.
     """
+    # 🔴 #1722 / #1723: a value outside a closed column's list refuses the whole file,
+    # naming it — an unreadable status made the project LIST answer 500 and the project
+    # undeletable; a format string became a path outside the data folder. The same
+    # check runs on every row `_entity_kwargs` builds, for a row this list misses.
+    refuse_unknown_values_in_file(data)
+
     # 🔴 #1039 (d): a coder of the CONSENSUS kind is refused, and the whole file with
     # it. No export writes one — the consensus layer's rows are filtered out
     # (`CONSENSUS_ORIGIN`), so its owner never reaches `coders` — and
@@ -3907,6 +4012,7 @@ def import_project(
             if name.startswith("/") or ".." in name:
                 raise ValueError(f"Invalid project file: suspicious path '{name}'")
         assert_expanded_size_within_limit(zf)
+        refuse_unsupported_compression(zf)  # #1797, as in validate_project_file
 
         # Format gate — must run here too, not just in /validate-import (see helper docstring)
         manifest = _read_manifest_and_check_format(zf)
@@ -3918,7 +4024,7 @@ def import_project(
         # (reproduced by execution: an excerpt exported at offset 16 imported at 15).
         file_version = int(manifest.get("format_version", 0) or 0)
 
-        data = json.loads(zf.read("project.json"))
+        data = json.loads(read_entry_bounded(zf, "project.json", limit=MAX_PROJECT_JSON_ENTRY_BYTES))
         # v7: the five data-scaled entities are their own entries; v<=6 leaves the inline
         # lists in place. Every `data.get(<entity>)` below reads whichever it is.
         _attach_entity_rows(zf, data, file_version)
@@ -3930,16 +4036,7 @@ def import_project(
             # merged — blank those sections so their import loops are no-ops (no per-loop
             # guards). DatasetValue + CodeApplication are handled specially below
             # (transitive-match / dedup); equivalence-group reconciliation is J3-2b.
-            for _k in (
-                "code_equivalence_groups", "code_sets", "equivalence_groups", "recode_definitions",
-                "analysis_domains", "analysis_domain_members", "metric_definitions",
-                "computed_results", "row_scores", "statistical_tests",
-                "material_collections", "materials", "canvases", "canvas_themes",
-                "canvas_theme_relationships", "canvas_pending_items", "scratchpad_entries",
-            ):
-                data[_k] = []
-            data["text_coding_config"] = None
-            data["quote_board_config"] = None
+            blank_for_merge(data)
 
         # #1150 (a): every refusal the file or the coder decisions can earn, BEFORE the
         # mode branch below writes the safety copy (merge, overwrite) or anything else.
@@ -4691,7 +4788,10 @@ def import_project(
             next_sequence_order[dataset_id] = value + 1
             return value
 
-        _LEGACY_COLUMN_TYPE = {"open_short": "open_text", "open_long": "open_text"}
+        # The legacy spellings live in `import_vocabulary.LEGACY_ALIASES`, which the
+        # pre-flight's check of closed values also reads (#1722) — one list, so a value
+        # translated here is never one the check refused.
+        _LEGACY_COLUMN_TYPE = LEGACY_ALIASES[(DatasetColumn, "column_type")]
         for item in data.get("dataset_columns", []):
             ct = item.get("column_type")
             if ct in _LEGACY_COLUMN_TYPE:
@@ -5163,6 +5263,15 @@ def import_project(
         if inserted_value_columns:
             db.flush()
             realign_undeclared_numbers(db, column_ids=inserted_value_columns)
+
+        # 🔴 #1799 — a file 1.7.0 wrote can carry missing-value rules on the
+        # participant table's score columns (its bulk door did not ask the gate,
+        # #1745), and `_build_entity` copies `missing_values` verbatim. The columns
+        # this import INSERTED (#714) are cleared as startup clears an install's;
+        # a merge skips an incoming managed column, so it inserts none. Every
+        # metric the import inserted is marked out of date below (§x.6).
+        db.flush()
+        clear_tool_column_rules(db, column_ids=inserted_ids.get("dataset_columns", set()))
 
         # 🔴 #1368 D4 — a computed column of the shape `[col] == "text"` that an OLDER
         # version computed holds that version's values; it arrives marked out of date.
@@ -5994,9 +6103,12 @@ def import_project(
                         folder = staged_files.lands_at("media", segment)
                     else:
                         folder = media_dir / str(pid) / segment
+                    # #1723: the file name comes from the one builder, which has no
+                    # name for a format we never store (the pre-flight refused it).
+                    name = media_storage.original_file_name(owner.media_format)
                     expected = (
-                        None if folder is None
-                        else folder / f"original.{owner.media_format}"
+                        None if folder is None or name is None
+                        else folder / name
                     )
                     if expected is None or not expected.is_file():
                         owner.media_filename = None

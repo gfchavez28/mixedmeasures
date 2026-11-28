@@ -231,6 +231,26 @@ def layer_scope_filter(layer_scope: str | None = None):
     return and_(non_consensus_filter(), without_machine_filter())
 
 
+def layer_scope_filter_for_targets(layer_scope: str | None = None):
+    """`layer_scope_filter`'s rows, spelled for a read ALREADY NARROWED TO ITS TARGETS — a
+    loader's ``segment_id IN (…)`` / ``dataset_value_id IN (…)``, or an EXISTS correlated to one
+    target (#1808).
+
+    🔴 **The consensus arm is a plan trap there.** ``origin = 'consensus'`` matches the WHERE of
+    the partial index ``ix_code_applications_consensus``, and SQLite (no statistics here) prefers
+    it to the target's own index — so the Quote Board's chips read under the Consensus layer
+    walked EVERY consensus row on the install once per 500 quotes (38–40 ms a chunk on 169,337
+    consensus rows, against 1 ms by the target). ``origin || ''`` names exactly the same rows, and
+    no index on ``origin`` can serve an expression, so the target's index is the way in.
+    ⚠️ Only for a target-scoped read: a project-wide consensus aggregate is what that partial
+    index is FOR (Track J · J2-5) — keep `layer_scope_filter` there. The other two arms do not
+    match the index's WHERE, so they are `layer_scope_filter`'s own.
+    """
+    if layer_scope == LAYER_CONSENSUS:
+        return CodeApplication.origin.concat("") == CONSENSUS_ORIGIN
+    return layer_scope_filter(layer_scope)
+
+
 def coder_scope_clause(coder_ids):
     """The ONE clause narrowing ``CodeApplication`` rows to a set of coders (J1).
 

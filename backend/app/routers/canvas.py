@@ -66,7 +66,9 @@ from ..services.canvas import (
     restore_snapshot,
     delete_snapshot,
 )
-from ..services.canvas_embed_scrub import holds_canvas_quotes
+from ..services.canvas_embed_scrub import (
+    CanvasScrubError, clear_record_drift_stamps, holds_canvas_quotes,
+)
 from ..services.canvas_export import ChartTable, DisplayAppendix, DisplayTable, export_canvas_docx
 from ..services.audit import log_action
 from ..config import get_media_dir
@@ -531,11 +533,20 @@ async def restore_theme_endpoint(
     # (`canvas_embed_scrub.py`) — but a deleted theme's record lives only in the page's undo
     # history, which no withdrawal reaches. Restoring it after one could bring a withdrawn
     # person's words back, so a record holding a quote is refused then.
-    if holds_canvas_quotes(data.content) and _withdrawn_since_delete(
-            db, project_id, data.id, data.deleted_audit_id):
-        raise HTTPException(status_code=409, detail=RESTORE_AFTER_WITHDRAWAL)
+    record = data.model_dump()
+    if _withdrawn_since_delete(db, project_id, data.id, data.deleted_audit_id):
+        if holds_canvas_quotes(record["content"]):
+            raise HTTPException(status_code=409, detail=RESTORE_AFTER_WITHDRAWAL)
+        # #1806 — a joint display's drift stamp printed the cells as they were, so for a group
+        # of one it is the person's answer. The withdrawal cleared every live stamp (D357);
+        # this record's come back cleared the same way — the section is restored, and the
+        # display says the figures went, as every other display in the project does.
+        try:
+            clear_record_drift_stamps(record["content"])
+        except CanvasScrubError:
+            raise HTTPException(status_code=409, detail=RESTORE_AFTER_WITHDRAWAL) from None
 
-    theme, lost = restore_theme(db, canvas_id, data.model_dump())
+    theme, lost = restore_theme(db, canvas_id, record)
 
     log_action(
         db, action="canvas_theme_restore", entity_type="canvas_theme",

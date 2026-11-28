@@ -39,7 +39,7 @@ const {
 const { attachRendererRecovery } = require('./renderer-recovery')
 const { runAsPrimaryInstance } = require('./single-instance')
 const {
-  canAutoUpdate,
+  updateMode,
   readAutoCheck,
   writeAutoCheck,
   createUpdaterController,
@@ -375,18 +375,20 @@ function createMainWindow(port) {
  * state push happens on the launch check, and a dropped push would leave the
  * renderer showing "idle" while an update downloads behind it.
  *
- * `electron-updater` is required lazily: on an unsupported install (dev run, or a
- * read-only AppImage) we never load it at all, so a broken/absent module can't
+ * `electron-updater` is required lazily: on an unsupported install (dev run, or Linux
+ * not run from an AppImage) we never load it at all, so a broken/absent module can't
  * take down startup for a user who was never going to auto-update anyway.
  */
 function setupUpdater() {
   const configPath = path.join(app.getPath('userData'), UPDATER_CONFIG_NAME)
-  const supported = canAutoUpdate({
+  // #1446: 'install' (macOS, Windows), 'notify' (a Linux AppImage: check, never replace),
+  // or 'none' (D9's unsupported).
+  const mode = updateMode({
     isPackaged: app.isPackaged,
     platform: process.platform,
     env: process.env,
-    fs,
   })
+  const supported = mode !== 'none'
 
   let autoUpdater = null
   if (supported) {
@@ -405,6 +407,7 @@ function setupUpdater() {
   const controller = createUpdaterController({
     autoUpdater,
     supported,
+    notifyOnly: mode === 'notify',
     autoCheck: readAutoCheck({ configPath, fs }),
     emit: send,
     log: (msg) => console.log(msg),
@@ -499,7 +502,8 @@ async function startup() {
     startupDeadline = createStartupDeadline()
     backend = startBackend(port, encryptionKeyHex, loopbackToken)
     createSplash()
-    await waitForHealth(port, { isExited: () => backendExited, deadline: startupDeadline })
+    // #1743: the token lets the probe check the PROOF only our engine can give; it is never sent.
+    await waitForHealth(port, { token: loopbackToken, isExited: () => backendExited, deadline: startupDeadline })
     await createMainWindow(port)
     updater = setupUpdater()
   } catch (err) {

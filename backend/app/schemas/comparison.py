@@ -135,11 +135,16 @@ class GroupStat(BaseModel):
 class TestResult(BaseModel):
     test_type: str
     statistic: float
-    df: float
+    #: Absent for Mann–Whitney's U, which has none (#1735).
+    df: float | None = None
     df2: float | None = None
     p: float
     effect_size: float
     effect_size_type: str
+    #: #1782 (F-10) — how the effect size was computed where its type alone does not say:
+    #: `pooled_sd` for every `cohens_d` (`comparisons.EFFECT_SIZE_BASIS_*`). `None` for a
+    #: type with one definition. The seventeenth stated-basis member.
+    effect_size_basis: str | None = None
     effect_size_label: str | None = None
     omega_squared: float | None = None
     # Classified from omega_squared, not from effect_size — a display that shows

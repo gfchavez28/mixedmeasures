@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState, useMemo } from 'react'
 import { FolderInput, Merge, EyeOff, ExternalLink, Eye, CheckSquare, FolderPlus } from 'lucide-react'
-import type { SelectionAnalysis } from './codebook-selection'
+import { codesToHideInCategory, type SelectionAnalysis } from './codebook-selection'
 import type { CodebookTreeResponse, CodebookCategoryNode } from '@/lib/api'
 
 interface CodebookNodeMenuProps {
@@ -9,6 +9,8 @@ interface CodebookNodeMenuProps {
   nodeId: string
   analysis: SelectionAnalysis
   treeData: CodebookTreeResponse
+  /** The codes hidden already — REQUIRED, so *Hide all codes in…* can ask what it would hide. */
+  hiddenCodeIds: ReadonlySet<number>
   onMove: () => void
   onDirectMove: () => void
   onMerge: () => void
@@ -61,6 +63,7 @@ export default function CodebookNodeMenu({
   nodeId,
   analysis,
   treeData,
+  hiddenCodeIds,
   onMove,
   onDirectMove,
   onMerge,
@@ -165,7 +168,10 @@ export default function CodebookNodeMenu({
       })
     }
 
-    if (isCategory) {
+    // #1765 (AL-33) — offered only where it would hide something: the ONE answer the
+    // handler hides by (`handleHideCategoryDescendants`), so an empty category — or one whose
+    // codes are all hidden already — no longer offers an item whose press changes nothing.
+    if (isCategory && codesToHideInCategory(entityId, treeData, hiddenCodeIds).length > 0) {
       const catName = getCategoryName(entityId, treeData)
       result.push({
         key: 'hide-category',
@@ -192,7 +198,7 @@ export default function CodebookNodeMenu({
     })
 
     return result
-  }, [analysis, isCategory, isCode, entityId, codeSegCount, nodeId, treeData, onDirectMove, onMove, onMerge, onMergeCategories, onGroupInto, onSelectAllInCategory, onHide, onHideCategoryDescendants, onViewSegments, onViewInPeek, onClose])
+  }, [analysis, isCategory, isCode, entityId, codeSegCount, nodeId, treeData, hiddenCodeIds, onDirectMove, onMove, onMerge, onMergeCategories, onGroupInto, onSelectAllInCategory, onHide, onHideCategoryDescendants, onViewSegments, onViewInPeek, onClose])
 
   const actionItems = items.filter(i => !i.disabled)
 

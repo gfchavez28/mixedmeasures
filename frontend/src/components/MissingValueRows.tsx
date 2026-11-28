@@ -259,6 +259,23 @@ export function MissingValueRows({
     : unclaimed
   const pickable = matching.slice(0, OBSERVED_PICK_LIMIT)
   const hidden = matching.length - pickable.length
+  // #1749 — the picker block is mounted while there is anything left to pick,
+  // never only while the FILTER matches something: it holds the box being
+  // typed in, and unmounting it took the text and the focus with it. The box
+  // is offered by how many values were OBSERVED, never by what typing or
+  // picking leaves: either can change while it has focus, and a box keyed on
+  // them removed itself on a no-match, on a pick, and on clearing it.
+  const showPicker = unclaimed.length > 0
+  const showFilter = observedValues.length > OBSERVED_PICK_LIMIT
+  const pickStatus = hidden > 0
+    // Never silently truncate: the researcher must be able to tell
+    // "this value is not in my data" from "this value is on page two".
+    ? `${hidden} more — type to narrow the list.`
+    : needle && matching.length === 0
+      ? (observedValues.some(v => searchable(v.value_text).includes(needle))
+          ? `Every observed value matching “${pickFilter}” is already declared above.`
+          : `No observed value matches “${pickFilter}”.`)
+      : ''
 
   const pickValue = useCallback((text: string) => {
     // Fill the first EMPTY value row rather than always appending: entering
@@ -392,7 +409,7 @@ export function MissingValueRows({
         </Button>
       </div>
 
-      {pickable.length > 0 && (
+      {showPicker && (
         <div className="mt-2">
           {/* 🔴 THE POINT OF THIS CONTROL IS THAT TYPING CANNOT BE MADE SAFE
             * (#823a). GSS stores ".i:  Inapplicable" with two interior spaces;
@@ -404,7 +421,7 @@ export function MissingValueRows({
           <p id={`${idPrefix}-pick-label`} className="text-xs text-mm-text-secondary mb-1">
             Or pick an observed value:
           </p>
-          {unclaimed.length > OBSERVED_PICK_LIMIT && (
+          {showFilter && (
             <Input
               value={pickFilter}
               onChange={e => setPickFilter(e.target.value)}
@@ -437,13 +454,12 @@ export function MissingValueRows({
               </button>
             ))}
           </div>
-          {hidden > 0 && (
-            // Never silently truncate: the researcher must be able to tell
-            // "this value is not in my data" from "this value is on page two".
-            <p aria-live="polite" className="text-xs text-mm-text-faint mt-1">
-              {`${hidden} more — type to narrow the list.`}
-            </p>
-          )}
+          {/* ONE polite line, mounted with the picker so a reader hears it
+            * change: a live region that mounts with its text is often not
+            * announced. Empty, it takes no room. */}
+          <p aria-live="polite" className="text-xs text-mm-text-faint mt-1 empty:mt-0">
+            {pickStatus}
+          </p>
         </div>
       )}
 

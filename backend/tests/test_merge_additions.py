@@ -362,7 +362,15 @@ def test_chunked_lookups_give_the_same_answer(client, monkeypatch):
 def test_the_pass_runs_off_the_event_loop():
     """1.3 s on BES's 122,382 records (2026-10-23) — on the loop it would hold every
     request, `/health` included (#1022). `validate_import_endpoint` stays `async` (it
-    awaits the upload), so the preview is handed to the threadpool."""
+    awaits the upload), so the preview is handed to the threadpool. Since #1797 the
+    WHOLE answer is (the coder preview's `project.json` fallback measured 13.2 s), so
+    the preview is computed inside the helper the endpoint hands over, and nowhere in
+    the endpoint itself."""
+    from app.routers import project_portability as router
+
     src = inspect.getsource(validate_import_endpoint)
-    assert "await run_in_threadpool(\n                    build_merge_additions_preview" in src
-    assert src.count("build_merge_additions_preview(") == 0
+    assert "await run_in_threadpool(_validate_import_result," in src
+    for name in ("build_merge_additions_preview(", "build_merge_coder_preview(",
+                 "build_merge_code_preview(", "validate_project_file("):
+        assert name not in src, name
+    assert "build_merge_additions_preview(" in inspect.getsource(router._validate_import_result)

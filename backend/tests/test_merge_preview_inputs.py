@@ -317,14 +317,17 @@ class TestTheEntryIsNotConsulted:
         db.add(target)
         db.flush()
 
+        # The spy is on `open`, the one door every member read goes through — `read`
+        # calls it, and since #1797 the bounded whole-entry read calls it directly (a
+        # spy on `read` then saw nothing, and the `not in` below passed blind).
         opened: list[str] = []
-        real_read = zipfile.ZipFile.read
+        real_open = zipfile.ZipFile.open
 
         def spy(self, name, *a, **k):
             opened.append(name if isinstance(name, str) else name.filename)
-            return real_read(self, name, *a, **k)
+            return real_open(self, name, *a, **k)
 
-        monkeypatch.setattr(zipfile.ZipFile, "read", spy)
+        monkeypatch.setattr(zipfile.ZipFile, "open", spy)
         build_merge_coder_preview(db, archive)
         build_merge_code_preview(db, archive, target.id)
 
@@ -340,15 +343,15 @@ class TestTheEntryIsNotConsulted:
         legacy = _without_the_entry(archive, tmp_path / "legacy.mmproject")
 
         opened: list[str] = []
-        real_read = zipfile.ZipFile.read
+        real_open = zipfile.ZipFile.open
 
         def spy(self, name, *a, **k):
             opened.append(name if isinstance(name, str) else name.filename)
-            return real_read(self, name, *a, **k)
+            return real_open(self, name, *a, **k)
 
-        monkeypatch.setattr(zipfile.ZipFile, "read", spy)
+        monkeypatch.setattr(zipfile.ZipFile, "open", spy)
         assert build_merge_coder_preview(db, legacy)
-        assert opened == ["project.json"]
+        assert "project.json" in opened, opened
 
     def test_the_import_never_reads_the_entry(self, db_session, tmp_path):
         """⚠️ The block is DERIVED data for a PREVIEW. Corrupting it must not disturb an

@@ -133,7 +133,9 @@ describe('#900 — the Fonts group names each size picker', () => {
    * That asymmetry is the whole of #900.
    */
   it('each caption names its own control, and the group carries "Fonts"', () => {
-    renderPanel({ chartType: 'bar' })
+    // A title is typed: since #1757 (AL-10) the Title picker is offered only once there
+    // is a title or subtitle to size, and this test reads all three names.
+    renderPanel({ chartType: 'bar', title: 'Codes by source' })
     fireEvent.click(screen.getByRole('button', { name: /appearance/i }))
 
     const group = screen.getByRole('group', { name: 'Fonts' })

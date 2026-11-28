@@ -13,7 +13,8 @@
  * whatever the server sent. The tie-break is the whole fix.
  */
 import { describe, it, expect } from 'vitest'
-import { compareSources, sortSources, sourceProgress } from './source-list-sort'
+import { compareSources, progressAllTied, sortSources, sourceProgress } from './source-list-sort'
+import { withProgressTie, type SortChoice } from './source-list-toolbar'
 
 interface Doc {
   id: number
@@ -128,5 +129,56 @@ describe('#1008 — a list may say what progress means, and may have none', () =
 
   it('reads a source with no counts at all (a dataset) as zero progress, not NaN', () => {
     expect(sourceProgress({ id: 1, name: 'survey' })).toBe(0)
+  })
+})
+
+describe('#1761 LP-2 — when every source ties, a progress sort has nothing to order', () => {
+  it('a fresh import (every source at 0 coded) ties', () => {
+    expect(progressAllTied([doc(1), doc(2), doc(3)])).toBe(true)
+  })
+
+  it('every source fully coded ties too — "all equal", not "nothing coded"', () => {
+    expect(progressAllTied([doc(1, { coded_segment_count: 10 }), doc(2, { coded_segment_count: 10 })])).toBe(true)
+  })
+
+  it('one source apart does not tie, wherever it sits', () => {
+    expect(progressAllTied([doc(1), doc(2), doc(3, { coded_segment_count: 1 })])).toBe(false)
+    expect(progressAllTied([doc(1, { coded_segment_count: 1 }), doc(2), doc(3)])).toBe(false)
+  })
+
+  it('compares PROGRESS, not counts: 2 of 4 and 5 of 10 tie', () => {
+    expect(progressAllTied([
+      doc(1, { segment_count: 4, coded_segment_count: 2 }),
+      doc(2, { segment_count: 10, coded_segment_count: 5 }),
+    ])).toBe(true)
+  })
+
+  it('uses the list’s own progress when it passes one (Observations: coverage)', () => {
+    const items = [doc(1), doc(2, { coded_segment_count: 3 })]
+    expect(progressAllTied(items)).toBe(false)
+    expect(progressAllTied(items, () => 0.5)).toBe(true)
+  })
+
+  it('fewer than two sources is not a tie: the toolbar offers no sort there (LP-1)', () => {
+    expect(progressAllTied([])).toBe(false)
+    expect(progressAllTied([doc(1)])).toBe(false)
+  })
+})
+
+describe('#1761 LP-2 — withProgressTie', () => {
+  const choices: SortChoice[] = [
+    { key: 'date', dir: 'desc', label: 'Newest first' },
+    { key: 'progress', dir: 'desc', label: 'Most coded' },
+    { key: 'progress', dir: 'asc', label: 'Least coded' },
+  ]
+
+  it('disables only the progress pair, with the reason, when tied', () => {
+    expect(withProgressTie(choices, true).map(c => c.disabledReason)).toEqual([undefined, 'all equal', 'all equal'])
+  })
+
+  it('hands the choices back untouched when not tied, and never mutates them', () => {
+    expect(withProgressTie(choices, false)).toBe(choices)
+    withProgressTie(choices, true)
+    expect(choices.every(c => c.disabledReason === undefined)).toBe(true)
   })
 })

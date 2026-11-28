@@ -18,6 +18,15 @@ class ConversationStatus(str, enum.Enum):
 # without importing router modules).
 VIDEO_FORMATS = frozenset({"mp4", "mov", "webm"})
 
+# EVERY format a recording can be stored as — what `_detect_format` and
+# `_refine_mp4_family` can return, and the keys of `routers/media.py::MEDIA_MIME`
+# (`test_import_closed_values_1722.py` holds the three equal). A recording's path
+# is `original.{media_format}`, so the column is a PATH COMPONENT: the one builder,
+# `services/media_storage.py::original_media_path`, refuses any other value, and a
+# `.mmproject` carrying one is refused at import (#1723 — a format string reached
+# a path join and read a file outside the data folder). A new format joins here.
+MEDIA_FORMATS = frozenset({"mp3", "m4a", "wav"}) | VIDEO_FORMATS
+
 
 class Conversation(Base):
     __tablename__ = "conversations"

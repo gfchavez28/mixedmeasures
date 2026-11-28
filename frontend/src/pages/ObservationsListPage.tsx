@@ -21,9 +21,9 @@ import { formatTimestamp } from '@/lib/utils'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
 import { forgetCachedProjectPages } from '@/lib/project-cache'
 import { SOURCE_KIND_ONE_LINER } from '@/lib/source-kind-copy'
-import { sortSources, type SortDirection, type SourceSortKey } from '@/lib/source-list-sort'
+import { progressAllTied, sortSources, type SortDirection, type SourceSortKey } from '@/lib/source-list-sort'
 import SourceListToolbar from '@/components/SourceListToolbar'
-import { DATE_AND_NAME_SORTS, type SortChoice } from '@/lib/source-list-toolbar'
+import { DATE_AND_NAME_SORTS, withProgressTie, type SortChoice } from '@/lib/source-list-toolbar'
 import { routeDroppedFiles } from '@/lib/import-routing'
 import { setPendingImportFiles } from '@/lib/pending-import-files'
 import { OBSERVATION_MEDIA_FORMAT_LABEL } from '@/lib/observation-import-formats'
@@ -149,7 +149,7 @@ export default function ObservationsListPage() {
         showListControls={observations.length > 0}
         searchText={searchText}
         onSearchChange={setSearchText}
-        sortChoices={OBSERVATION_SORTS}
+        sortChoices={withProgressTie(OBSERVATION_SORTS, progressAllTied(observations, coverageOf))}
         sortBy={sortBy}
         sortDir={sortDir}
         onSortChange={(key, dir) => { setSortBy(key); setSortDir(dir) }}

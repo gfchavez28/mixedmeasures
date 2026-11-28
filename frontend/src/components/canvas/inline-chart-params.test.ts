@@ -375,11 +375,41 @@ describe('the slab-2 request builders each mirror their own live caller', () => 
     }
   })
 
-  it('co-occurrence params carry no code_ids', () => {
+  it('a co-occurrence saved before #1758 carries no code_ids — it drew every code, and still does', () => {
+    // The fixture saved three ticked codes; the matrix took no code list until #1758.
     const params = extractQualComputeParams(qualConfig({ tab: 'relationships', rel_view: 'cooccurrence' }))
+    expect(params.cooccurrenceFollowsCodes).toBe(false)
     const cooc = buildQualCooccurrenceParams(params) as Record<string, unknown>
     expect(cooc.code_ids).toBeUndefined()
     expect(cooc.observation_ids).toBe('1')
+  })
+
+  describe('#1758 (AL-4) — a co-occurrence saved since counts its ticked codes', () => {
+    const since = (over: Record<string, unknown> = {}) => extractQualComputeParams(qualConfig({
+      tab: 'relationships', rel_view: 'cooccurrence', cooccurrence_follows_codes: true, ...over,
+    }))
+
+    it('sends the saved codes', () => {
+      expect(buildQualCooccurrenceParams(since()).code_ids).toBe('65,66,67')
+    })
+
+    it('with no code ticked it counts every code, as the view does', () => {
+      expect(buildQualCooccurrenceParams(since({ code_ids: [] })).code_ids).toBeUndefined()
+      expect(qualChartHasEnoughToFetch(since({ code_ids: [] }))).toBe(true)
+    })
+
+    it('one ticked code is no matrix — the save gate and the embed refuse it', () => {
+      expect(qualChartHasEnoughToFetch(since({ code_ids: [65] }))).toBe(false)
+      expect(qualChartHasEnoughToFetch(since({ code_ids: [65, 66] }))).toBe(true)
+    })
+
+    it('control: a chart saved before #1758 with one code still draws (every code)', () => {
+      const before = extractQualComputeParams(qualConfig({
+        tab: 'relationships', rel_view: 'cooccurrence', code_ids: [65],
+      }))
+      expect(qualChartHasEnoughToFetch(before)).toBe(true)
+      expect(buildQualCooccurrenceParams(before).code_ids).toBeUndefined()
+    })
   })
 
   it('reads show_effect_size as shown when absent', () => {

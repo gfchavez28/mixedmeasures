@@ -92,6 +92,8 @@ function renderReader(source: string, lens: CoderLens | null, over: Record<strin
           observations={[{ id: 9, name: 'Playground' }] as never}
           selectedSourceId={source} onSourceSelect={() => {}} source="all"
           coderLens={lens} viewerId={ALICE} blind={lens != null}
+          // #1758: every code ticked, so the chips here are decided by the coder lens alone.
+          lensCodeIds={new Set(CODES.map(c => c.id))}
           {...over}
         />
       </MemoryRouter>

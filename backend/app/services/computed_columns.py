@@ -157,16 +157,77 @@ _TOKEN_RE = re.compile(
 )
 
 
+# ── What a formula error SAYS (#1781 / #1780, 2026-11-23d) ──────────────────
+#
+# These sentences reach the researcher verbatim (the formula box's status line,
+# and since #1776 any failed save that shows the engine's reason). They used to
+# be the parser's own words — "Expected RPAREN but got '' at position 47" — with
+# token names and a 0-based offset. They now say what is wrong in the formula's
+# terms, and WHERE as a 1-based character count, which is what a person counts.
+
+def _at(pos: int) -> str:
+    """A 0-based offset as the 1-based character a person counts to."""
+    return f"character {pos + 1}"
+
+
+def _shown(t: Token) -> str:
+    """A token as the researcher typed it."""
+    if t.type == TokenType.COLREF:
+        return f"[{t.value}]"
+    if t.type == TokenType.STRING:
+        return f'"{t.value}"'
+    return t.value
+
+
+#: Characters that are not part of the language, but a person reaching for one
+#: meant something it HAS — so the sentence names that (#1780: the help once drew
+#: `==` as one glyph, and a single `=` is the commonest slip).
+_SUBSTITUTES: dict[str, str] = {
+    "=": "The single = at {at} does not compare values: use == (for example [Grade] == 3).",
+    "!": "The ! at {at} needs an = after it: != means “not equal to” (NOT goes before a condition).",
+    "≠": "The ≠ at {at} cannot be used in a formula: use != instead.",
+    "≤": "The ≤ at {at} cannot be used in a formula: use <= instead.",
+    "≥": "The ≥ at {at} cannot be used in a formula: use >= instead.",
+    "'": "The ' at {at} cannot start text: text goes between double quotation marks, for example \"Agree\".",
+    "“": "The curly quotation mark at {at} cannot be used: use straight ones, for example \"Agree\".",
+    "”": "The curly quotation mark at {at} cannot be used: use straight ones, for example \"Agree\".",
+}
+
+
+def _unexpected_character(expression: str, pos: int) -> str:
+    ch = expression[pos]
+    after = expression[pos + 1:pos + 2]
+    if ch == "=" and after in ("<", ">"):
+        # `=>` / `=<` — the operator meant, written the other way round.
+        return f"The ={after} at {_at(pos)} is written {after}= in a formula ({after}= means “{'greater' if after == '>' else 'less'} than or equal to”)."
+    if ch in _SUBSTITUTES:
+        return _SUBSTITUTES[ch].format(at=_at(pos))
+    if ch == "[" and after == "]":
+        return f"The [ ] at {_at(pos)} is empty: a variable's name goes between them, for example [Score]."
+    if not ch.isprintable():
+        return f"A formula cannot contain the invisible character U+{ord(ch):04X} ({_at(pos)}); delete it and retype what is around it."
+    if ch == "[":
+        return (
+            f"The [ at {_at(pos)} is not closed: a variable's name goes between "
+            "[ and ], for example [Score]."
+        )
+    if ch == "]":
+        return f"The ] at {_at(pos)} has no [ before it."
+    if ch == '"':
+        return (
+            f'The quotation mark at {_at(pos)} is not closed: text goes between two '
+            'quotation marks, for example "Agree".'
+        )
+    return f"A formula cannot contain {ch!r} ({_at(pos)})."
+
+
 def tokenize(expression: str) -> list[Token]:
     """Lex an expression string into a list of Tokens ending with EOF."""
     tokens: list[Token] = []
     pos = 0
     for m in _TOKEN_RE.finditer(expression):
         if m.start() != pos:
-            bad = expression[pos:m.start()]
-            raise ExpressionError(
-                f"Unexpected character '{bad}' at position {pos}"
-            )
+            raise ExpressionError(_unexpected_character(expression, pos))
         pos = m.end()
         kind = m.lastgroup
         if kind == "SKIP":
@@ -186,9 +247,7 @@ def tokenize(expression: str) -> list[Token]:
             tokens.append(Token(tt, value, m.start()))
 
     if pos != len(expression):
-        raise ExpressionError(
-            f"Unexpected character '{expression[pos]}' at position {pos}"
-        )
+        raise ExpressionError(_unexpected_character(expression, pos))
     tokens.append(Token(TokenType.EOF, "", len(expression)))
     return tokens
 
@@ -225,7 +284,17 @@ class _Parser:
         expr = self._or_expr()
         if self._peek().type != TokenType.EOF:
             t = self._peek()
-            raise ExpressionError(f"Unexpected token '{t.value}' at position {t.pos}")
+            if t.type == TokenType.RPAREN:
+                raise ExpressionError(f"The ) at {_at(t.pos)} has no ( before it.")
+            if t.type == TokenType.COMMA:
+                raise ExpressionError(
+                    f"The comma at {_at(t.pos)} is outside any function: a comma separates a "
+                    "function's values, as in MEAN([Q1], [Q2])."
+                )
+            raise ExpressionError(
+                f"Something is missing before {_shown(t)} at {_at(t.pos)}: two values "
+                "need an operator between them, such as + or ==."
+            )
         return expr
 
     # ── helpers ──
@@ -238,12 +307,30 @@ class _Parser:
         self._pos += 1
         return t
 
-    def _expect(self, tt: TokenType) -> Token:
+    #: What `_expect` names, in the formula's own terms (never a token type's name).
+    _EXPECTED_WORDS = {
+        TokenType.RPAREN: "a )",
+        TokenType.LPAREN: "a (",
+        TokenType.COMMA: "a comma",
+    }
+
+    def _expect(self, tt: TokenType, usage: str | None = None) -> Token:
+        """Consume a `tt`, or say what is missing. `usage`, when given, is the
+        construct's own shape (``IF(condition, value if true, value if false)``),
+        added because "a comma is missing" alone does not say which part."""
         t = self._advance()
         if t.type != tt:
-            raise ExpressionError(
-                f"Expected {tt.value} but got '{t.value}' at position {t.pos}"
-            )
+            wanted = self._EXPECTED_WORDS.get(tt, tt.value)
+            if t.type == TokenType.EOF:
+                if tt == TokenType.RPAREN:
+                    message = "The formula ends before every ( is closed: add the missing )."
+                else:
+                    message = f"The formula ends where {wanted} is needed."
+            else:
+                message = f"Expected {wanted} at {_at(t.pos)}, but found {_shown(t)}."
+            if usage:
+                message += f" It is written {usage}."
+            raise ExpressionError(message)
         return t
 
     # ── grammar rules (lowest → highest precedence) ──
@@ -275,7 +362,20 @@ class _Parser:
         left = self._addition()
         if self._peek().type in _COMPARISON_OPS:
             op_token = self._advance()
+            nxt = self._peek()
+            if op_token.type == TokenType.LT and nxt.type == TokenType.GT and nxt.pos == op_token.pos + 1:
+                # Excel's and SPSS's "not equal".
+                raise ExpressionError(
+                    f"The <> at {_at(op_token.pos)} is written != in a formula (“not equal to”)."
+                )
             right = self._addition()
+            if self._peek().type in _COMPARISON_OPS:
+                # `18 <= [Age] <= 65` — the banding shape, which reads as two comparisons.
+                chained = self._peek()
+                raise ExpressionError(
+                    f"The {chained.value} at {_at(chained.pos)} starts a second comparison: compare "
+                    "one pair at a time and join them with AND, as in [Age] >= 18 AND [Age] <= 65."
+                )
             return BinaryOp(op_token.value, left, right)
         return left
 
@@ -329,41 +429,60 @@ class _Parser:
         if t.type == TokenType.IDENT:
             return self._parse_function_call()
 
-        raise ExpressionError(f"Unexpected token '{t.value}' at position {t.pos}")
+        if t.type == TokenType.EOF:
+            raise ExpressionError(
+                "The formula ends too soon: a value is missing after the last operator."
+            )
+        if t.type in (TokenType.RPAREN, TokenType.COMMA):
+            what = "the )" if t.type == TokenType.RPAREN else "the comma"
+            raise ExpressionError(f"A value is missing before {what} at {_at(t.pos)}.")
+        raise ExpressionError(f"{_shown(t)} at {_at(t.pos)} needs a value before it.")
+
+    _IF_USAGE = "IF(condition, value if true, value if false)"
 
     def _parse_if(self) -> IfExpr:
         self._advance()  # consume IF
-        self._expect(TokenType.LPAREN)
+        self._expect(TokenType.LPAREN, self._IF_USAGE)
         condition = self._or_expr()
-        self._expect(TokenType.COMMA)
+        self._expect(TokenType.COMMA, self._IF_USAGE)
         then_expr = self._or_expr()
-        self._expect(TokenType.COMMA)
+        self._expect(TokenType.COMMA, self._IF_USAGE)
         else_expr = self._or_expr()
-        self._expect(TokenType.RPAREN)
+        self._expect(TokenType.RPAREN, self._IF_USAGE)
         return IfExpr(condition, then_expr, else_expr)
 
     def _parse_function_call(self) -> FunctionCall:
         name_token = self._advance()
         name = name_token.value.upper()
+        if name not in _KNOWN_FUNCTIONS and self._peek().type != TokenType.LPAREN:
+            # A bare word: almost always a variable written without its brackets.
+            raise ExpressionError(
+                f"'{name_token.value}' at {_at(name_token.pos)} is not a function: a variable's "
+                f"name goes between [ and ], for example [{name_token.value}]."
+            )
         if name not in _KNOWN_FUNCTIONS:
             raise ExpressionError(
-                f"Unknown function '{name_token.value}' at position {name_token.pos}"
+                f"Unknown function '{name_token.value}' at {_at(name_token.pos)}. "
+                f"The functions are {', '.join(sorted(_KNOWN_FUNCTIONS))}."
             )
-        self._expect(TokenType.LPAREN)
+        usage = f"{name}(…)"
+        self._expect(TokenType.LPAREN, usage)
         args: list[Expr] = [self._or_expr()]
         while self._peek().type == TokenType.COMMA:
             self._advance()
             args.append(self._or_expr())
-        self._expect(TokenType.RPAREN)
+        self._expect(TokenType.RPAREN, usage)
 
         min_args, max_args = _FUNC_ARG_COUNTS[name]
         if len(args) < min_args:
             raise ExpressionError(
-                f"{name} requires at least {min_args} argument(s), got {len(args)}"
+                f"{name} needs at least {min_args} values separated by commas; "
+                f"it has {len(args)}."
             )
         if max_args is not None and len(args) > max_args:
             raise ExpressionError(
-                f"{name} accepts at most {max_args} argument(s), got {len(args)}"
+                f"{name} takes at most {max_args} "
+                f"{'value' if max_args == 1 else 'values'}; it has {len(args)}."
             )
         return FunctionCall(name, tuple(args))
 
@@ -374,7 +493,7 @@ def parse(expression: str) -> Expr:
     Raises ExpressionError on syntax errors.
     """
     if not expression or not expression.strip():
-        raise ExpressionError("Expression is empty")
+        raise ExpressionError("The formula is empty.")
     tokens = tokenize(expression)
     return _Parser(tokens).parse()
 
@@ -629,7 +748,7 @@ def validate(
     resolved = _resolve(ast)
 
     if self_column_id is not None and self_column_id in dependency_ids:
-        raise ExpressionError("Expression cannot reference its own column")
+        raise ExpressionError("A formula cannot use its own column.")
 
     return ValidationResult(resolved, dependency_ids, warnings)
 
@@ -820,13 +939,13 @@ def _eval(
             if val[0] == _NULL:
                 return (_NULL, None)
             if val[0] != _NUM:
-                raise ExpressionError("Unary minus requires a numeric value")
+                raise ExpressionError("A minus sign can only go before a number, and this value is not one.")
             return (_NUM, -val[1])
         if node.op == "NOT":
             if val[0] == _NULL:
                 return (_NULL, None)
             if val[0] != _BOOL:
-                raise ExpressionError("NOT requires a boolean value")
+                raise ExpressionError("NOT goes before a condition, such as NOT [Age] > 18.")
             return (_BOOL, not val[1])
 
     if isinstance(node, BinaryOp):
@@ -837,7 +956,7 @@ def _eval(
         if cond[0] == _NULL:
             return (_NULL, None)
         if cond[0] != _BOOL:
-            raise ExpressionError("IF condition must be boolean")
+            raise ExpressionError("The first part of IF must be a condition, such as [Age] > 18.")
         if cond[1]:
             return _eval(node.then_expr, row, missing_rules)
         return _eval(node.else_expr, row, missing_rules)
@@ -879,7 +998,7 @@ def _eval_binary(
                 return (_BOOL, False)
             return (_NULL, None)
         if left[0] != _BOOL or right[0] != _BOOL:
-            raise ExpressionError("AND requires boolean operands")
+            raise ExpressionError("AND joins two conditions (such as [Age] > 18), and one side here is not a condition.")
         return (_BOOL, left[1] and right[1])
 
     if node.op == "OR":
@@ -892,7 +1011,7 @@ def _eval_binary(
                 return (_BOOL, True)
             return (_NULL, None)
         if left[0] != _BOOL or right[0] != _BOOL:
-            raise ExpressionError("OR requires boolean operands")
+            raise ExpressionError("OR joins two conditions (such as [Age] > 18), and one side here is not a condition.")
         return (_BOOL, left[1] or right[1])
 
     # Null propagation for all remaining ops
@@ -914,7 +1033,7 @@ def _eval_binary(
     if node.op in ("<", ">", "<=", ">="):
         if left[0] != _NUM or right[0] != _NUM:
             raise ExpressionError(
-                f"Comparison '{node.op}' requires numeric operands"
+                f"{node.op} compares numbers, and one side here is not a number."
             )
         lv, rv = left[1], right[1]
         if node.op == "<":
@@ -929,7 +1048,7 @@ def _eval_binary(
     if node.op in ("+", "-", "*", "/"):
         if left[0] != _NUM or right[0] != _NUM:
             raise ExpressionError(
-                f"Arithmetic '{node.op}' requires numeric operands"
+                f"{node.op} needs a number on each side, and one side here is not a number."
             )
         if node.op == "/" and right[1] == 0:
             return (_NULL, None)
@@ -960,7 +1079,7 @@ def _eval_function(
         if val[0] == _NULL:
             return (_NULL, None)
         if val[0] != _NUM:
-            raise ExpressionError("ABS requires a numeric value")
+            raise ExpressionError("ABS takes a number, and this value is not one.")
         return (_NUM, abs(val[1]))
 
     if name == "ROUND":
@@ -969,9 +1088,9 @@ def _eval_function(
         if val[0] == _NULL:
             return (_NULL, None)
         if val[0] != _NUM:
-            raise ExpressionError("ROUND requires a numeric first argument")
+            raise ExpressionError("ROUND's first value must be a number.")
         if digits_val[0] != _NUM:
-            raise ExpressionError("ROUND requires a numeric second argument (digits)")
+            raise ExpressionError("ROUND's second value is the number of decimal places, so it must be a number.")
         return (_NUM, round(val[1], int(digits_val[1])))
 
     # Row-wise aggregates: MEAN, SUM, MIN, MAX, COUNT_VALID
@@ -993,7 +1112,7 @@ def _eval_function(
             if v[0] == _NULL or v[0] == _TXT:
                 continue
             if v[0] != _NUM:
-                raise ExpressionError(f"{name} requires numeric arguments")
+                raise ExpressionError(f"{name} takes numbers only.")
             values.append(v[1])
 
         if name == "COUNT_VALID":

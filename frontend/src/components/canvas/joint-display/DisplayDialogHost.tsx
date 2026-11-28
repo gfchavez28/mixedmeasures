@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import type { JointDisplayPin } from '@/lib/joint-display'
 import { DISPLAY_NOT_LIVE_TEXT as NOT_LIVE } from '@/lib/joint-display-vocabulary'
 import JointDisplayBuilder from './JointDisplayBuilder'
+import GuidedFlow from './GuidedFlow'
 import PinPicker from './PinPicker'
 import CaseView from './CaseView'
 import { commitDisplay, DialogsContext, type DisplayDialogRequest } from './display-store'
@@ -84,6 +85,20 @@ export default function DisplayDialogHost({ projectId, children }: { projectId: 
             if (!live) toast.error(NOT_LIVE)
             return live
           }}
+        />
+      )}
+      {request?.kind === 'guided' && (
+        <GuidedFlow
+          open
+          onOpenChange={close}
+          projectId={projectId}
+          displayKey={request.displayKey}
+          initial={request.display}
+          scope={request.scope}
+          scopeReady={request.scopeReady}
+          self={request.self}
+          withholding={request.withholding}
+          coderName={request.coderName}
         />
       )}
     </DialogsContext.Provider>

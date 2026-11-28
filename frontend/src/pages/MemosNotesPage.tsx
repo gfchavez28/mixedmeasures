@@ -40,6 +40,11 @@ export default function MemosNotesPage() {
 
   // Focus management on tab switch
   useEffect(() => {
+    // #1838 (the fresh review's find): a switch made FROM the view tabs keeps focus there — the
+    // tab pattern, where the arrows walk the tabs and Tab moves into the panel. This effect runs
+    // after the switch's own (a child's effects run first), so it moved focus on to the panel
+    // after every arrow press and the next arrow reached nothing.
+    if (document.activeElement?.closest('[role="tablist"]')) return
     if (view === 'memos' || view === 'both') {
       memosRef.current?.focus()
     } else {

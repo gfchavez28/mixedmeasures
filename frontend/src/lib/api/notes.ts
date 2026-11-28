@@ -11,6 +11,9 @@ export interface Note {
   is_archived: boolean
   created_at: string
   updated_at: string
+  /** #1802 — set only by a restore whose passage a merge or split has hidden since
+   *  the note was archived: the note stays on it. */
+  passage_hidden?: 'merged' | 'split' | null
 }
 
 // All-Notes hierarchy types
@@ -21,6 +24,8 @@ export interface AllNotesConvNote {
   segment_id: number | null
   segment_text: string | null
   created_at: string
+  /** #1761 LP-7 — `include_archived` adds archived notes, so each says which it is. Required on all four kinds. */
+  is_archived: boolean
 }
 
 export interface AllNotesSpeaker {
@@ -43,6 +48,7 @@ export interface AllNotesCommentNote {
   dataset_value_id: number
   source_text: string | null
   created_at: string
+  is_archived: boolean
 }
 
 export interface AllNotesRow {
@@ -65,6 +71,7 @@ export interface AllNotesDocNote {
   segment_id: number | null
   segment_text: string | null
   created_at: string
+  is_archived: boolean
 }
 
 export interface AllNotesDocument {
@@ -81,6 +88,7 @@ export interface AllNotesObservationNote {
   /** The clip's LABEL (often ''), not transcript text. */
   segment_text: string | null
   created_at: string
+  is_archived: boolean
 }
 
 export interface AllNotesObservation {

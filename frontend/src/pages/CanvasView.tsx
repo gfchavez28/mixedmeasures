@@ -39,11 +39,13 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Plus, Copy, Trash2, Undo2, Redo2, PenLine, LayoutGrid, List, X, PanelRight, Grid3X3, FileText, BarChart3, GitCompare, HelpCircle, Paintbrush, Eye, EyeOff, Camera, RotateCcw, Download } from 'lucide-react'
+import { Plus, Copy, Trash2, Undo2, Redo2, PenLine, LayoutGrid, List, X, PanelRight, Grid3X3, FileText, BarChart3, GitCompare, HelpCircle, Paintbrush, Eye, EyeOff, Camera, RotateCcw, Download, Table2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { outlineItemName } from '@/lib/canvas-outline-name'
+import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import { excerptEmbedAttrs } from '@/lib/canvas-excerpt'
 import { formatRelativeTime } from '@/lib/format'
 import {
@@ -57,6 +59,8 @@ import ThemeContextMenu from '@/components/canvas/ThemeContextMenu'
 import { extractMaterialSummary, extractAllMaterialSummaries, computeNestingDepth } from '@/components/canvas/canvas-utils'
 import type { InsertNodeHandle } from '@/components/canvas/ThemeEditor'
 import WritingCanvas from '@/components/canvas/WritingCanvas'
+import { RESTORE_HISTORY_NOTICE, restoreSnapshotSafely, type WritingSaves } from '@/components/canvas/writing-saves'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import JointDisplayBuilder from '@/components/canvas/joint-display/JointDisplayBuilder'
 import DisplayDialogHost from '@/components/canvas/joint-display/DisplayDialogHost'
 import { newRowKey, type JointDisplay as JointDisplayModel } from '@/lib/joint-display'
@@ -118,7 +122,10 @@ function OutlineSidebar({
   onDeleteTheme: (themeId: number) => void
 }) {
   const [showIntegration, setShowIntegration] = useState(true)
-  const [focusMode, setFocusMode] = useState(false)
+  // Starts from the page's focused theme, not false: the panel UNMOUNTS (closed, or the
+  // Spatial view — #1759), and a remount beside a writing view still "Focusing on one theme"
+  // read *Focus* unpressed and refocused the first theme when pressed (#1759's review).
+  const [focusMode, setFocusMode] = useState(focusedThemeId != null)
   const [prevFocused, setPrevFocused] = useState(focusedThemeId)
   const integration = useMemo(() => computeIntegration(themes.filter(t => t.section_type === 'theme')), [themes])
   const depthMap = useMemo(() => computeNestingDepth(themes), [themes])
@@ -195,12 +202,19 @@ function OutlineSidebar({
           const info = isThemeType ? integration[theme.id] : null
           const summary = themeSummaries.get(theme.id)
           const materialCount = summary ? summary.excerptCount + summary.chartCount + summary.memoCount + summary.calloutCount : 0
+          // #1839: the name says what the badges and the number show; the previews line is the
+          // description, out of the name (it read the first three previews into it).
+          const shownIntegration = showIntegration ? info : null
+          const previewsId = shownIntegration && shownIntegration.sources.length > 0
+            ? `outline-previews-${theme.id}` : undefined
           return (
             <OutlineDropTarget key={theme.id} themeId={theme.id}>
             <ContextMenu>
             <ContextMenuTrigger asChild>
             <button
               type="button"
+              aria-label={outlineItemName(theme.name, materialCount, shownIntegration ?? null)}
+              aria-describedby={previewsId}
               onClick={() => {
                 onScrollToTheme(theme.id)
                 if (focusMode && isThemeType) onFocusTheme(theme.id)
@@ -274,7 +288,7 @@ function OutlineSidebar({
                 <span className="ml-auto text-xs text-mm-text-secondary tabular-nums shrink-0">{materialCount}</span>
               </div>
               {showIntegration && info && info.sources.length > 0 && (
-                <div className="text-[9px] text-mm-text-muted leading-tight truncate pl-3">
+                <div id={previewsId} className="text-[9px] text-mm-text-muted leading-tight truncate pl-3">
                   {info.sources.slice(0, 3).join(', ')}
                   {info.sources.length > 3 && ` +${info.sources.length - 3} more`}
                 </div>
@@ -349,6 +363,10 @@ export default function CanvasView() {
   // Focus tracking for material insertion
   const focusedEditorRef = useRef<{ themeId: number | null; insertNode: InsertNodeHandle | null } | null>(null)
   const themeInsertNodeRefs = useRef(new Map<number, { current: InsertNodeHandle | null }>())
+  /** #1815 — the mounted Writing view's saves, settled and closed before a snapshot restore. */
+  const writingSavesRef = useRef<WritingSaves | null>(null)
+  /** #1815 — the Writing view's key: a restore's rebuild advances it once the canvas is re-read. */
+  const [writingGeneration, setWritingGeneration] = useState(0)
 
   // Materials drawer state
   /** #963 — where focus lands when the materials pane goes `inert` on close. */
@@ -542,11 +560,32 @@ export default function CanvasView() {
     },
   })
 
+  // 🔴 #1815 — a restore replaces every section and can hand their ids back in another order,
+  // while each section's editor bound its content once. So the Writing view's saves are
+  // settled (sent, and awaited) and closed BEFORE the request, and after it the canvas query
+  // is RESET, re-read, and the view REMOUNTED by its key — an invalidate kept the mounted
+  // editors and their old prose, and the next keystroke saved it over the restored section
+  // (into another one when the ids came back reordered). ⚠️ The key is not optional: a reset
+  // alone remounts only if React renders the empty state in between, which a fast answer
+  // skips. The order lives in `writing-saves.ts::restoreSnapshotSafely`.
   const restoreSnapshotMut = useMutation({
-    mutationFn: (snapshotId: number) => canvasApi.restoreSnapshot(projectId, canvasId!, snapshotId),
+    mutationFn: (snapshotId: number) => restoreSnapshotSafely({
+      // #1835 — the history's entries name sections by id; after the restore those ids can be
+      // other sections' (Ctrl+Z on *Create theme* deleted a restored section).
+      forgetHistory: () => history.clear(RESTORE_HISTORY_NOTICE),
+      saves: writingSavesRef.current,
+      restore: () => canvasApi.restoreSnapshot(projectId, canvasId!, snapshotId),
+      rebuild: async () => {
+        // The editors that held these handles are gone; an insert must find a live one.
+        focusedEditorRef.current = null
+        await queryClient.resetQueries({ queryKey: ['canvas', projectId, canvasId] })
+        setWritingGeneration(g => g + 1)
+      },
+    }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['canvas', projectId, canvasId] })
       queryClient.invalidateQueries({ queryKey: ['snapshots', projectId, canvasId] })
+      // A section id may now name another section, so focus mode does not follow it.
+      setFocusedThemeId(null)
       setRestoreTarget(null)
       toast.success('Snapshot restored')
     },
@@ -1303,19 +1342,29 @@ export default function CanvasView() {
             </button>
             <div className="w-px h-4 bg-mm-border-subtle mx-0.5" />
             {/* Outline toggle */}
+            {/* #1759 (AQ-31) — the Outline is the Writing view's table of contents: a row
+                scrolls the writing to its section and *Focus* narrows the writing to one
+                theme, and in Spatial neither moved the canvas. Mode-disabled there, and the
+                panel is not shown there (it comes back with the Writing view). */}
             {themes.length >= 3 && (
               <button
-                onClick={() => setOutlineOpen(o => !o)}
+                type="button"
                 className={cn(
                   'p-1.5 rounded transition-colors',
-                  outlineOpen
+                  MODE_DISABLED_CLASS,
+                  outlineOpen && view === 'writing'
                     ? 'bg-[hsl(var(--mm-blue)/0.1)] text-[hsl(var(--mm-blue-text))]'
                     : 'text-mm-text-muted hover:text-mm-text hover:bg-mm-bg',
                 )}
-                title="Toggle outline"
-                aria-pressed={outlineOpen}
+                title={view === 'writing' ? 'Toggle outline' : 'Switch to the Writing view to see the outline'}
+                aria-pressed={view === 'writing' ? outlineOpen : undefined}
+                {...modeDisabledProps<HTMLButtonElement>({
+                  label: 'Outline',
+                  blockedReason: view === 'writing' ? null : 'available in the Writing view',
+                  onActivate: () => setOutlineOpen(o => !o),
+                })}
               >
-                <List className="w-3.5 h-3.5" />
+                <List className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
             {/* Convergence matrix toggle */}
@@ -1334,20 +1383,41 @@ export default function CanvasView() {
               <Grid3X3 className="w-3.5 h-3.5" />
               Matrix
             </button>
-            {/* Color bar toggle */}
+            {/* Color bar toggle.
+                #1759 (AQ-30) — the bars it hides are the Writing view's (the section
+                gutters and the material colours); in Spatial the press changed nothing.
+                Mode-disabled there, as *Joint display* is (#1778, #754): it comes back by
+                switching view. Its name is fixed and the state rides `aria-pressed`
+                (pressed = the bars are hidden).
+                #1841 (c) — the hover words sit on an `aria-hidden` span that fills the
+                button (#1287's shape): as the button's own `title` they became its
+                DESCRIPTION too, so Chrome's tree read *"Hide color bars"* twice. The name
+                already carries the Spatial view's reason. */}
             <button
               type="button"
-              onClick={() => setShowColorBars(prev => !prev)}
               className={cn(
-                'p-1.5 rounded transition-colors',
-                !showColorBars
+                'rounded transition-colors',
+                MODE_DISABLED_CLASS,
+                !showColorBars && view === 'writing'
                   ? 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300'
                   : 'text-mm-text-muted hover:text-mm-text hover:bg-mm-bg',
               )}
-              title={showColorBars ? 'Hide color bars' : 'Show color bars'}
-              aria-pressed={!showColorBars}
+              aria-pressed={view === 'writing' ? !showColorBars : undefined}
+              {...modeDisabledProps<HTMLButtonElement>({
+                label: 'Hide color bars',
+                blockedReason: view === 'writing' ? null : 'available in the Writing view',
+                onActivate: () => setShowColorBars(prev => !prev),
+              })}
             >
-              <Paintbrush className="w-3.5 h-3.5" />
+              <span
+                aria-hidden="true"
+                className="block p-1.5"
+                title={view !== 'writing'
+                  ? 'Switch to the Writing view to show or hide the color bars'
+                  : showColorBars ? 'Hide color bars' : 'Show color bars'}
+              >
+                <Paintbrush className="w-3.5 h-3.5" />
+              </span>
             </button>
             {/* Materials drawer toggle */}
             <button
@@ -1365,6 +1435,32 @@ export default function CanvasView() {
             >
               <PanelRight className="w-3.5 h-3.5" />
               Materials
+            </button>
+            {/* #1778 (CB-4): the joint display had ONE door, `/joint` typed on a new line —
+                no button or menu offered it. This opens the same builder; the display goes in
+                at the caret of the theme last focused, as a Materials insert does. The label
+                collapses `sr-only` below `lg` (never `hidden`, #717), the title stays for hover.
+                ⚠️ The Spatial view mounts no theme editor, while the last-focused editor's
+                insert handle outlives it — so there the button is MODE-disabled (#754: a
+                persistent mode explains itself) and its press does nothing (the review found
+                a display built there would be inserted into a destroyed editor and lost). */}
+            <button
+              type="button"
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium transition-colors text-mm-text-muted hover:text-mm-text hover:bg-mm-surface-hover',
+                MODE_DISABLED_CLASS,
+              )}
+              title={view === 'writing'
+                ? 'Add a joint display to the theme you are writing in'
+                : 'Switch to the Writing view to add a joint display'}
+              {...modeDisabledProps<HTMLButtonElement>({
+                label: 'Joint display',
+                blockedReason: view === 'writing' ? null : 'available in the Writing view',
+                onActivate: () => openJointDisplayBuilder(),
+              })}
+            >
+              <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="sr-only lg:not-sr-only">Joint display</span>
             </button>
             <button
               onClick={() => handleCreateTheme({ name: 'New theme' })}
@@ -1558,7 +1654,7 @@ export default function CanvasView() {
       <DndContext onDragEnd={handleDragEnd}>
       <div className="flex flex-1 overflow-hidden">
         {/* Outline sidebar */}
-        {outlineOpen && canvas && themes.length >= 3 && (
+        {outlineOpen && view === 'writing' && canvas && themes.length >= 3 && (
           <OutlineSidebar
             themes={themes}
             pendingItemCount={canvas.pending_items?.length ?? 0}
@@ -1601,7 +1697,7 @@ export default function CanvasView() {
         {view === 'writing' && canvas && !canvasLoading && (
           // The joint display's dialogs live OUTSIDE its node view, which ProseMirror re-creates
           // whenever a modal dialog opens on this page (`joint-display/display-store.ts`).
-          <DisplayDialogHost projectId={projectId}>
+          <DisplayDialogHost key={writingGeneration} projectId={projectId}>
           <WritingCanvas
             projectId={String(projectId)}
             canvas={canvas}
@@ -1620,6 +1716,7 @@ export default function CanvasView() {
             themeInsertNodeRefs={themeInsertNodeRefs.current}
             showColorBars={showColorBars}
             onContentSaved={invalidateCanvas}
+            savesRef={writingSavesRef}
           />
           </DisplayDialogHost>
         )}
@@ -1735,25 +1832,20 @@ export default function CanvasView() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Restore snapshot confirmation */}
-      <AlertDialog open={restoreTarget !== null} onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Restore snapshot?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will replace the current canvas state with "{restoreTarget?.name}". A backup of the current state will be saved automatically.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => restoreTarget && restoreSnapshotMut.mutate(restoreTarget.id)}
-            >
-              Restore
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Restore snapshot confirmation. #1815 — it stays open and busy until the restore
+          answers (it closed on the press), so nobody types into editors whose saves the
+          restore has closed. A failure is said by the app's mutation default. */}
+      <ConfirmDialog
+        open={restoreTarget !== null}
+        onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}
+        title="Restore snapshot?"
+        description={`This will replace the current canvas state with "${restoreTarget?.name ?? ''}". A backup of the current state will be saved automatically.`}
+        confirmLabel="Restore"
+        loadingLabel="Restoring…"
+        destructive={false}
+        loading={restoreSnapshotMut.isPending}
+        onConfirm={() => { if (restoreTarget) restoreSnapshotMut.mutate(restoreTarget.id) }}
+      />
 
       {/* #854(e): snapshot delete confirmation — the sibling Restore has had one
           all along, and this is the more destructive of the two: a restore is

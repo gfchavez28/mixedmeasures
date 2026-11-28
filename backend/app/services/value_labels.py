@@ -287,8 +287,13 @@ def column_label_to_code(column: DatasetColumn) -> dict[str, float]:
         return {}
     if not isinstance(labels, list) or not isinstance(values, list):
         return {}
+    return invert_code_to_label(build_code_to_label(labels, values))
+
+
+def invert_code_to_label(code_to_label: dict[float, str]) -> dict[str, float]:
+    """``{code: label}`` → ``{label: code}``; a shared label keeps its first code."""
     out: dict[str, float] = {}
-    for code, label in build_code_to_label(labels, values).items():
+    for code, label in code_to_label.items():
         out.setdefault(str(label), code)
     return out
 
@@ -640,6 +645,13 @@ def substitute_code(cell: str, code_to_label: dict[float, str]) -> tuple[str, fl
     return cell, code
 
 
+def label_resolver(code_to_label: dict[float, str]):
+    """The column's label rule (``text_code_resolver``) over a ``{code: label}``
+    dictionary — built ONCE per column, because ``resolve_labelled_cell`` runs
+    per cell."""
+    return text_code_resolver(invert_code_to_label(code_to_label))
+
+
 def resolve_labelled_cell(
     cell: str,
     column_type: str,
@@ -647,27 +659,52 @@ def resolve_labelled_cell(
     scale_values: list[float] | None,
     code_to_label: dict[float, str],
     missing_rules: list | None = None,
+    *,
+    resolve_label=None,
 ) -> tuple[str, float | None]:
     """Resolve an APPEND cell for a (possibly value-labelled) column, handling
     BOTH label-format and code-format files (#575 append parity).
+    Returns ``(value_text, value_numeric)``, in this order:
 
-    Try the label→code direction first (unchanged behavior for a label-format
-    append and for every non-scale column); only when that misses AND the column
-    carries a code→label dictionary do we treat the cell as a numeric code and
-    substitute. Returns ``(value_text, value_numeric)``.
+      1. the MISSING channel (below);
+      2. a LABEL of the column → the cell as typed, with its label's code
+         (``text_code_resolver``'s label rungs: exact, stripped, then without
+         case — the way the import numbers a label cell, #1107);
+      3. a DECLARED code → its label, with the code (``substitute_code``);
+      4. the column type's own rule (``_compute_value_numeric``);
+      5. ``substitute_code`` — an undeclared numeric code keeps its number.
+
+    🔴 **The declared code comes BEFORE the type's rule (#1729).** For a NUMERIC
+    or PERCENTAGE column, ``_compute_value_numeric`` parses every number, so with
+    the type first an appended "3" on a column the Variables editor labelled
+    "3 = Third grade" (it keeps the column's type) stayed a bare "3" and never
+    met its label. ⚠️ **The LABEL comes before the code** so a label whose text
+    is another code's number (code 4 labelled "5" beside a declared 5) reads as
+    the label, which is how the cells carrying it were written.
 
     ``missing_rules`` (#592 §I.2b): the column's declared missing rules run
     BEFORE label/code resolution — a declared-missing cell never gets a
     numeric, and when its discrete rule carries a label the cell lands as
     that label (the text existing labelled-missing rows carry, so the dedup
     fingerprint can match them). Threaded into the numeric compute too, so a
-    declared-[] column's "N/A" resolves as data (REPLACE).
+    declared-[] column's "N/A" resolves as data (REPLACE). A cell the DEFAULTS
+    call missing skips steps 2–3, as it always skipped the label match.
+
+    ``resolve_label`` is ``label_resolver(code_to_label)``, passed by a caller
+    resolving many cells of one column; built here when omitted.
     """
     if not cell:
         return "", None
     if is_declaration(missing_rules) and is_missing(cell, missing_rules):
         label = matched_missing_label(cell, missing_rules)
         return (label if label is not None else cell), None
+    if code_to_label and not is_missing(cell, missing_rules):
+        hit = (resolve_label or label_resolver(code_to_label))(cell)
+        if hit is not None and hit[1] is not None:
+            return cell, hit[0]
+        text, code = substitute_code(cell, code_to_label)
+        if code is not None and code in code_to_label:
+            return text, code
     vn = _compute_value_numeric(cell, column_type, scale_labels, scale_values,
                                 missing_rules=missing_rules)
     if vn is not None:
@@ -675,6 +712,44 @@ def resolve_labelled_cell(
     if code_to_label:
         return substitute_code(cell, code_to_label)
     return cell, None
+
+
+def keeps_unmapped_numbers(primary, column, *, assigns_new_numbers: bool) -> bool:
+    """May re-applying ``primary`` leave a cell its mapping does not cover with the
+    number it already holds, instead of NULL (#1729)? The ONE answer, asked by the
+    append, the declaration and the un-declaration.
+
+    Only for a MACHINE-made ``scale_map`` (``is_auto_detected``). Its mapping is the
+    column's declared dictionary, and ``apply_value_labels`` keeps every undeclared
+    code's number, so re-applying it with the CASE's ``else NULL`` took away numbers
+    the labelling had kept: an appended "4" on a column labelling only 3, and, on a
+    declaration, the 40 existing 4s. A researcher's rule (``is_auto_detected`` is
+    cleared on edit), a reverse and a collapse keep NULL-for-unmapped: their output
+    is not the cell's own code (#793).
+
+    ``assigns_new_numbers=False`` — re-applying over cells that already hold their
+    numbers (the declaration's #603 re-apply). Keeping a stored number never
+    invents one, so this is right on every type.
+
+    ``assigns_new_numbers=True`` — a cell that has no number of its own yet: an
+    appended cell, or one an un-declaration recovers. 🔴 **ORDINAL is excluded**:
+    two writers make this primary (``tests/test_auto_primary_writers_1729.py``
+    pins them) and on an ordinal column they are IDENTICAL AT REST with OPPOSITE
+    answers — the label-format import (``import_dataset_csv``) stores an
+    out-of-scale "99" with no number, while ``apply_value_labels`` (the editor, the
+    wizard's ``cells_are_codes``) stores it as 99. Nothing persisted says which
+    wrote it, so an ordinal column keeps the import's answer (residual #1730). On
+    every other type the import makes no such primary, so it can only be
+    ``apply_value_labels``' — which is what makes "auto and not ordinal" mean the
+    value-label primary.
+    """
+    if primary is None or not primary.is_auto_detected:
+        return False
+    if getattr(primary.recode_type, "value", primary.recode_type) != RecodeType.SCALE_MAP.value:
+        return False
+    if not assigns_new_numbers:
+        return True
+    return getattr(column.column_type, "value", column.column_type) != ColumnType.ORDINAL.value
 
 
 def apply_value_labels(

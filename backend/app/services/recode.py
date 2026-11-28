@@ -302,6 +302,44 @@ def compute_value(
     return result
 
 
+def compute_cell_number(
+    value_text: str,
+    definition: RecodeDefinition,
+    *,
+    held: float | None,
+    keep_unmapped: bool,
+    missing_rules: list | None = None,
+) -> float | None:
+    """ONE cell's ``value_numeric`` once ``definition`` (a primary) is applied to it
+    — the one-cell form of ``apply_definition_to_column`` (#1796).
+
+    The grid's cell edit stores ``held``, the number the append resolver gave the
+    cell, and then applies the primary to that cell exactly as an append applies
+    it to its new rows: the null set → no number; a mapped value → the rule's
+    number; anything else (unmapped, a CATEGORY_GROUP's name, a non-numeric
+    mapping value) keeps ``held`` when ``keep_unmapped``, else no number.
+    ``keep_unmapped`` is ``value_labels.keeps_unmapped_numbers(…,
+    assigns_new_numbers=True)`` — never a literal.
+
+    ⚠️ The null set is asked FIRST and separately because ``compute_value``
+    answers ``None`` both for a null-set value and for an unmapped one, and only
+    the second may keep ``held``: the bulk path's CASE writes NULL for a null-set
+    value whatever ``keep_unmapped`` says.
+    """
+    if not value_text or not value_text.strip():
+        return None
+    lower_excludes = {v.lower() for v in _parse_exclude_values(definition)}
+    if _effective_null_set_hit(value_text, lower_excludes, missing_rules):
+        return None
+    out = compute_value(value_text, definition, missing_rules=missing_rules)
+    if out is not None and definition.recode_type != RecodeType.CATEGORY_GROUP:
+        try:
+            return float(out)
+        except (ValueError, TypeError):
+            pass
+    return held if keep_unmapped else None
+
+
 #: How ONE distinct source ``value_text`` is treated by a definition.
 #: ``kind`` is ``'mapped'`` | ``'null_set'`` | ``'unmapped'``; ``output`` is the
 #: computed value for a mapped entry (already reflected for a REVERSE) and
@@ -428,10 +466,18 @@ def apply_definition_to_column(
     db: Session,
     definition: RecodeDefinition,
     row_ids: list[int] | None = None,
+    *,
+    keep_unmapped: bool = False,
 ) -> dict:
     """
     For a primary scale_map definition: bulk UPDATE value_numeric on DatasetValue
     using CASE WHEN with case-insensitive matching.
+
+    ``keep_unmapped`` (#1729): a cell the definition does not cover keeps the
+    number it holds instead of NULL. Decided ONLY by
+    ``value_labels.keeps_unmapped_numbers`` — never passed as a literal. ``unmapped``
+    still lists those values; whether a cell ended with no number is the caller's
+    to read.
 
     Returns {"updated": N, "unmapped": [...], "excluded": N,
     "missing_overridden": [...]} — the last being mapped values the column's
@@ -484,7 +530,7 @@ def apply_definition_to_column(
                 "missing_overridden": missing_overridden}
 
     # Build the CASE expression
-    case_expr = case(*whens, else_=None)
+    case_expr = case(*whens, else_=DatasetValue.value_numeric if keep_unmapped else None)
 
     # Bulk update
     query = (

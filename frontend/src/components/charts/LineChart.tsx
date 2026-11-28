@@ -17,6 +17,7 @@ import {
   mergeFormatting,
   wrapLabel,
   resolveGroupColors,
+  resolveColorPalette,
   LINE_DASH_PATTERNS,
   computeLogDomain,
   formatScalar,
@@ -142,6 +143,9 @@ export default function LineChartComponent({
     () => isGrouped ? resolveGroupColors(groupValues, fmt.colorPalette) : {},
     [isGrouped, groupValues, fmt.colorPalette],
   )
+  // #1757 AQ-6: the ungrouped line takes a variable group's colour, else the palette's
+  // first — it was a fixed blue, so *Color palette* changed nothing here.
+  const ungroupedColor = series[0]?.points[0]?.color || resolveColorPalette(fmt.colorPalette)[0] || '#3b82f6'
 
   // Build recharts-compatible flat data: one entry per X label
   const chartData = useMemo(() => {
@@ -266,7 +270,7 @@ export default function LineChartComponent({
             <Area
               dataKey="_band_value"
               type="linear"
-              fill={series[0]?.points[0]?.color || '#3b82f6'}
+              fill={ungroupedColor}
               fillOpacity={0.12}
               stroke="none"
               isAnimationActive={false}
@@ -289,11 +293,11 @@ export default function LineChartComponent({
             <Line
               dataKey="value"
               type="linear"
-              stroke={series[0]?.points[0]?.color || '#3b82f6'}
+              stroke={ungroupedColor}
               strokeWidth={markersOnly ? 0 : 2}
               dot={(props: Record<string, unknown>) => {
                 const { cx, cy } = props as { cx: number; cy: number }
-                return <CustomDot cx={cx} cy={cy} fill={series[0]?.points[0]?.color || '#3b82f6'} shape="circle" size={fmt.pointSize} />
+                return <CustomDot cx={cx} cy={cy} fill={ungroupedColor} shape="circle" size={fmt.pointSize} />
               }}
               activeDot={{ r: fmt.pointSize + 2 }}
               isAnimationActive={false}

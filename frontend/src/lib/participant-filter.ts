@@ -23,12 +23,14 @@ export const PARTICIPANT_FILTER_RULE =
   + 'the person each is linked to, and survey answers by record. Observations have no participant '
   + 'link, so their clips are left out.'
 
-/** The charts the filter does not reach, and the sentence each shows while a filter is on. */
+/** The views the filter does not reach, and the sentence each shows while a filter is on.
+ *  #1758 (AL-17): Content › By Source joins them — it reads a whole source as the workbench does. */
 export const FILTER_NOT_APPLIED = {
   saturation: 'The participant filter does not apply to the saturation curve: it counts every '
     + 'selected source.',
   timeline: 'The participant filter does not apply to the timeline: it draws every clip of the '
     + 'selected observations, which have no participant link.',
+  'by-source': 'The participant filter does not apply to By Source: it shows the whole source.',
 } as const
 
 export type FilterNotAppliedChart = keyof typeof FILTER_NOT_APPLIED

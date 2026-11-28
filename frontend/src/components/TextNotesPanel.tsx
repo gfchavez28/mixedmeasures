@@ -26,7 +26,10 @@ interface TextNotesPanelProps {
   projectId: number
   focalColumnIds: number[]
   selectedValueId: number | null
-  onDeleteNote?: (noteId: number, noteContent: string, datasetValueId: number) => void
+  /** The page's undoable delete. REQUIRED (#1803): the panel's own fallback — a
+   *  toast whose *Undo* wrote a NEW note with the old words — had no caller and
+   *  carried the defect the page's undo had, so it is gone rather than fixed twice. */
+  onDeleteNote: (noteId: number) => void
 }
 
 export default function TextNotesPanel({ projectId, focalColumnIds, selectedValueId, onDeleteNote }: TextNotesPanelProps) {
@@ -89,38 +92,14 @@ export default function TextNotesPanel({ projectId, focalColumnIds, selectedValu
     onError: () => { toast.error('Failed to update note') },
   })
 
-  const deleteMutation = useMutation({
-    mutationFn: (noteId: number) => textCodingApi.deleteNote(projectId, noteId),
-    onSuccess: invalidateNotes,
-    onError: () => { toast.error('Failed to delete note') },
-  })
-
   const handleCreate = () => {
     if (!newContent.trim() || !selectedValueId) return
     createMutation.mutate(newContent.trim())
   }
 
   const handleDelete = useCallback((note: TextCodingNote) => {
-    if (onDeleteNote && note.dataset_value_id) {
-      onDeleteNote(note.id, note.content, note.dataset_value_id)
-    } else {
-      // Fallback: delete with undo toast
-      deleteMutation.mutate(note.id)
-      toast('Note deleted', {
-        action: {
-          label: 'Undo',
-          onClick: () => {
-            if (note.dataset_value_id) {
-              textCodingApi.createNote(projectId, {
-                dataset_value_id: note.dataset_value_id,
-                content: note.content,
-              }).then(() => invalidateNotes())
-            }
-          },
-        },
-      })
-    }
-  }, [onDeleteNote, deleteMutation, projectId, invalidateNotes])
+    onDeleteNote(note.id)
+  }, [onDeleteNote])
 
   const renderNote = (note: TextCodingNote, highlight: boolean) => (
     <div key={note.id} className={`px-2 py-1.5 text-sm group ${highlight ? 'bg-mm-blue/10 rounded' : ''}`}>

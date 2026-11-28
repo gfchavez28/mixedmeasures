@@ -441,4 +441,54 @@ describe('MissingValueRows — the picker filter (#823a)', () => {
     })
     expect(screen.queryAllByTestId('mv-pick')).toHaveLength(0)
   })
+
+  // #1749 — the whole picker block, the box being typed in included, used to
+  // unmount on a filter that matched nothing: the typed text went with it,
+  // focus fell to the page, and nothing on screen brought the box back.
+  it('🔴 #1749: the filter box survives a filter that matches nothing, keeps its text, and says so', () => {
+    render(<Harness initialMode="custom" initialRows={[val('')]} observedValues={many} />)
+    const box = screen.getByTestId('mv-pick-filter') as HTMLInputElement
+    box.focus()
+    fireEvent.change(box, { target: { value: 'zzz' } })
+
+    const after = screen.getByTestId('mv-pick-filter') as HTMLInputElement
+    expect(after).toBe(box)                       // the same node: never remounted
+    expect(after.value).toBe('zzz')
+    expect(document.activeElement).toBe(after)
+    expect(screen.getByText('No observed value matches “zzz”.')).toBeInTheDocument()
+
+    // Positive control: clearing the box brings the chips back.
+    fireEvent.change(after, { target: { value: '' } })
+    expect(screen.getAllByTestId('mv-pick').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/No observed value matches/)).toBeNull()
+  })
+
+  it('#1749: a filter matching only values already declared says they are declared, not absent', () => {
+    render(<Harness initialMode="custom" initialRows={[val('resp 3')]} observedValues={many} />)
+    fireEvent.change(screen.getByTestId('mv-pick-filter'), { target: { value: 'resp 3' } })
+    expect(screen.queryAllByTestId('mv-pick')).toHaveLength(0)
+    expect(screen.getByText('Every observed value matching “resp 3” is already declared above.'))
+      .toBeInTheDocument()
+  })
+
+  it('#1749: the box stays while it holds text, even once picking leaves too few values to need it', () => {
+    // 21 observed values: the box is offered above 12 unclaimed. Narrow to the
+    // 11 `resp 1…` values and pick nine of them — 12 left unclaimed. The filter
+    // is still applied, so its box must still be there to show and clear it.
+    render(<Harness initialMode="custom" initialRows={[val('')]} observedValues={many} />)
+    fireEvent.change(screen.getByTestId('mv-pick-filter'), { target: { value: 'resp 1' } })
+    for (let i = 0; i < 9; i++) fireEvent.click(screen.getAllByTestId('mv-pick')[0])
+
+    const box = screen.getByTestId('mv-pick-filter') as HTMLInputElement
+    expect(box.value).toBe('resp 1')
+    expect(screen.getAllByTestId('mv-pick')).toHaveLength(2)   // resp 18, resp 19
+
+    // …and clearing it then keeps the box too (the review's case: 12 left,
+    // the box emptied with focus in it).
+    box.focus()
+    fireEvent.change(box, { target: { value: '' } })
+    const after = screen.getByTestId('mv-pick-filter') as HTMLInputElement
+    expect(after).toBe(box)
+    expect(document.activeElement).toBe(after)
+  })
 })

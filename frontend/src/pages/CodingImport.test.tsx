@@ -79,8 +79,17 @@ const PREVIEW = {
 
 let client: QueryClient
 
-function setup(roster: object[] = [{ id: 1, username: 'Alice', coder_type: 'human' }]) {
-  api.columns.mockResolvedValue({ columns: [] })
+/** A project's one text column, for tests that need the dataset arm's pickers —
+ * with none, the page says so instead of drawing them (#1763 IW-2). */
+const TEXT_COLUMN = { column_id: 11, dataset_id: 2, dataset_name: 'Posts', column_name: 'text',
+  column_text: 'Text', column_type: 'open_text', sequence_order: 1,
+  total_rows: 3, non_empty_rows: 3, coded_rows: 0 }
+
+function setup(
+  roster: object[] = [{ id: 1, username: 'Alice', coder_type: 'human' }],
+  columns: object[] = [],
+) {
+  api.columns.mockResolvedValue({ columns })
   api.allColumns.mockResolvedValue({ columns: [], total: 0 })
   api.listCoders.mockResolvedValue(roster)
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -663,12 +672,7 @@ describe('#1010 (l) — a visible step rail, as every other wizard has', () => {
 
 describe('the id column (#1032 b)', () => {
   it('waits for the coded column, and says why', async () => {
-    setup()
-    api.columns.mockResolvedValue({
-      columns: [{ column_id: 11, dataset_id: 2, dataset_name: 'Posts', column_name: 'text',
-        column_text: 'Text', column_type: 'open_text', sequence_order: 1,
-        total_rows: 3, non_empty_rows: 3, coded_rows: 0 }],
-    })
+    setup(undefined, [TEXT_COLUMN])
     const trigger = await screen.findByRole('combobox', { name: /What are the ids in your file/ })
     expect(trigger).toBeDisabled()
     expect(trigger).toHaveAccessibleDescription(/Choose the column being coded first/)
@@ -891,11 +895,40 @@ describe('what the upload step says about itself', () => {
   })
 
   it('names the missing column on the dataset arm', async () => {
-    setup()
+    // A project WITH a text column — the picker has something to choose.
+    setup(undefined, [TEXT_COLUMN])
     upload(csv())
     expect(
       await screen.findByText('Choose which column these codings are on.'),
     ).toBeInTheDocument()
+    expect(await screen.findByRole('combobox', { name: 'Which column are these codings on?' })).toBeInTheDocument()
+  })
+
+  it('#1763 IW-2: with no text column it says so, instead of an empty picker', async () => {
+    // This test once read 'Choose which column…' off this very state: the list
+    // was empty and the blocker asked for a choice that had no options.
+    setup()
+    upload(csv())
+    const button = await screen.findByRole('button', { name: /Check the file/ })
+    expect(await screen.findByText(/This project has no text column yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Which column are these codings on?' })).not.toBeInTheDocument()
+    expect(button).toHaveAccessibleDescription('This project has no text column to put these codings on.')
+    expect(button).toBeDisabled()
+    // The way on: the segment arm needs no column.
+    fireEvent.click(screen.getByLabelText(/A segment’s Unit ID/))
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(screen.queryByText(/This project has no text column yet/)).not.toBeInTheDocument()
+  })
+
+  it('#1763 IW-2: says nothing about the absence while the list is still loading', async () => {
+    api.columns.mockReturnValue(new Promise(() => {}))
+    api.allColumns.mockResolvedValue({ columns: [], total: 0 })
+    api.listCoders.mockResolvedValue([{ id: 1, username: 'Alice', coder_type: 'human' }])
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><CodingImport /></QueryClientProvider>)
+    upload(csv())
+    expect(await screen.findByText('Loading text columns…')).toBeInTheDocument()
+    expect(screen.queryByText(/no text column/)).not.toBeInTheDocument()
   })
 })
 

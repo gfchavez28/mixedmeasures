@@ -36,7 +36,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { backupApi } from '@/lib/api'
-import { backupFreshness, nextBackupPhrase } from '@/lib/backup-history'
+import { backupFreshness, CHECK_FAILURE_BADGE, nextBackupPhrase } from '@/lib/backup-history'
 import { formatRelativeTime } from '@/lib/format'
 import { useTheme } from '@/lib/theme-context'
 import { useAuth } from '@/lib/auth-context'
@@ -165,6 +165,14 @@ const RAIL_CONTAINER = '@container/rail'
  * used 688 against `clientWidth` and the label stayed collapsed at a 700px
  * viewport, because the container was only 676 wide by the query's reckoning.
  *
+ * 🔴 **696px since #1764 OT-17 (2026-11-22e): the compact rail gained an Export
+ * button** (30px + a 4px gap). Re-measured on a workbench with the label at its
+ * 80px cap: **679px of client width before, 713px with Export** — so 713 − 24 = 689
+ * content-box pixels, and 696 is that plus the same margin. At 656 the rail ran to
+ * the window's edge between ~680 and ~713px. The full rail shares the constant, so
+ * its name now also collapses below a 696px container; the pills (`xl`) and tabs
+ * (`lg`) still go first.
+ *
  * ⚠️ **The container is what makes this exact rather than a platform guess.** A
  * viewport breakpoint would have to assume a scrollbar width, and that is 15px
  * here, 17 on Windows and 0 with macOS overlay scrollbars.
@@ -196,7 +204,7 @@ const RAIL_CONTAINER = '@container/rail'
  * spelling misses a utility that spells the same mechanism differently.
  */
 const CODER_LABEL =
-  'sr-only @min-[656px]/rail:not-sr-only @min-[656px]/rail:truncate'
+  'sr-only @min-[696px]/rail:not-sr-only @min-[696px]/rail:truncate'
 /**
  * Counts are the first thing to go; they stay in the a11y tree regardless.
  *
@@ -212,6 +220,10 @@ const CODER_LABEL =
  * fail-closed in `lib/responsive-chrome.test.ts`.
  */
 const TAB_COUNT_LABEL = 'sr-only xl:not-sr-only xl:px-1.5 xl:py-0.5'
+
+/** #1764 OT-17 — both rails' Export button, named for the dialog it opens ("Export
+ *  Project Data"); the full rail's visible word "Export" begins it (WCAG 2.5.3). */
+const EXPORT_PROJECT_DATA = 'Export project data'
 
 // FOCUS_RING is single-sourced in lib/selection.ts (#823f).
 
@@ -336,6 +348,20 @@ export default function TopRail({
             title="Memos"
           >
             <StickyNote className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+          {/* #1764 OT-17: the Export dialog was reachable only from the full rail, so every
+              route on this one — the three workbenches, Text Coding, the Codebook page and
+              the Canvas — had no way to it (no shortcut either). Icon-only, like its peers.
+              Named for the dialog it opens, not a bare "Export": Text Coding's own *Export*
+              (that view's CSV) and the Canvas's *Export* menu sit on these same routes, and
+              two same-named buttons doing different things read as duplicates (the review). */}
+          <button
+            onClick={onExportOpen}
+            className={`p-2 rounded text-[hsl(var(--mm-chrome-text-muted))] hover:text-[hsl(var(--mm-chrome-text))] transition-colors ${FOCUS_RING}`}
+            aria-label={EXPORT_PROJECT_DATA}
+            title={EXPORT_PROJECT_DATA}
+          >
+            <FileOutput className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           {/* #407: compact-layout Participants entry (icon-only, like its peers) */}
           {projectBase && (
@@ -492,8 +518,8 @@ export default function TopRail({
           <button
             onClick={onExportOpen}
             className={`inline-flex items-center gap-1.5 bg-white/[0.06] border border-white/[0.07] rounded-[5px] px-2 xl:px-3 py-1 text-xs text-[hsl(var(--mm-chrome-text-muted))] hover:text-[hsl(var(--mm-chrome-text))] hover:bg-white/[0.1] transition-colors ${FOCUS_RING}`}
-            aria-label="Export"
-            title="Export"
+            aria-label={EXPORT_PROJECT_DATA}
+            title={EXPORT_PROJECT_DATA}
           >
             <FileOutput className="w-3 h-3" aria-hidden="true" />
             <span className={RAIL_LABEL}>Export</span>
@@ -1278,8 +1304,14 @@ export function BackupStatusBadge() {
   // read a projection days old (or past midnight) as a time today. Settings'
   // status line uses the same builder, so the two cannot disagree on the day.
   const next = data.next_backup_at ? nextBackupPhrase(data.next_backup_at) : null
+  // #1738: a backup refused because the database failed its check outranks every
+  // freshness answer — the backups shown as recent are the ones to restore, and an
+  // automatic refusal reaches the screen only here and in Settings.
+  const checkFailed = !!data.last_check_failure
   let tooltipText: string
-  if (data.last_backup_at) {
+  if (checkFailed) {
+    tooltipText = CHECK_FAILURE_BADGE
+  } else if (data.last_backup_at) {
     const rel = formatRelativeTime(data.last_backup_at)
     tooltipText = next
       ? `Last backup ${rel} · Next auto ${next}`
@@ -1296,7 +1328,8 @@ export function BackupStatusBadge() {
     tooltipText = next ? `${ahead} · Next auto ${next}` : ahead
   }
 
-  const iconColorClass = data.is_stale
+  const attention = data.is_stale || checkFailed
+  const iconColorClass = attention
     ? 'text-amber-400'
     : 'text-[hsl(var(--mm-chrome-text-muted))]'
 
@@ -1307,7 +1340,7 @@ export function BackupStatusBadge() {
       title={tooltipText}
       aria-label={tooltipText}
     >
-      <Clock className={`w-3.5 h-3.5 ${iconColorClass}${data.is_stale ? ' animate-pulse' : ''}`} aria-hidden />
+      <Clock className={`w-3.5 h-3.5 ${iconColorClass}${attention ? ' animate-pulse' : ''}`} aria-hidden />
     </Link>
   )
 }

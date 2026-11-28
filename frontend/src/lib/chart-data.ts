@@ -5,6 +5,7 @@
 import { getHslTextColor } from './utils'
 import { metricDisplayLabel } from './metric-label'
 import { NO_VALUE, undefinedTooltip } from './stat-format'
+import { VALUE_NUMERIC_TYPES } from './dataset-constants'
 
 import type {
   MetricDefinitionResponse,
@@ -343,6 +344,106 @@ export function resolveGroupTextColors(
 
 export type SortOrder = 'desc' | 'asc' | 'none' | 'custom' | 'data_desc' | 'data_asc'
 
+// ── Category order (#1737) ───────────────────────────────────────────────────
+
+/**
+ * #1737 — the order of ONE variable's categories on a frequency figure: the
+ * *Category order* row (it was *Scale order*, Natural · Reversed). *Variable sort*
+ * orders the VARIABLES (and, under a Group by, the groups) and never the
+ * categories inside one chart — so with one school variable nothing could put
+ * its nine schools in order of size.
+ *
+ * `count_desc` (*Most common first*) is decided by the developer, 2026-11-24c:
+ * right for a nominal variable, wrong for an ordinal scale (it would scramble
+ * Disagree → Agree), so the panel withholds it while an ordinal variable is
+ * selected and the page draws `natural` instead (`effectiveCategoryOrder`).
+ * ⚠️ A saved material carries the value; an older app reading `count_desc`
+ * draws Natural (it knows only `'reversed'`), which is safe.
+ */
+export type CategoryOrder = 'natural' | 'reversed' | 'count_desc'
+
+/** A stored or URL value read as a category order; anything unknown is Natural. */
+export function parseCategoryOrder(v: unknown): CategoryOrder {
+  return v === 'reversed' || v === 'count_desc' ? v : 'natural'
+}
+
+/**
+ * The order the page DRAWS and SAVES: a chosen *Most common first* stands down to
+ * Natural wherever the panel does not offer it — while a variable with an ordered
+ * scale is selected (greyed out there) and on a Cross-Tab (not listed; its Select
+ * would otherwise show an empty box and the saved material a value it never drew).
+ * The choice comes back by itself when the state that withheld it goes.
+ */
+export function effectiveCategoryOrder(
+  chosen: CategoryOrder,
+  context: { selectionHasOrderedScale: boolean; chartType: ChartType | null },
+): CategoryOrder {
+  if (chosen !== 'count_desc') return chosen
+  return context.selectionHasOrderedScale || context.chartType === 'cross_tab' ? 'natural' : chosen
+}
+
+/**
+ * Whether a chart's selection holds a variable whose answers carry an order of their own —
+ * the `selectionHasOrderedScale` that `effectiveCategoryOrder` reads. ONE rule for the page
+ * and the Canvas (#1813 c: a Canvas chart saved with *Most common first* kept it after its
+ * variable was retyped to ordinal, while the page stood it down). A type whose answers carry
+ * NUMBERS (`VALUE_NUMERIC_TYPES` — ordinal, numeric, percentage, binary) is ordered; a selected
+ * variable group counts through its members (`domain_ids`).
+ */
+export function selectionHasOrderedScale(
+  columns: Iterable<{ id: number; column_type: string; domain_ids: number[] }>,
+  columnIds: ReadonlySet<number>,
+  domainIds: ReadonlySet<number>,
+): boolean {
+  for (const q of columns) {
+    if (!VALUE_NUMERIC_TYPES.includes(q.column_type)) continue
+    if (columnIds.has(q.id) || q.domain_ids.some(d => domainIds.has(d))) return true
+  }
+  return false
+}
+
+/**
+ * THE ordering of a frequency figure's category axis — every frequency shaper
+ * calls it, so a bar chart, its frequency table, a heatmap and a stacked bar
+ * cannot order one variable's categories differently.
+ *
+ * `labels` arrive in the NATURAL order (the declared scale, else the server's
+ * `order_value_labels`); `count_desc` is a STABLE sort on that, so a tie keeps
+ * its natural place — no second label ordering is invented here (#406).
+ */
+export function orderCategories(
+  labels: string[],
+  order: CategoryOrder | undefined,
+  countOf: (label: string) => number,
+): string[] {
+  if (order === 'reversed') return [...labels].reverse()
+  if (order === 'count_desc') return [...labels].sort((a, b) => countOf(b) - countOf(a))
+  return [...labels]
+}
+
+/**
+ * The counts *Most common first* ranks by: each category's count summed over the
+ * results the figure DRAWS — every variable, and under a Group by every group
+ * shown. The missing-group bucket (`group_value` null beside real groups, #1406)
+ * and hidden groups are left out; they are not on the figure.
+ */
+function categoryTotals(
+  metrics: MetricDefinitionResponse[],
+  hiddenGroupValues?: string[],
+): (label: string) => number {
+  const hidden = new Set(hiddenGroupValues ?? [])
+  const totals = new Map<string, number>()
+  for (const m of metrics) {
+    const grouped = m.results.some(r => r.group_value != null)
+    for (const r of m.results) {
+      if (grouped && (r.group_value == null || hidden.has(r.group_value))) continue
+      const counts: Record<string, number> = (r.result_data as JsonRecord).counts || {}
+      for (const [label, c] of Object.entries(counts)) totals.set(label, (totals.get(label) ?? 0) + c)
+    }
+  }
+  return label => totals.get(label) ?? 0
+}
+
 /**
  * Extract a single numeric sort value from a metric's computed results.
  * Prefers the ungrouped (null group_value) result; falls back to first result.
@@ -494,11 +595,43 @@ export interface VisibleOptions {
   crossTabDisplay: boolean
   /** #522 — the histogram's bin-width control. */
   binWidth: boolean
+  /** #1757 AQ-9 — *Per-variable n*, where the chart draws a per-variable n. */
+  variableN: boolean
+  /** #1757 AQ-11 — the *Data* font, where something on the chart reads `dataLabelFontSize`. */
+  dataFont: boolean
+  /** #1757 AQ-11 — the *Title* font, once there is a title or subtitle to size. */
+  titleFont: boolean
+}
+
+/**
+ * #1757 — the figure's state beyond its type: the inputs a row's EFFECT reads.
+ * The rule read the chart type and metric alone, so twenty rows were offered in
+ * states where they did nothing (the controls round, 2026-11-22). Every field is
+ * something the researcher sets on this panel or the selection beside it.
+ */
+export interface ChartOptionState {
+  /** The variables the figure draws (the selected metrics). */
+  variableCount: number
+  /** A Group by (a variable or *By Dataset*) is set. */
+  grouped: boolean
+  axisTransform: 'linear' | 'log'
+  /** A title or subtitle is typed — the Title font sizes nothing otherwise. */
+  hasTitle: boolean
+}
+
+/**
+ * Permissive: a caller that states no state hides nothing it did not hide
+ * before. ⚠️ Only the tests and a not-yet-hydrated page should lean on it; the
+ * panel always passes the real state.
+ */
+const ANY_STATE: ChartOptionState = {
+  variableCount: 2, grouped: false, axisTransform: 'linear', hasTitle: true,
 }
 
 export function getVisibleOptions(
   chartType: ChartType | null,
   metricType: string,
+  state: ChartOptionState = ANY_STATE,
 ): VisibleOptions {
   const isFreq = metricType === 'frequency_distribution'
   const isCrossTab = chartType === 'cross_tab'
@@ -533,20 +666,23 @@ export function getVisibleOptions(
     // Excluding a VALUE is meaningless once values are bins.
     excludeValues: !isCrossTab && !isHistogram,
     hideFromChart: (chartType === 'heatmap' || chartType === 'stacked_bar' || isFreqBar || chartType === 'frequency_table') && !isCrossTab,
-    // queue #42: frequency BAR charts now carry a per-category Wilson interval,
-    // so the toggle is offered there too. Deliberately NOT `isFreq` in general:
-    // on a stacked bar the categories sum to 100% by construction, and an error
-    // bar on a segment of a fixed whole reads as uncertainty about a
-    // composition it does not have. Heatmap and frequency_table have nowhere to
-    // draw one at all.
-    // 🔴 NOT offered on a histogram, and this is the decision from #522's scope,
-    // not an oversight: queue #42's intervals are PER CATEGORY, so once the
-    // categories are binned they no longer describe the bars drawn. Recomputing
-    // them client-side would put a statistic in the client. Same reasoning that
-    // withholds the toggle from stacked bar — a distribution display is not a
-    // set of proportion estimates. `shapeHistogramBars` also emits no interval
-    // fields, so this is belt AND braces, and the shaper is the falsifiable half.
-    showCI: (isScalarBar || isFreqBar || chartType === 'dumbbell' || chartType === 'table' || chartType === 'line') && !isCrossTab,
+    // 🔴 #1757 AQ-4: NOT offered on a frequency bar. Queue #42 put a per-category
+    // Wilson interval on every frequency payload and offered this toggle for it,
+    // but no frequency renderer ever drew one — `FrequencyBarChart` has no interval
+    // code and the Analysis view passed no `showCI` to the vertical arms (found
+    // 11-02d, filed by the controls round). The vertical arm's interval code is not
+    // fit to switch on as it stands: it subtracts percentage bounds from a COUNT
+    // under *Display: Count*, and nothing states that the intervals are per
+    // category (`statistics.md` §2: they do not jointly cover, so they must never
+    // read like a single proportion's). Drawing them is filed as its own entry;
+    // the intervals still reach the workbook and the R script.
+    // On a stacked bar the categories sum to 100% by construction; a heatmap and
+    // a frequency table have nowhere to draw one.
+    // 🔴 NOT on a histogram (#522): queue #42's intervals are PER CATEGORY, so once
+    // the categories are binned they no longer describe the bars drawn, and
+    // recomputing them would put a statistic in the client. `shapeHistogramBars`
+    // emits no interval fields — belt AND braces.
+    showCI: (isScalarBar || chartType === 'dumbbell' || chartType === 'table' || chartType === 'line') && !isCrossTab,
     sampleSizes: chartType !== 'table' && chartType !== 'frequency_table' && !isCrossTab,
     groupN: (chartType === 'dumbbell' || chartType === 'line') && !isCrossTab,
     referenceLine: (isScalarBar || chartType === 'dumbbell' || chartType === 'line') && !isCrossTab,
@@ -558,7 +694,10 @@ export function getVisibleOptions(
     barSize: (chartType === 'horizontal_bar' || chartType === 'stacked_bar' || isVerticalBar) && !isCrossTab && !isHistogram,
     heatmapColor: chartType === 'heatmap' || isCrossTab,
     colorPalette: chartType !== 'heatmap' && chartType !== 'table' && chartType !== 'frequency_table' && !isCrossTab && chartType !== null,
-    responseColors: (chartType === 'heatmap' || chartType === 'stacked_bar' || isFreqBar) && !isCrossTab,
+    // #1757 AQ-7: only where bars are coloured BY RESPONSE — a stacked bar, and an
+    // ungrouped frequency bar. A heatmap colours by value (*Heatmap color*), and a
+    // grouped frequency bar colours by group.
+    responseColors: (chartType === 'stacked_bar' || (isFreqBar && !state.grouped)) && !isCrossTab,
     pointSize: (chartType === 'dumbbell' || chartType === 'line') && !isCrossTab,
     dataWidth: (chartType === 'horizontal_bar' || chartType === 'stacked_bar' || chartType === 'heatmap') && !isCrossTab,
     proportionThreshold: metricType === 'proportion' && !isCrossTab,
@@ -573,7 +712,76 @@ export function getVisibleOptions(
     crossTabColumn: isCrossTab,
     crossTabDisplay: isCrossTab,
     binWidth: isHistogram,
+    variableN: drawsVariableN(chartType, state.grouped),
+    // #1757 AQ-11: the heatmap's cell numbers, the dumbbell's value labels, and every
+    // bar chart — which reads it with its data labels OFF too (the `(n=…)` labels, a
+    // reference line's value, the `—` marks; found by the fresh-agent review). The
+    // tables, the Cross-Tab and the line chart read no data font.
+    dataFont: chartType === 'heatmap' || chartType === 'dumbbell'
+      || isScalarBar || isFreqBar || chartType === 'stacked_bar' || isHistogram,
+    titleFont: state.hasTitle,
   }
+}
+
+/**
+ * #1757 AQ-9 — whether the chart draws a per-variable n at all: the row's
+ * visibility AND the varying-n footnote's claim ask it. The Line chart never
+ * draws one, and a grouped vertical bar's rows carry no variable n
+ * (`VerticalBarChart`'s grouped arms); the tables have no sample-size row.
+ */
+export function drawsVariableN(chartType: ChartType | null, grouped: boolean): boolean {
+  return chartType !== 'table' && chartType !== 'frequency_table' && chartType !== 'cross_tab'
+    && chartType !== 'line' && !(chartType === 'vertical_bar' && grouped)
+}
+
+/**
+ * #1757 AQ-15 — whether a metric type can be split by group at all. The server
+ * refuses EVERY grouping of a Group Aggregate (`routers/metrics.py::_validate_grouping`:
+ * by a variable, by dataset, or two at once), so two readers ask this one rule:
+ * `useAnalysisDerived` (Group by disabled, with its reason) and `useQuickCompute` (no
+ * grouping is SENT — a deep link, or switching to Group Aggregate with a Group by
+ * already set, otherwise met the refusal, drew no chart, and so never reached the
+ * page's effect that clears a grouping it cannot use).
+ */
+export function metricTypeTakesGrouping(metricType: string): boolean {
+  return metricType !== 'domain_aggregate'
+}
+
+/** #1757 — the rows that are offered but cannot act in this state, keyed as in `VisibleOptions`. */
+export type OptionNoteKey = 'sort' | 'lineOverlay' | 'axisRange'
+
+/**
+ * #1757 / #1737 — a row the researcher would look for, in a state where it
+ * cannot act: the panel draws this sentence in its place, as plain text, never
+ * a control that does nothing (`frontend-a11y.md` *A control that cannot act
+ * must not be a control*). A row whose absence is self-explanatory is simply
+ * not offered (`getVisibleOptions`).
+ *
+ * ⚠️ A note is given only for a row `getVisibleOptions` offers in the same
+ * state — pinned over every type × metric × state by `chart-options-act-1757.test.ts`.
+ */
+export function getOptionNotes(
+  chartType: ChartType | null,
+  metricType: string,
+  state: ChartOptionState = ANY_STATE,
+): Partial<Record<OptionNoteKey, string>> {
+  const vis = getVisibleOptions(chartType, metricType, state)
+  const notes: Partial<Record<OptionNoteKey, string>> = {}
+  // #1737: it reorders variables, and under a Group by the groups — never one
+  // variable's categories (that is *Category order*).
+  if (vis.sort && state.variableCount < 2 && !state.grouped) {
+    notes.sort = 'Nothing to reorder — select two or more variables, or a Group by'
+  }
+  // AQ-5: the grouped bar chart draws no overlay, and one point draws no line.
+  if (vis.lineOverlay) {
+    if (state.grouped) notes.lineOverlay = 'Not drawn with a Group by'
+    else if (state.variableCount < 2) notes.lineOverlay = 'Needs two or more variables'
+  }
+  // AQ-13: the log scale decides the axis domain on every chart that offers it.
+  if (vis.axisRange && state.axisTransform === 'log') {
+    notes.axisRange = 'Set by the log scale'
+  }
+  return notes
 }
 
 // ── Chart type detection ───────────────────────────────────────────────────────
@@ -849,10 +1057,10 @@ export function isGroupedMetrics(metrics: MetricDefinitionResponse[]): boolean {
 /** Build unified response/column labels from all results across metrics. */
 export function buildUnifiedLabels(
   metrics: MetricDefinitionResponse[],
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; hiddenGroupValues?: string[] },
 ): string[] {
   const hidden = options?.hiddenLabels ? new Set(options.hiddenLabels) : null
-  let labels: string[] = []
+  const labels: string[] = []
   const seen = new Set<string>()
   for (const m of metrics) {
     for (const r of m.results) {
@@ -865,8 +1073,8 @@ export function buildUnifiedLabels(
       }
     }
   }
-  if (options?.reverseScale) labels = [...labels].reverse()
-  return labels
+  // #1737: a shared axis (heatmap, stacked bar) ranks by the total across every variable drawn.
+  return orderCategories(labels, options?.categoryOrder, categoryTotals(metrics, options?.hiddenGroupValues))
 }
 
 /**
@@ -874,7 +1082,7 @@ export function buildUnifiedLabels(
  */
 export function shapeFrequencyBars(
   metric: MetricDefinitionResponse,
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder },
 ): BarDatum[] {
   if (metric.results.length === 0) return []
   const result = metric.results[0]
@@ -892,7 +1100,7 @@ export function shapeFrequencyBars(
 
   const hidden = options?.hiddenLabels ? new Set(options.hiddenLabels) : null
   if (hidden) scaleOrder = scaleOrder.filter(l => !hidden.has(l))
-  if (options?.reverseScale) scaleOrder = [...scaleOrder].reverse()
+  scaleOrder = orderCategories(scaleOrder, options?.categoryOrder, label => counts[label] ?? 0)
 
   // #1412: nobody answered → every share is 0/0, so `value` is null and the
   // count stays a real 0. Otherwise a label absent from `percentages` is a real 0.
@@ -1107,7 +1315,7 @@ export type FrequencyBarFigure =
 
 export function shapeFrequencyBarFigure(
   metrics: MetricDefinitionResponse[],
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean; hiddenGroupValues?: string[]; sortOrder?: SortOrder },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; hiddenGroupValues?: string[]; sortOrder?: SortOrder },
 ): FrequencyBarFigure {
   if (isGroupedMetrics(metrics)) {
     const groupValues = visibleGroupValues(metrics, options)
@@ -1145,7 +1353,7 @@ function heatmapCells(
  */
 export function shapeHeatmapRows(
   metrics: MetricDefinitionResponse[],
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
   labelMap?: Map<number, string>,
 ): HeatmapData {
   const isGrouped = isGroupedMetrics(metrics)
@@ -1326,7 +1534,7 @@ function mergeCategoryOrders(orders: string[][]): string[] {
 export function shapeGroupedFrequencyBars(
   metric: MetricDefinitionResponse,
   groupValues: string[],
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder },
   labelMap?: Map<number, string>,
 ): GroupedFrequencySection {
   const shown = groupValues.map(gv => ({ gv, result: metric.results.find(r => r.group_value === gv) }))
@@ -1337,7 +1545,13 @@ export function shapeGroupedFrequencyBars(
     const hidden = new Set(options.hiddenLabels)
     categories = categories.filter(l => !hidden.has(l))
   }
-  if (options?.reverseScale) categories = [...categories].reverse()
+  // #1737: ranked by the total across the groups SHOWN (`groupValues` is already the visible set).
+  const shownCounts = new Map<string, number>()
+  for (const { result } of shown) {
+    const counts: Record<string, number> = result ? ((result.result_data as JsonRecord).counts || {}) : {}
+    for (const [label, c] of Object.entries(counts)) shownCounts.set(label, (shownCounts.get(label) ?? 0) + c)
+  }
+  categories = orderCategories(categories, options?.categoryOrder, label => shownCounts.get(label) ?? 0)
 
   const groups: GroupedFrequencySection['groups'] = []
 
@@ -1713,7 +1927,7 @@ function stackedSegments(
 export function shapeStackedBars(
   metrics: MetricDefinitionResponse[],
   paletteName?: string,
-  options?: { hiddenLabels?: string[]; reverseScale?: boolean; customColors?: Record<string, string>; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; customColors?: Record<string, string>; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
   labelMap?: Map<number, string>,
 ): StackedBarData {
   const isGrouped = isGroupedMetrics(metrics)
@@ -2312,7 +2526,7 @@ export interface FrequencyTableMetric {
 export function shapeFrequencyTable(
   metrics: MetricDefinitionResponse[],
   labelMap?: Map<number, string>,
-  options?: { reverseScale?: boolean; hiddenLabels?: string[]; groupValue?: string },
+  options?: { categoryOrder?: CategoryOrder; hiddenLabels?: string[]; groupValue?: string; hiddenGroupValues?: string[] },
 ): FrequencyTableMetric[] {
   const hidden = options?.hiddenLabels ? new Set(options.hiddenLabels) : null
 
@@ -2338,7 +2552,11 @@ export function shapeFrequencyTable(
       : 0
 
     if (hidden) scaleOrder = scaleOrder.filter(l => !hidden.has(l))
-    if (options?.reverseScale) scaleOrder = [...scaleOrder].reverse()
+    // #1737: a group's table ranks by the variable's total across the groups shown, so every
+    // group's table lists the categories alike; the cumulative columns then follow the order
+    // drawn — a Pareto cumulative on an ungrouped table, and on a group's table one that
+    // follows the shared order, not that group's own counts.
+    scaleOrder = orderCategories(scaleOrder, options?.categoryOrder, categoryTotals([m], options?.hiddenGroupValues))
 
     const rawValidN: number = result.valid_n
     // #497: total_n lives at the RESULT level — the backend never puts it

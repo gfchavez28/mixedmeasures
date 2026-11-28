@@ -1,5 +1,6 @@
 import api from './client'
 import type { AppliedCodeIdentity } from './segments'
+import type { LayerScope } from '@/lib/coding-layers'
 
 // Excerpt types
 export interface ExcerptNoteInfo {
@@ -134,8 +135,12 @@ export interface QuotedExcerptsParams {
   exclude_facilitator?: boolean
   participant_ids?: string
   /** #1531 D99 (1.5.9): the viewer's own id while blind mode withholds — each quote's codes are
-   *  then hers (every quote stays: an excerpt has no author); absent = every coder. */
+   *  then hers (every quote stays: an excerpt has no author); absent = every coder. Since #1758
+   *  the page's coder filter too (its EFFECTIVE scope); moot under the consensus layer. */
   coder_ids?: string
+  /** #1758: whose coding a quote's codes are — the human default leaves the consensus layer and
+   *  any model out, as every other surface's default does. */
+  layer_scope?: LayerScope
 }
 
 // API functions - Excerpts

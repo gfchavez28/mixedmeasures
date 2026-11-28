@@ -9,6 +9,7 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import type { MaterialResponse } from '@/lib/api'
 import { useQualitativeAnalysis } from './useQualitativeAnalysis'
+import { buildQualCooccurrenceParams, extractQualComputeParams } from '@/components/canvas/inline-chart-params'
 
 afterEach(cleanup)
 
@@ -62,6 +63,44 @@ describe('useQualitativeAnalysis — layerScope', () => {
     const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/') })
     act(() => result.current.loadMaterial({ id: 1, config: { layer_scope: 'consensus' } } as unknown as MaterialResponse))
     expect(result.current.layerScope).toBe('consensus')
+  })
+})
+
+/**
+ * #1758 (AL-4) — a co-occurrence saved from this build counts its ticked codes on the Canvas,
+ * as on the page; one saved before it has no marker and keeps drawing every code.
+ */
+describe('useQualitativeAnalysis — #1758 a saved co-occurrence follows its codes', () => {
+  it('the saved config carries the marker, and the Canvas builder then sends the codes', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), {
+      wrapper: wrapper('/?tab=relationships&codes=5,6'),
+    })
+    const config = result.current.buildCurrentConfig([])
+    expect(config.cooccurrence_follows_codes).toBe(true)
+    const params = extractQualComputeParams(config)
+    expect(params.cooccurrenceFollowsCodes).toBe(true)
+    expect(buildQualCooccurrenceParams(params).code_ids?.split(',').sort()).toEqual(['5', '6'])
+  })
+
+  // The review's point: reopening a saved chart must draw what was saved.
+  const load = (config: Record<string, unknown>) => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/') })
+    act(() => result.current.loadMaterial({ id: 1, config } as unknown as MaterialResponse))
+    return [...result.current.selectedCodeIds].sort()
+  }
+
+  it('reopening a co-occurrence saved BEFORE #1758 ticks no code — it drew every code', () => {
+    expect(load({ tab: 'relationships', rel_view: 'cooccurrence', code_ids: [5] })).toEqual([])
+  })
+
+  it('reopening one saved since restores its ticks', () => {
+    expect(load({ tab: 'relationships', rel_view: 'cooccurrence', code_ids: [5, 6], cooccurrence_follows_codes: true }))
+      .toEqual([5, 6])
+  })
+
+  it('control: any other chart restores its ticks as before', () => {
+    expect(load({ tab: 'descriptives', chart_type: 'heatmap', code_ids: [5, 6] })).toEqual([5, 6])
+    expect(load({ tab: 'relationships', rel_view: 'comparisons', code_ids: [5] })).toEqual([5])
   })
 })
 

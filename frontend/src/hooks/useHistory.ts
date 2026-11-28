@@ -1,9 +1,17 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { serverDetailMessage, isServerRefusal } from '@/lib/api'
+import { saveFailureMessage, isServerRefusal } from '@/lib/api'
 
 /**
- * A failed history action toasts the SERVER'S reason when it gave one.
+ * A failed history action says what a failed SAVE says (#1776, 2026-11-23d):
+ * `saveFailureMessage` — the engine's written reason; "Mixed Measures did not
+ * answer…" when no answer came (CA-14: a stopped engine once read "Action
+ * failed" and nothing else); else the app's one fallback sentence. The per-act
+ * words ("Action failed", "Undo failed", "Redo failed") are gone with it: the
+ * researcher has just pressed the key, and two fallbacks for one failure is
+ * what #1776 removed.
+ *
+ * Before #1776 — the SERVER'S reason when it gave one:
  *
  * Every refusal this codebase writes is guidance ("Restore it before rating
  * it"), and a bare "Action failed" over it was the worst available message —
@@ -17,18 +25,20 @@ import { serverDetailMessage, isServerRefusal } from '@/lib/api'
  * the type of a variable that carries a recode rule showed "Action failed" over
  * the server's *"Cannot change type: columns have recode definitions."*
  *
- * ⚠️ **`serverDetailMessage`, NOT `extractApiError`** — the latter falls back to
- * the thrown Error's own `message`, which would put "network down" (or any raw
- * JS error text) in front of a coder. Here the rule is *the server's words or
- * our own wording*, never the transport's.
+ * ⚠️ **Never `extractApiError`** — it falls back to the thrown Error's own
+ * `message`, which would put "network down" (or any raw JS error text) in front
+ * of a coder. The rule is *the engine's words or our own wording*, never the
+ * transport's — `saveFailureMessage` keeps it. (A crash's plain-text body never
+ * reached a toast: the client's JSON read consumes it, so the error carries `{}` —
+ * measured for #1776, `error-utils.test.ts`.)
  *
  * @param note an optional second line naming a consequence the user cannot see
  *   on screen — currently only "this step left the history" (#874). Passed ONLY
  *   when there is such a consequence: sonner receives one argument otherwise,
  *   and the toast stays a single line for the ordinary retryable failure.
  */
-function failureToast(fallback: string, e: unknown, note?: string): void {
-  const message = serverDetailMessage(e) ?? fallback
+function failureToast(e: unknown, note?: string): void {
+  const message = saveFailureMessage(e)
   if (note) toast.error(message, { description: note })
   else toast.error(message)
 }
@@ -44,10 +54,18 @@ export interface HistoryAction {
   redo: () => Promise<void>
 }
 
+/** What a clear says when it drops steps (`clear`, #1835). */
+export interface HistoryClearedNotice {
+  title: string
+  description: string
+}
+
 interface UseHistoryReturn {
   execute: (action: HistoryAction) => Promise<void>
   undo: () => Promise<void>
   redo: () => Promise<void>
+  /** #1835 — empty both stacks for an act outside the history that makes its entries wrong. */
+  clear: (notice: HistoryClearedNotice) => Promise<void>
   canUndo: boolean
   canRedo: boolean
   lastAction: HistoryAction | null
@@ -157,7 +175,7 @@ export function useHistory(scope?: string | number | null): UseHistoryReturn {
     } catch (e) {
       // Nothing happened, so nothing is recorded and nothing is dropped — the
       // redo stack survives a failed new action deliberately.
-      failureToast('Action failed', e)
+      failureToast(e)
     }
   }), [enqueue, sync])
 
@@ -196,9 +214,9 @@ export function useHistory(scope?: string | number | null): UseHistoryReturn {
       if (isServerRefusal(e) && generation === generationRef.current) {
         pastRef.current = pastRef.current.slice(0, -1)
         sync()
-        failureToast('Undo failed', e, DROPPED_NOTE)
+        failureToast(e, DROPPED_NOTE)
       } else {
-        failureToast('Undo failed', e)
+        failureToast(e)
       }
     }
   }), [enqueue, sync])
@@ -218,12 +236,32 @@ export function useHistory(scope?: string | number | null): UseHistoryReturn {
       if (isServerRefusal(e) && generation === generationRef.current) {
         futureRef.current = futureRef.current.slice(1)
         sync()
-        failureToast('Redo failed', e, DROPPED_NOTE)
+        failureToast(e, DROPPED_NOTE)
       } else {
-        failureToast('Redo failed', e)
+        failureToast(e)
       }
     }
   }), [enqueue, sync])
 
-  return { execute, undo, redo, canUndo, canRedo, lastAction }
+  /**
+   * 🔴 #1835 — empty both stacks for an act OUTSIDE the history that makes its entries wrong:
+   * a Canvas snapshot restore replaces every section, and `canvas_themes` hands their ids to
+   * other sections, so *Create theme*'s undo (a delete by id) deleted a restored section the
+   * researcher never touched. The coder `scope` above is the other clear; this one is asked.
+   *
+   * QUEUED like every step, so it waits for a step already running — whose server call must not
+   * race the act that follows — and that step, and everything queued before the clear, ends up
+   * cleared with the rest; a step queued after it finds empty stacks. (No `generationRef` bump:
+   * the queue runs one job at a time, so nothing can be in flight while this runs.) `notice` is
+   * said only when something was lost.
+   */
+  const clear = useCallback((notice: HistoryClearedNotice) => enqueue(async () => {
+    const hadSteps = pastRef.current.length > 0 || futureRef.current.length > 0
+    pastRef.current = []
+    futureRef.current = []
+    sync()
+    if (hadSteps) toast.info(notice.title, { description: notice.description })
+  }), [enqueue, sync])
+
+  return { execute, undo, redo, clear, canUndo, canRedo, lastAction }
 }

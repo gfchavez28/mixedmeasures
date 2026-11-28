@@ -76,6 +76,7 @@ from ..schemas.dataset import (
     DatasetAppendPreviewResponse,
     DatasetAppendRequest,
     DatasetAppendResponse,
+    DerivedNotFilled,
     ColumnReorderRequest,
     LinkByColumnRequest,
     LinkableRowsPage,
@@ -93,7 +94,9 @@ from ..services.dataset_import import (
     CsvReadError,
     CsvRecords,
     DatasetTooLargeError,
+    LinkColumnError,
     MAX_DATASET_CELLS,
+    NothingToImportError,
     OverlongRecords,
     append_cell_count_error,
     cell_count_error,
@@ -104,7 +107,6 @@ from ..services.dataset_import import (
     narrow_csv_columns,
     parse_header,
     _strip_bom,
-    _compute_value_numeric,
     is_xlsx_upload,
     xlsx_to_csv_text,
     XlsxImportError,
@@ -117,13 +119,19 @@ from ..services.sav_import import (
     SavColumnMeta,
     SavImportError,
 )
-from ..services.value_labels import build_code_to_label, resolve_labelled_cell
+from ..services.id_set import in_id_set
+from ..services.value_labels import (
+    build_code_to_label,
+    keeps_unmapped_numbers,
+    label_resolver,
+    resolve_labelled_cell,
+)
 from ..services.missing_values import column_missing_rules, is_missing, parse_missing_rules  # #592
 from ..schemas.equivalence import ProjectColumnInfo, ProjectColumnListResponse
 from ..services.recode import (
     apply_definition_to_column,
     clear_value_numeric,
-    compute_value,
+    compute_cell_number,
     definition_reflection_offset,
 )
 from ..services.recode_ranges import parse_ranges
@@ -204,6 +212,11 @@ router = APIRouter(
     prefix="/api/projects/{project_id}/datasets",
     tags=["datasets"],
 )
+
+#: #1781 — a computed variable's SAVE (create, edit, recompute) whose formula is written
+#: correctly but refuses on a row: the engine's own sentence follows. A parse or validate
+#: refusal is the sentence alone (it used to read "Expression error: …" in every case).
+FORMULA_CANNOT_RUN = "The formula cannot run on this data:"
 
 
 from .helpers import (
@@ -529,6 +542,7 @@ def _append_column_meta(column: DatasetColumn) -> dict:
             scale_values = json.loads(column.scale_values)
         except (json.JSONDecodeError, TypeError) as e:
             logger.warning("Failed to parse scale_values JSON for column %s during append: %s", column.id, e)
+    code_to_label = build_code_to_label(scale_labels, scale_values)
     return {
         "column_type": column.column_type.value,
         "scale_labels": scale_labels,
@@ -537,7 +551,9 @@ def _append_column_meta(column: DatasetColumn) -> dict:
         # a value-labelled column substitute code→label so value_text (and the
         # dedup fingerprint) match the existing label rows. Empty for non-scale
         # columns → resolve_labelled_cell leaves them untouched.
-        "code_to_label": build_code_to_label(scale_labels, scale_values),
+        "code_to_label": code_to_label,
+        # The column's label rule, built once rather than per cell (#1729).
+        "resolve_label": label_resolver(code_to_label) if code_to_label else None,
         # #592: the column's missing rules — its declaration drives the append
         # missing channel in resolve_labelled_cell; #1048: with none, the
         # defaults its TYPE calls for.
@@ -551,6 +567,7 @@ def _resolve_append_cell(cell: str, meta: dict) -> tuple[str, float | None]:
         cell, meta["column_type"], meta["scale_labels"],
         meta["scale_values"], meta["code_to_label"],
         missing_rules=meta["missing_rules"],
+        resolve_label=meta["resolve_label"],
     )
 
 
@@ -859,6 +876,16 @@ async def import_dataset(
     except CsvReadError as e:
         db.rollback()
         logger.warning("Dataset import failed: %s", e)
+        raise HTTPException(status_code=400, detail=str(e))
+    except LinkColumnError as e:
+        # #1753: the file is fine; the link column is not an identifier. Its
+        # sentence names the column and the ways out — before the generic arm.
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except NothingToImportError as e:
+        # #1763 IW-11: every column skipped — the file is fine, so not the
+        # generic "check the file format" arm.
+        db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except (ValueError, csv.Error, TypeError, KeyError) as e:
         db.rollback()
@@ -3062,10 +3089,10 @@ async def preview_computed_column(
     # rows while `evaluate_computed_column` (no per-row catch) 400s the save.
     # Two surfaces, two answers, and the one the researcher sees first was the
     # reassuring one. The rows still render — a blank cell is honest — but the
-    # reason now rides the `warnings` channel, so preview and save agree that
-    # something is wrong. ⚠️ The dialog showed that channel only as a COUNT,
-    # "(1 warning)", until #1368, so this sentence reached nobody; it now lists
-    # each sentence inside `#formula-status` (`ColumnFormDialog.tsx`).
+    # reason now rides its own field, `evaluation_error` (#1781: on `warnings`,
+    # #823d's first channel, it sat under a green "Valid"), so preview and save
+    # agree that something is wrong. ⚠️ The dialog showed `warnings` only as a
+    # COUNT, "(1 warning)", until #1368, so this sentence reached nobody then.
     eval_error: str | None = None
     for rid in row_ids:
         rd = row_data.get(rid, {})
@@ -3083,10 +3110,15 @@ async def preview_computed_column(
             "result_numeric": vn,
         })
 
-    if eval_error is not None:
-        result.warnings.append(
-            f"This expression could not be evaluated on the first rows: {eval_error}"
-        )
+    # #1781 (CB-9): a formula that cannot RUN is not "Valid". The sentence used to
+    # ride `warnings`, so the dialog printed a green "Valid" above it — two answers
+    # at once, and the save then refused. It is its own field now, and the dialog
+    # shows it in the status's place. `valid` keeps its meaning: the formula is
+    # WRITTEN correctly (so its R form and the rows still render).
+    evaluation_error = (
+        f"The formula is written correctly but cannot run on the first rows: {eval_error}"
+        if eval_error is not None else None
+    )
 
     # Generate R code equivalent
     r_code = None
@@ -3103,6 +3135,7 @@ async def preview_computed_column(
     return {
         "valid": True,
         "error": None,
+        "evaluation_error": evaluation_error,
         "warnings": result.warnings,
         "preview_rows": preview_rows,
         "r_expression": r_code,
@@ -3130,7 +3163,7 @@ async def create_computed_column(
     try:
         ast = parse_expression(req.expression)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
 
     existing_cols = (
         db.query(DatasetColumn)
@@ -3141,7 +3174,7 @@ async def create_computed_column(
     try:
         result = validate_expression(ast, col_infos)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
 
     # Auto-generate column_code
     existing_codes = {c.column_code for c in existing_cols if c.column_code}
@@ -3186,7 +3219,8 @@ async def create_computed_column(
     try:
         evaluate_computed_column(db, new_col)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        # #1781: the engine's sentence, framed as the preview frames it — no "Expression error:".
+        raise HTTPException(status_code=400, detail=f"{FORMULA_CANNOT_RUN} {e}")
 
     log_action(
         db,
@@ -3235,7 +3269,7 @@ async def update_computed_column(
     try:
         ast = parse_expression(req.expression)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
 
     sibling_cols = (
         db.query(DatasetColumn)
@@ -3246,7 +3280,7 @@ async def update_computed_column(
     try:
         result = validate_expression(ast, col_infos, self_column_id=column_id)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
 
     # #1168 door 8 — a retype to or from demographic changes who is a sibling.
     before = grouping_sets(db, project_id) if req.column_type else None
@@ -3260,7 +3294,7 @@ async def update_computed_column(
     try:
         evaluate_computed_column(db, column)  # 400 not 500 on bad-for-data formula (#360)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=f"{FORMULA_CANNOT_RUN} {e}")
     mark_metrics_stale(db, project_id, column_ids=[column_id])
     if before is not None:
         mark_regrouped_metrics_stale(db, project_id, before)
@@ -3308,7 +3342,7 @@ async def recompute_column(
     try:
         count = evaluate_computed_column(db, column)  # 400 not 500 (#360)
     except ComputedExpressionError as e:
-        raise HTTPException(status_code=400, detail=f"Expression error: {e}")
+        raise HTTPException(status_code=400, detail=f"{FORMULA_CANNOT_RUN} {e}")
     column.stale = False
     # #1168 door 1 — this rewrites every cell of the column, and it is the moment
     # they move: an edit to an INPUT marks this column's metrics one level deep
@@ -3412,13 +3446,23 @@ async def update_value(
     if value.column.column_type == ColumnType.OPEN_TEXT:
         value.word_count = len(new_value.split()) if new_value and new_value.strip() else 0
 
-    # Compute value_numeric if there's a primary recode definition
+    # 🔴 #1796: a typed cell is stored EXACTLY as an appended one — the append
+    # resolver gives its text and number (#1014's `_resolve_append_cell`: the
+    # missing channel, a label, a DECLARED code → its label, the type's own
+    # rule, an undeclared code keeps its number), then the column's primary is
+    # applied to that one cell as `append_import` applies it to its new rows
+    # (`compute_cell_number`, with `keeps_unmapped_numbers(…,
+    # assigns_new_numbers=True)`). The door asked only `compute_value` of the
+    # RAW text, and the value-label primary is keyed by LABELS, so every code
+    # typed into a labelled manual variable was stored with no number and left
+    # every mean and test. #582 (no primary: the type's own rule) and #592
+    # (the declaration governs both arms) are the resolver's first rungs.
     value.value_numeric = None
     if new_value:
-        # #592: the column's missing declaration governs BOTH arms — a
-        # declared "99" typed into a cell must encode NULL, and a declared-[]
-        # column's "N/A" must encode as data (REPLACE semantics).
-        col_missing_rules = column_missing_rules(value.column)
+        col = value.column
+        meta = _append_column_meta(col)
+        stored_text, number = _resolve_append_cell(new_value, meta)
+        value.value_text = stored_text
         primary_def = (
             db.query(RecodeDefinition)
             .filter(
@@ -3428,30 +3472,14 @@ async def update_value(
             .first()
         )
         if primary_def:
-            computed = compute_value(new_value, primary_def,
-                                     missing_rules=col_missing_rules)
-            if computed is not None:
-                try:
-                    value.value_numeric = float(computed)
-                except (ValueError, TypeError):
-                    pass
-        else:
-            # #582: no primary recode — populate value_numeric directly, mirroring
-            # import (`_compute_value_numeric`). A manual numeric/ordinal/binary
-            # column otherwise lost its value_numeric on EVERY cell edit (it was
-            # unconditionally nulled and only re-derived from a primary recode),
-            # silently dropping it out of means/correlations/scale scores. Text
-            # types return None here, as at import.
-            col = value.column
-            try:
-                scale_labels = json.loads(col.scale_labels) if col.scale_labels else None
-                scale_values = json.loads(col.scale_values) if col.scale_values else None
-            except (json.JSONDecodeError, TypeError):
-                scale_labels = scale_values = None
-            value.value_numeric = _compute_value_numeric(
-                new_value, col.column_type.value, scale_labels, scale_values,
-                missing_rules=col_missing_rules,
+            number = compute_cell_number(
+                stored_text, primary_def, held=number,
+                keep_unmapped=keeps_unmapped_numbers(
+                    primary_def, col, assigns_new_numbers=True,
+                ),
+                missing_rules=meta["missing_rules"],
             )
+        value.value_numeric = number
 
     mark_metrics_stale(db, project_id, column_ids=[value.column_id])
 
@@ -3466,7 +3494,9 @@ async def update_value(
             "dataset_id": dataset_id,
             "column_id": value.column_id,
             "old_value": old_value,
-            "new_value": new_value,
+            # #1796: what was STORED — a typed code lands as its label, and a
+            # withdrawal matches an answer's quotes against these wordings (#1473).
+            "new_value": value.value_text,
         },
     )
     db.commit()
@@ -3917,8 +3947,9 @@ async def append_import(
     # #985: the row each named too-long record became, for the report's links.
     overlong_by_record = {e["record"]: e for e in records.overlong.examples}
     # #575: value_texts of appended cells per scale column, so we can report which
-    # appended values did NOT map to a numeric code (unknown labels / undeclared
-    # codes → NULL) — the append analog of the wizard's unmatched-scale-values note.
+    # appended values ended with NO number (an unknown label; an undeclared code
+    # on an ORDINAL column, #1730) — the append analog of the wizard's
+    # unmatched-scale-values note. #1729: an undeclared code elsewhere keeps its.
     appended_texts: dict[int, set[str]] = {}
 
     for row_idx, row in enumerate(csv_rows):
@@ -4002,6 +4033,11 @@ async def append_import(
     # row was reversed — same label, two numbers in one column; and a
     # category_group primary means the column carries NO numeric encoding, so
     # new rows must be cleared, not stamped with the raw scale codes.
+    #
+    # #1729: the machine-made value-label primary leaves a cell its mapping does
+    # not cover with the number the resolver gave it (an undeclared code keeps
+    # its number, as `apply_value_labels` kept the existing ones) — decided by
+    # `keeps_unmapped_numbers`, which says why an ORDINAL column is excluded.
     unmapped_values: set[str] = set()
     if new_row_ids:
         primary_defs = (
@@ -4014,13 +4050,32 @@ async def append_import(
         )
         for defn in primary_defs:
             if defn.recode_type in (RecodeType.SCALE_MAP, RecodeType.REVERSE):
-                result = apply_definition_to_column(db, defn, row_ids=new_row_ids)
-                # #575: warn about APPENDED values (not pre-existing ones) that the
-                # primary couldn't map to a numeric code → they land NULL.
-                appended = appended_texts.get(defn.column_id, set())
-                for v in result["unmapped"]:
-                    if v in appended and len(unmapped_values) < 25:
-                        unmapped_values.add(v)
+                result = apply_definition_to_column(
+                    db, defn, row_ids=new_row_ids,
+                    keep_unmapped=keeps_unmapped_numbers(
+                        defn, found[defn.column_id], assigns_new_numbers=True,
+                    ),
+                )
+                # #575: warn about APPENDED values (not pre-existing ones) that
+                # ended with no number. #1729: read from the cells, because an
+                # unmapped value may have kept the number the resolver gave it.
+                candidates = [
+                    v for v in result["unmapped"]
+                    if v in appended_texts.get(defn.column_id, set())
+                ]
+                if candidates:
+                    unnumbered = {
+                        t for (t,) in db.query(DatasetValue.value_text)
+                        .filter(
+                            DatasetValue.column_id == defn.column_id,
+                            in_id_set(DatasetValue.row_id, new_row_ids),
+                            DatasetValue.value_numeric.is_(None),
+                        )
+                        .distinct()
+                    }
+                    for v in candidates:
+                        if v in unnumbered and len(unmapped_values) < 25:
+                            unmapped_values.add(v)
             else:  # category_group → categorical output only
                 clear_value_numeric(db, defn.column_id, row_ids=new_row_ids)
 
@@ -4039,6 +4094,8 @@ async def append_import(
                 evaluate_computed_column(db, cc, row_ids=new_row_ids)
             except Exception:
                 logger.warning("Failed to evaluate computed column %s during append", cc.id)
+
+    derived_not_filled = _derived_left_empty(db, dataset_id, mapped_ids) if new_row_ids else []
 
     # #414 (DEC-7): link the NEW rows by the identifier column. `is not None`
     # is load-bearing (falsy-zero); runs even when new_row_ids is empty so the
@@ -4104,4 +4161,61 @@ async def append_import(
         participant_link_report=participant_link_report,
         unmapped_values=sorted(unmapped_values),
         overlong_records=records.overlong.as_payload(),
+        derived_not_filled=derived_not_filled,
     )
+
+
+def _derived_left_empty(
+    db: Session, dataset_id: int, mapped_ids: list[int],
+) -> list[DerivedNotFilled]:
+    """#1732: the derived variables an append has left with no value for its new
+    records — each one whose source took values from the file, and each one made
+    from one of THOSE (a chain is empty all the way down).
+
+    ⚠️ A derived variable is a COPY of a rule's output (Decision B) and is never
+    re-run here: `derived_via` is the rule's NAME, snapshotted, because a live link
+    would make the copy's claim false once the rule is edited. Saying so is the
+    whole fix. A derived variable whose source the file did not touch is not
+    named — its new records have no source answer to derive from — and neither is
+    one whose source was deleted (`derived_from_column_id` is SET NULL).
+    """
+    derived = (
+        db.query(DatasetColumn)
+        .filter(
+            DatasetColumn.dataset_id == dataset_id,
+            DatasetColumn.derived_from_column_id.isnot(None),
+        )
+        .order_by(DatasetColumn.display_order, DatasetColumn.id)
+        .all()
+    )
+    if not derived:
+        return []
+    empty_sources = set(mapped_ids)
+    reported: list[DatasetColumn] = []
+    grew = True
+    while grew:
+        grew = False
+        for col in derived:
+            if col not in reported and col.derived_from_column_id in empty_sources:
+                reported.append(col)
+                empty_sources.add(col.id)
+                grew = True
+    by_id = {
+        c.id: c for c in db.query(DatasetColumn).filter(
+            DatasetColumn.dataset_id == dataset_id,
+            DatasetColumn.id.in_({c.derived_from_column_id for c in reported}),
+        )
+    } if reported else {}
+
+    def _names(c: DatasetColumn) -> dict:
+        return {"id": c.id, "column_name": c.column_name,
+                "column_text": c.column_text, "column_code": c.column_code}
+
+    order = {c.id: i for i, c in enumerate(derived)}
+    return [
+        DerivedNotFilled(
+            column=_names(c), source=_names(by_id[c.derived_from_column_id]),
+            rule_name=c.derived_via,
+        )
+        for c in sorted(reported, key=lambda c: order[c.id])
+    ]

@@ -11,9 +11,9 @@ import { setPendingImportFiles } from '@/lib/pending-import-files'
 import { forgetCachedProjectPages } from '@/lib/project-cache'
 import { DOCUMENT_FORMAT_LABEL } from '@/lib/document-import-formats'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
-import { sortSources } from '@/lib/source-list-sort'
+import { progressAllTied, sortSources } from '@/lib/source-list-sort'
 import SourceListToolbar from '@/components/SourceListToolbar'
-import { DATE_AND_NAME_SORTS, type SortChoice } from '@/lib/source-list-toolbar'
+import { DATE_AND_NAME_SORTS, withProgressTie, type SortChoice } from '@/lib/source-list-toolbar'
 import { routeDroppedFiles } from '@/lib/import-routing'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import InlineEditableText from '@/components/InlineEditableText'
@@ -262,7 +262,7 @@ export default function DocumentsListPage() {
         showListControls={documents.length > 0}
         searchText={searchText}
         onSearchChange={setSearchText}
-        sortChoices={DOCUMENT_SORTS}
+        sortChoices={withProgressTie(DOCUMENT_SORTS, progressAllTied(documents))}
         sortBy={sortBy}
         sortDir={sortDir}
         onSortChange={(key, dir) => { setSortBy(key); setSortDir(dir) }}

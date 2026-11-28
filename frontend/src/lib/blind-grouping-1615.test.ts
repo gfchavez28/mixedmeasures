@@ -53,8 +53,11 @@ describe('#1615 — the wiring (a source scan)', () => {
   })
 
   it('the filters ask with the viewer only while withholding, wait for blind mode, and key on the scope', () => {
-    expect(page).toContain("queryKey: ['demographic-filters', pid, withholding ? (effectiveCoderIncludeCsv ?? '') : 'every-coder']")
-    expect(page).toContain('codeAnalysisApi.demographicFilters(pid, withholding ? effectiveCoderIncludeCsv : undefined)')
+    // #1814: the VIEWER's scope (`viewerCoderIncludeCsv`), never the layer's — the filters are
+    // about participants, so the Machine layer's model scope does not reach them.
+    expect(page).toContain("queryKey: ['demographic-filters', pid, withholding ? (viewerCoderIncludeCsv ?? '') : 'every-coder']")
+    expect(page).toContain('codeAnalysisApi.demographicFilters(pid, withholding ? viewerCoderIncludeCsv : undefined)')
+    expect(page).toContain('const viewerCoderIncludeCsv = withholding && self != null ? String(self) : coderIncludeCsv')
     expect(page).toMatch(/demographicFilters\(pid, withholding[^\n]*\n\s+enabled: !!pid && blindSettled,/)
   })
 

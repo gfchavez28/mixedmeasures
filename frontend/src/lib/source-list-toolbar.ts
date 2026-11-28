@@ -16,6 +16,21 @@ export interface SortChoice {
   key: SourceSortKey
   dir: SortDirection
   label: string
+  /** #1761 LP-2 — set when the choice cannot act on this list; the item is listed, disabled, with this beside its label. */
+  disabledReason?: string
+}
+
+/** What a disabled progress choice says — every source ties, so it has nothing to order (#1761 LP-2). */
+export const PROGRESS_TIED_REASON = 'all equal'
+
+/**
+ * #1761 LP-2 — the page's choices with the progress pair disabled when `tied`
+ * (`lib/source-list-sort.ts::progressAllTied`). Disabled, not removed: the pair
+ * acts again as soon as one source differs, and a vanishing option reads as a bug.
+ */
+export function withProgressTie(choices: SortChoice[], tied: boolean): SortChoice[] {
+  if (!tied) return choices
+  return choices.map(c => (c.key === 'progress' ? { ...c, disabledReason: PROGRESS_TIED_REASON } : c))
 }
 
 /** The choices every source list offers; a page appends its progress pair. */

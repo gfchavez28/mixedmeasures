@@ -5,8 +5,12 @@ import {
   WITHDRAWAL_RESIDUAL_NOTE, WITHDRAWAL_BACKUP_RESIDUAL, WITHDRAWAL_RECORD_ITEM,
   WITHDRAWAL_CONFIRM_DETAILS, WITHDRAWAL_SCOPE_DETAILS,
   unlinkedRecordsNote, unplacedCanvasQuotesNote, otherProjectsNote, preUpdateCopiesNote,
+  withdrawalFailureMessage, WITHDRAWAL_FAILED_SENTENCE,
 } from './withdrawal-copy'
+import { ApiError, UNANSWERED_MARK } from '@/lib/api/client'
+import { NO_ANSWER_SENTENCE } from '@/lib/api/error-utils'
 import type { WithdrawalOutcome, WithdrawalReport } from '@/lib/api/participants'
+import { BACKUP_TYPE_LABELS } from '@/lib/backup-history'
 
 /** What the done note reads from a withdrawal's outcome. */
 const done = (
@@ -273,8 +277,20 @@ describe('#1320 (D12) — the disclosure, as decided', () => {
   it('the Details keep where the update copies are and which backups rotate', () => {
     const details = WITHDRAWAL_CONFIRM_DETAILS.join(' ')
     expect(details).toMatch(/in the backup folder, which Settings does not list; the five most recent are kept/)
-    expect(details).toMatch(/Automatic and On quit backups are replaced over time/)
+    // #1812 (a): all three rotating kinds, by Backup history's own labels — `manual` rotates too.
+    expect(details).toMatch(/Automatic, On quit and Downloaded backups are replaced over time/)
     expect(details).toMatch(/Settings › Backup & Data/)
+  })
+
+  it('#1812 (a) — the rotating kinds named are exactly the ones Backup history labels as rotating', () => {
+    // The labels the sentence uses are the list's own, so a renamed label fails here, not on screen.
+    const sentence = WITHDRAWAL_CONFIRM_DETAILS.find(d => d.includes('replaced over time')) ?? ''
+    for (const kind of ['auto', 'shutdown', 'manual'] as const) {
+      expect(sentence).toContain(BACKUP_TYPE_LABELS[kind].label)
+    }
+    for (const kept of ['pre_restore', 'pre_withdrawal'] as const) {
+      expect(sentence.split(';')[0]).not.toContain(BACKUP_TYPE_LABELS[kept].label)
+    }
   })
 })
 
@@ -556,5 +572,31 @@ describe('#1606 (D235) — the copies of the whole database taken before updates
   it('the note after a withdrawal says it, before the backups', () => {
     expect(withdrawalDoneNote(done(0, 0, { pre_update_copies: { count: 2, folder: '/b' } })))
       .toContain(' 2 copies of the whole database taken before updates are in /b. The “Before')
+  })
+})
+
+describe('#1812 (b) — a failed withdrawal says “Nothing was changed” only when the engine answered', () => {
+  const unanswered = () => {
+    const e = new TypeError('Failed to fetch')
+    Object.defineProperty(e, UNANSWERED_MARK, { value: true })
+    return e
+  }
+
+  it('no answer: it may have finished, so it says so — never “Nothing was changed”', () => {
+    expect(withdrawalFailureMessage(unanswered())).toBe(NO_ANSWER_SENTENCE)
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    expect(withdrawalFailureMessage(timeout)).toBe(NO_ANSWER_SENTENCE)
+    // A gateway answering FOR a stopped engine, with no written reason, is no answer either.
+    expect(withdrawalFailureMessage(new ApiError(502, {}, {}))).toBe(NO_ANSWER_SENTENCE)
+  })
+
+  it('the engine’s written reason is said as written', () => {
+    const refusal = new ApiError(409, { detail: 'A joint display in “Report” could not be read.' }, {})
+    expect(withdrawalFailureMessage(refusal)).toBe('A joint display in “Report” could not be read.')
+  })
+
+  it('an answer with no reason keeps the act’s own sentence', () => {
+    expect(withdrawalFailureMessage(new ApiError(500, {}, {}))).toBe(WITHDRAWAL_FAILED_SENTENCE)
+    expect(WITHDRAWAL_FAILED_SENTENCE).toMatch(/Nothing was changed\.$/)
   })
 })

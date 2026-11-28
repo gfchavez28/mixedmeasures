@@ -49,6 +49,7 @@ const listCoders = vi.fn()
 const coderCoverage = vi.fn()
 const listMemos = vi.fn()
 const recordContext = vi.fn()
+const listDatasetColumns = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -74,6 +75,7 @@ vi.mock('@/lib/api', async () => {
     authApi: { ...actual.authApi, listCoders: (...a: unknown[]) => listCoders(...a) },
     codeAnalysisApi: { ...actual.codeAnalysisApi, coderCoverage: (...a: unknown[]) => coderCoverage(...a) },
     memosApi: { ...actual.memosApi, list: (...a: unknown[]) => listMemos(...a) },
+    datasetsApi: { ...actual.datasetsApi, listColumns: (...a: unknown[]) => listDatasetColumns(...a) },
   }
 })
 
@@ -85,6 +87,16 @@ vi.mock('@/lib/auth-context', () => ({
   useAuth: () => ({ user: { id: 1, username: 'Alice' }, refreshAuth: vi.fn() }),
 }))
 
+// #1747 — a pass-through spy, so a test can read what a toast SAID; every other
+// test in this file sees the real `toast`.
+vi.mock('sonner', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('sonner')>()
+  const spy = vi.fn((...a: Parameters<typeof actual.toast>) => actual.toast(...a))
+  return { ...actual, toast: Object.assign(spy, actual.toast) }
+})
+
+import { toast } from 'sonner'
+import { HIDDEN_SELECTION_TOAST_ID } from '@/hooks/useDropHiddenSelection'
 import TextCodingView from './TextCodingView'
 
 const text = (
@@ -201,6 +213,8 @@ beforeEach(() => {
   bulkRemoveCode.mockResolvedValue({ deleted_count: 0, code_id: 7 })
   setMagnitude.mockResolvedValue({ dataset_value_id: 101, code_id: 7, applied: true, magnitude: 7 })
   recordContext.mockResolvedValue(context(0))
+  // #1760 CW-16 — the coded column's dataset holds a demographic variable.
+  listDatasetColumns.mockResolvedValue([{ column_type: 'open_text' }, { column_type: 'demographic' }])
 })
 
 afterEach(cleanup)
@@ -641,5 +655,377 @@ describe('#1038 (i) — a filter change keeps the old rows, but never as if curr
     })
     expect(await screen.findByText('All 1 response loaded')).toBeInTheDocument()
     expect(document.getElementById('text-102')!.closest('[aria-busy="true"]')).toBeNull()
+  })
+})
+
+// ── #1747 / #1755 — past one page, and across columns and records ──────────
+
+const Q2 = {
+  column_id: 11, dataset_id: 1, dataset_name: 'Survey', column_name: 'Q8', column_text: 'And another?',
+  column_type: 'open_text', sequence_order: 1, total_rows: 2, non_empty_rows: 2, coded_rows: 0,
+}
+const coded = (id: number, extra: Partial<TextCodingResponse> = {}) => text(id, `Answer ${id}.`, {
+  applied_code_ids: [8],
+  applied_code_details: [{ code_id: 8, user_id: 1, attribution: null, is_universal: false,
+                           magnitude: null, magnitude_conflict: null }],
+  ...extra,
+})
+const page = (texts: TextCodingResponse[], over: Partial<TextCodingListResponse> = {}): TextCodingListResponse => ({
+  texts, total_texts: texts.length, non_empty_texts: texts.length, coded_texts: 0,
+  total_rows: new Set(texts.map(t => t.dataset_row_id)).size, coded_rows: 0, has_more: false, ...over,
+})
+async function pressJ() {
+  await act(async () => { fireEvent.keyDown(document.body, { key: 'j' }) })
+}
+function twoColumns(viewMode: 'by_text' | 'by_record' = 'by_text') {
+  columns.mockResolvedValue({ columns: [{
+    column_id: 10, dataset_id: 1, dataset_name: 'Survey', column_name: 'Q7', column_text: 'Anything else?',
+    column_type: 'open_text', sequence_order: 0, total_rows: 2, non_empty_rows: 2, coded_rows: 1,
+  }, Q2] })
+  getConfig.mockResolvedValue({
+    view_mode: viewMode, focal_column_ids: [10, 11], dataset_filter_ids: null, random_seed: null,
+    context_visibility: {}, hide_empty: true, starred_value_ids: [],
+    treat_as_empty: [], treat_as_empty_is_default: true,
+  })
+}
+
+describe('#1747 — Text Coding\'s `j` never claims more than it walked', () => {
+  it('🔴 with only the first page loaded and coded, it says what was walked — never "all coded"', async () => {
+    // The second page never answers: the table's end-reached handler asks for it.
+    list.mockImplementation((_pid: number, params: { offset?: number }) => (params.offset ?? 0) === 0
+      ? Promise.resolve(page([coded(101), coded(102)], { total_texts: 4, has_more: true }))
+      : new Promise(() => {}))
+    renderView()
+    await findRow(101)
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('No uncoded texts among the 2 of 4 loaded so far.')
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/are coded/))
+  })
+
+  it('🔴 with no column chosen, it says to choose one', async () => {
+    getConfig.mockResolvedValue({
+      view_mode: 'by_text', focal_column_ids: [], dataset_filter_ids: null, random_seed: null,
+      context_visibility: {}, hide_empty: true, starred_value_ids: [],
+      treat_as_empty: [], treat_as_empty_is_default: true,
+    })
+    renderView()
+    expect(await screen.findByText('Select one or more text columns to begin coding.')).toBeInTheDocument()
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('Select a text column first.')
+  })
+
+  it('POSITIVE CONTROL: everything loaded and coded, one column — the whole-source sentence', async () => {
+    list.mockResolvedValue(page([coded(101), coded(102)]))
+    renderView()
+    await findRow(101)
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('All texts are coded.')
+  })
+})
+
+describe('#1755 — By Text pages the column on screen', () => {
+  it('🔴 asks for ONE column, and *Next column* asks for the next — its texts on screen, not "No texts found"', async () => {
+    twoColumns()
+    list.mockImplementation((_pid: number, params: { column_ids: string }) => Promise.resolve(
+      params.column_ids === '11'
+        ? page([text(201, 'A Q8 answer.', { column_id: 11, column_name: 'Q8' })])
+        : page([text(101, 'A Q7 answer.')]),
+    ))
+    renderView()
+    await findRow(101)
+    expect(list.mock.calls.map(c => (c[1] as { column_ids: string }).column_ids)).not.toContain('10,11')
+    expect(list).toHaveBeenCalledWith(1, expect.objectContaining({ column_ids: '10' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next column' }))
+    await findRow(201)
+    expect(list).toHaveBeenCalledWith(1, expect.objectContaining({ column_ids: '11' }))
+    expect(screen.queryByText(/No texts found/)).toBeNull()
+    expect(screen.getByText('All 1 response loaded')).toBeInTheDocument()
+  })
+
+  it('🔴 an empty column with no filter set does not blame the filters', async () => {
+    list.mockResolvedValue(page([]))
+    renderView()
+    expect(await screen.findByText('No texts in this column.')).toBeInTheDocument()
+    expect(screen.queryByText(/filters/)).toBeNull()
+  })
+
+  it('…and with a search set, it says the filters match nothing', async () => {
+    renderView()
+    await findRow(101)
+    list.mockResolvedValue(page([]))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search responses' }), { target: { value: 'zzz' } })
+    expect(await screen.findByText('No texts match the filters.')).toBeInTheDocument()
+  })
+})
+
+describe('#1755 — By Record pages by record', () => {
+  // Three records, two questions each. Page 1 ends INSIDE record 2.
+  const r = (id: number, row: number, column: 10 | 11, extra: Partial<TextCodingResponse> = {}) =>
+    text(id, `Record ${row}, ${column === 10 ? 'Q7' : 'Q8'}.`, {
+      dataset_row_id: row, row_identifier: `R${row}`, column_id: column,
+      column_name: column === 10 ? 'Q7' : 'Q8', ...extra,
+    })
+  const PAGE1 = page([r(1, 1, 10), r(2, 1, 11), r(3, 2, 10)], { total_texts: 6, total_rows: 3, has_more: true })
+  const PAGE2 = page([r(4, 2, 11), r(5, 3, 10), r(6, 3, 11)], { total_texts: 6, total_rows: 3, has_more: false })
+
+  function serve(first = PAGE1, second = PAGE2) {
+    list.mockImplementation((_pid: number, params: { offset?: number }) =>
+      Promise.resolve((params.offset ?? 0) === 0 ? first : second))
+  }
+
+  it('🔴 asks for whole records, counts the selection\'s records, and never shows a cut record', async () => {
+    twoColumns('by_record')
+    serve()
+    renderView()
+    expect(await screen.findByText('1 of 3')).toBeInTheDocument()
+    expect(list).toHaveBeenCalledWith(1, expect.objectContaining({ column_ids: '10,11', group_by_record: true }))
+    // Loading ahead: the last loaded record was cut, so the next page is fetched…
+    await waitFor(() => expect(list).toHaveBeenCalledWith(1, expect.objectContaining({ offset: 3 })))
+    // …and record 2, now whole, shows BOTH of its answers.
+    fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
+    expect(await screen.findByText('Record 2, Q8.')).toBeInTheDocument()
+    expect(screen.getByText('Record 2, Q7.')).toBeInTheDocument()
+    expect(screen.getByText('2 of 3')).toBeInTheDocument()
+  })
+
+  it('🔴 `j` opens the record its uncoded text is in', async () => {
+    // ByRecordPanel scrolls the selected card into view; jsdom has no such method.
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    twoColumns('by_record')
+    serve(
+      page([coded(1, { dataset_row_id: 1, row_identifier: 'R1' }), coded(2, { dataset_row_id: 1, row_identifier: 'R1', column_id: 11 }),
+            r(3, 2, 10), r(4, 2, 11)], { total_texts: 4, total_rows: 2, has_more: false }),
+    )
+    renderView()
+    expect(await screen.findByText('1 of 2')).toBeInTheDocument()
+    await pressJ()
+    expect(await screen.findByText('2 of 2')).toBeInTheDocument()
+    expect(screen.getByText('Record 2, Q7.')).toBeInTheDocument()
+  })
+})
+
+describe('#1755 review — By Record\'s loading never overrides the researcher', () => {
+  const r = (id: number, row: number, column: 10 | 11, extra: Partial<TextCodingResponse> = {}) =>
+    text(id, `Record ${row}, ${column === 10 ? 'Q7' : 'Q8'}.`, {
+      dataset_row_id: row, row_identifier: `R${row}`, column_id: column,
+      column_name: column === 10 ? 'Q7' : 'Q8', ...extra,
+    })
+  const both = (row: number, extra: Partial<TextCodingResponse> = {}) =>
+    [r(row * 10, row, 10, extra), r(row * 10 + 1, row, 11)]
+  function deferred<T>() {
+    let resolve!: (v: T) => void
+    const promise = new Promise<T>(res => { resolve = res })
+    return { promise, resolve }
+  }
+  const offsetOf = (c: unknown[]) => (c[1] as { offset?: number }).offset ?? 0
+  // ByRecordPanel scrolls the selected card into view; jsdom has no such method.
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  it('🔴 an apply\'s re-read is never cancelled for a next page — the chip lands, then the page loads', async () => {
+    twoColumns('by_record')
+    // Ten whole records on the first page, the tenth hidden while more can
+    // load, so records 1–9 show and the load-ahead window opens at record 7.
+    const recs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].flatMap(n => both(n))
+    const first = page(recs, { total_texts: 24, total_rows: 12, has_more: true })
+    const reRead = deferred<TextCodingListResponse>()
+    let firstPageCalls = 0
+    list.mockImplementation((_pid: number, params: { offset?: number }) => {
+      if ((params.offset ?? 0) > 0) return Promise.resolve(page([...both(11), ...both(12)], { total_texts: 24, total_rows: 12 }))
+      firstPageCalls += 1
+      return firstPageCalls === 1 ? Promise.resolve(first) : reRead.promise
+    })
+    applyCode.mockResolvedValue({ dataset_value_id: 60, code_id: 8, applied: true })
+    renderView()
+    expect(await screen.findByText('1 of 12')).toBeInTheDocument()
+    for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
+    expect(await screen.findByText('6 of 12')).toBeInTheDocument()     // outside the window
+    expect(list.mock.calls.some(c => offsetOf(c) > 0)).toBe(false)
+    fireEvent.click(await screen.findByText('Record 6, Q7.'))
+    await act(async () => { fireEvent.keyDown(document.body, { key: '2' }) })
+    await waitFor(() => expect(applyCode).toHaveBeenCalled())
+    await waitFor(() => expect(firstPageCalls).toBe(2))            // the re-read is out
+    fireEvent.click(screen.getByRole('button', { name: 'Next record' }))   // into the load-ahead window
+    await act(async () => { await new Promise(res => setTimeout(res, 30)) })
+    expect(list.mock.calls.some(c => offsetOf(c) > 0)).toBe(false)  // held while the list is read
+
+    const coded = recs.map(t => t.dataset_value_id === 60
+      ? { ...t, applied_code_ids: [8], applied_code_details: [{ code_id: 8, user_id: 1, attribution: null,
+          is_universal: false, magnitude: null, magnitude_conflict: null }] }
+      : t)
+    await act(async () => { reRead.resolve(page(coded, { total_texts: 24, total_rows: 12, has_more: true })) })
+    await waitFor(() => expect(list.mock.calls.some(c => offsetOf(c) > 0)).toBe(true))  // then the page
+    fireEvent.click(screen.getByRole('button', { name: 'Previous record' }))
+    expect(await screen.findByText('6 of 12')).toBeInTheDocument()
+    const card = screen.getByText('Record 6, Q7.').closest('[role="option"]') as HTMLElement
+    expect(within(card).getByText('Disruption')).toBeInTheDocument()
+  })
+
+  it('🔴 Previous while a Next waits for its page stays put when the page lands', async () => {
+    twoColumns('by_record')
+    const second = deferred<TextCodingListResponse>()
+    list.mockImplementation((_pid: number, params: { offset?: number }) => (params.offset ?? 0) === 0
+      ? Promise.resolve(page([...both(1), ...both(2), r(30, 3, 10)], { total_texts: 6, total_rows: 3, has_more: true }))
+      : second.promise)
+    renderView()
+    expect(await screen.findByText('1 of 3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
+    expect(await screen.findByText('2 of 3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next record' }))       // waits for the page
+    fireEvent.click(screen.getByRole('button', { name: 'Previous record' }))   // …and changes their mind
+    expect(await screen.findByText('1 of 3')).toBeInTheDocument()
+    await act(async () => { second.resolve(page([r(31, 3, 11)], { total_texts: 6, total_rows: 3 })) })
+    await act(async () => { await new Promise(res => setTimeout(res, 30)) })
+    expect(screen.getByText('1 of 3')).toBeInTheDocument()
+  })
+
+  it('🔴 a search starts the new list at its first record — it neither pages looking for the old one nor jumps to it when it arrives', async () => {
+    twoColumns('by_record')
+    list.mockImplementation((_pid: number, params: { offset?: number; search?: string }) => Promise.resolve(
+      !params.search
+        ? page([...both(1), ...both(2), ...both(3), ...both(9)], { total_texts: 8, total_rows: 4 })
+        // The searched list: two whole records, then (loaded ahead) the rest — R9 among them.
+        : (params.offset ?? 0) === 0
+          ? page([...both(1), ...both(2), r(30, 3, 10)], { total_texts: 12, total_rows: 6, has_more: true })
+          : page([r(31, 3, 11), ...both(4), ...both(5), ...both(9)], { total_texts: 12, total_rows: 6 }),
+    ))
+    renderView()
+    expect(await screen.findByText('1 of 4')).toBeInTheDocument()
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
+    expect(await screen.findByText('4 of 4')).toBeInTheDocument()            // on R9
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search responses' }), { target: { value: 'Record' } })
+    expect(await screen.findByText('1 of 6')).toBeInTheDocument()
+    // The load-ahead brings R9 in — the view must stay on the first record.
+    await waitFor(() => expect(list.mock.calls.filter(c => (c[1] as { search?: string }).search).map(offsetOf)).toEqual([0, 5]))
+    await act(async () => { await new Promise(res => setTimeout(res, 30)) })
+    expect(screen.getByText('1 of 6')).toBeInTheDocument()
+  })
+
+  it('the By Record switch finds the selected text\'s record and keeps the text selected', async () => {
+    twoColumns()
+    list.mockImplementation((_pid: number, params: { column_ids: string; offset?: number; group_by_record?: boolean }) => {
+      if (!params.group_by_record) {
+        return Promise.resolve(page([r(10, 1, 10), r(20, 2, 10), r(40, 4, 10)]))
+      }
+      return Promise.resolve((params.offset ?? 0) === 0
+        ? page([...both(1), ...both(2), r(30, 3, 10)], { total_texts: 8, total_rows: 4, has_more: true })
+        : page([r(31, 3, 11), ...both(4)], { total_texts: 8, total_rows: 4 }))
+    })
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    renderView()
+    fireEvent.click(await findRow(40))                                   // R4, on page 2 of By Record
+    fireEvent.click(screen.getByRole('tab', { name: 'By Record' }))
+    expect(await screen.findByText('4 of 4')).toBeInTheDocument()
+    expect(screen.getByText('Record 4, Q8.')).toBeInTheDocument()
+  })
+
+  it('🔴 `]` from the grid lands back on the grid once the next column answers', async () => {
+    twoColumns()
+    const q8 = deferred<TextCodingListResponse>()
+    list.mockImplementation((_pid: number, params: { column_ids: string }) =>
+      params.column_ids === '11' ? q8.promise : Promise.resolve(page([text(101, 'A Q7 answer.')])))
+    renderView()
+    const row = await findRow(101)
+    const grid = row.closest('[role="grid"]') as HTMLElement
+    grid.focus()
+    await act(async () => { fireEvent.keyDown(grid, { key: ']' }) })
+    expect(document.activeElement).toBe(document.body)                    // the grid is a loading line now
+    await act(async () => { q8.resolve(page([text(201, 'A Q8 answer.', { column_id: 11 })])) })
+    await findRow(201)
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('grid'))
+  })
+
+  it('`j` before the saved column selection answers says it is loading — not "select a column"', async () => {
+    getConfig.mockReturnValue(new Promise(() => {}))
+    renderView()
+    expect(await screen.findByText('Loading your column selection…')).toBeInTheDocument()
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('Your column selection is still loading.')
+  })
+})
+
+describe('#1760 — Text Coding\'s controls act where they are offered', () => {
+  it('CW-9: the row menu’s ✓ code removes it from THAT row, not the whole multi-selection', async () => {
+    renderView()
+    fireEvent.click(await findRow(101))
+    fireEvent.click(await findRow(102), { shiftKey: true })   // 101 + 102 selected
+    fireEvent.contextMenu(await findRow(102))                 // 102 holds Engagement (✓)
+    fireEvent.keyDown(await screen.findByText('Apply Code'), { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Engagement/ }))
+    await waitFor(() => expect(removeCode).toHaveBeenCalledWith(1, { dataset_value_id: 102, code_id: 7 }))
+    // It used to read the old two-text selection: "apply to both", never a removal.
+    expect(bulkCode).not.toHaveBeenCalled()
+    expect(applyCode).not.toHaveBeenCalled()
+  })
+
+  it('CW-16: with no demographic variable and no other text question, both toggles say why and add no column', async () => {
+    listDatasetColumns.mockResolvedValue([{ column_type: 'open_text' }])
+    renderView()
+    await findRow(101)
+    const demo = await screen.findByRole('button', { name: 'Demographics — this dataset has no demographic variables — set one in its Variables view' })
+    const other = screen.getByRole('button', { name: 'Other texts — this dataset has no other text question' })
+    expect(demo).toHaveAttribute('aria-disabled', 'true')
+    expect(other).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(demo)
+    fireEvent.click(other)
+    expect(screen.queryByRole('columnheader', { name: 'Context: Demographics' })).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Context: Other texts' })).toBeNull()
+  })
+
+  it('CW-16 positive control: a dataset with a demographic variable still adds the column', async () => {
+    renderView()
+    await findRow(101)
+    const demo = await screen.findByRole('button', { name: 'Demographics' })
+    expect(demo).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(demo)
+    expect(await screen.findByRole('columnheader', { name: 'Context: Demographics' })).toBeInTheDocument()
+  })
+})
+
+// #1766 — a filter change kept the selection, so a chord applied to a text the
+// new list did not show (and its undo, reading no details for it, stripped
+// coding it already had).
+describe('#1766 — a selection holds only the texts the new list shows', () => {
+  it('keeps it while the held list still shows it, then drops the text the new list hid and says so — the chord codes only the shown one', async () => {
+    const info = vi.spyOn(toast, 'info')
+    let release!: (v: typeof PAGE) => void
+    renderView()
+    fireEvent.click(await findRow(101))
+    list.mockReturnValueOnce(new Promise(r => { release = r }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search responses' }), { target: { value: 'second' } })
+    expect(await screen.findByText('Updating for the new filter…')).toBeInTheDocument()
+    // The held previous answer still shows the text, so nothing is dropped yet.
+    expect(document.getElementById('text-101')).toHaveAttribute('aria-selected', 'true')
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+
+    await act(async () => {
+      release({ ...PAGE, texts: [PAGE.texts[1]], total_texts: 1, non_empty_texts: 1 })
+    })
+    await waitFor(() => expect(info).toHaveBeenCalledWith('Deselected 1 hidden text.', expect.objectContaining({ id: HIDDEN_SELECTION_TOAST_ID })))
+
+    fireEvent.click(await findRow(102), { ctrlKey: true })
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(document.body, { key: '2' })   // numeric_id 2 → Disruption
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(1, { dataset_value_id: 102, code_id: 8 }))
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('positive control: a text the new list still shows stays selected, and nothing is said', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderView()
+    fireEvent.click(await findRow(102))
+    list.mockResolvedValueOnce({ ...PAGE, texts: [PAGE.texts[1]], total_texts: 1, non_empty_texts: 1 })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search responses' }), { target: { value: 'second' } })
+    expect(await screen.findByText('All 1 response loaded')).toBeInTheDocument()
+    expect(document.getElementById('text-102')).toHaveAttribute('aria-selected', 'true')
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
   })
 })

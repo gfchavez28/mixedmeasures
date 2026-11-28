@@ -95,30 +95,11 @@ export default function ConstructDetail({
 }: ConstructDetailProps) {
   const vocabulary = fitVocabulary(display.settings.fit_vocabulary)
   const fieldId = useId()
-  const meta = row.meta_inference
-  const [draft, setDraft] = useKeptState<RowDraft>(draftKey, () => ({
-    text: meta?.text ?? '', level: meta?.level ?? null, type: meta?.type ?? null, implication: row.implication,
-  }))
-  const { text, level, type, implication } = draft
-  const setText = (v: string) => setDraft(d => ({ ...d, text: v }))
-  const setLevel = (v: 'global' | 'specific' | null) => setDraft(d => ({ ...d, level: v }))
-  const setType = (v: string | null) => setDraft(d => ({ ...d, type: v }))
+  // One kept draft per row: the meta-inference's fields (written by `MetaInferenceEditor`, here
+  // and in the guided flow's Pillar building) and the implication.
+  const [draft, setDraft] = useKeptState<RowDraft>(draftKey, () => seedDraft(row))
+  const { implication } = draft
   const setImplication = (v: string) => setDraft(d => ({ ...d, implication: v }))
-  // #1672 D353–D354: the stamp is compared only within the viewer's own coder view, and a new
-  // stamp records that view — the compute's own scope, never a second derivation.
-  const viewerScope = baselineScopeOf(cases.scope)
-  const drift = result ? rowDriftState(row.baseline, result, viewerScope, strandTagOf(display)) : { kind: 'none' as const }
-  const restamp = result && viewerScope != null ? () => onChange({ baseline: stampBaseline(result, viewerScope) }) : null
-  // #1689 (D375): *Accept the new numbers*, *Accept the current numbers* (each unmounts with its
-  // note) and *Save meta-inference* (disables itself) take their own button away; the open
-  // construct is in the node view, so focus fell to <body>. Each lands on the text box beside them.
-  const metaTextId = `${fieldId}-meta-text`
-  const landOnMetaText = (pressed: HTMLElement) => landAfterPress(pressed, () => document.getElementById(metaTextId))
-  const restampPressed = restamp && ((e: MouseEvent<HTMLElement>) => {
-    const land = landOnMetaText(e.currentTarget)
-    restamp()
-    land()
-  })
   // Joint display slice 2: the row's strands in display order, each with its answer.
   const strands = rowStrands(display, result, strandFacts)
   const implicit = isImplicitPair(display)
@@ -140,31 +121,6 @@ export default function ConstructDetail({
   ]
   const formedItems = [...variableItems, ...codeItems, ...textItems].filter(x => x.s.formed_groups)
   const construct = row.construct || 'this construct'
-  const dirty = text !== (meta?.text ?? '') || level !== (meta?.level ?? null) || type !== (meta?.type ?? null)
-
-  const saveMeta = () => {
-    // D214: a type rides either level (Younas et al. 2025's two axes); none without a level.
-    const savedType = level != null ? type : null
-    onChange({
-      meta_inference: { text, author_id: self, written_at: todayIso(), level, type: savedType },
-      // D168.5: the row's numbers are stamped when its meta-inference is saved (#1672 D353:
-      // with the coder view they were read under).
-      baseline: result && viewerScope != null ? stampBaseline(result, viewerScope) : row.baseline,
-    })
-    setDraft(d => ({ ...d, type: savedType }))
-  }
-
-  const byline = () => {
-    if (!meta || !meta.text) return null
-    const date = formatWrittenDate(meta.written_at)
-    let who: string
-    if (meta.author_id != null && meta.author_id === self) who = 'You'
-    else if (withholding) who = 'A colleague'
-    else if (meta.author_id == null) who = 'A coder not on this install'
-    else who = authorName(meta.author_id) ?? 'A coder not on this install'
-    return date ? `${who} · ${date}` : who
-  }
-
 
   return (
     <div id={id} className="space-y-4 py-2 text-sm">
@@ -344,101 +300,10 @@ export default function ConstructDetail({
         </div>
       </section>
 
-      {/* Meta-inference (D170) — typed, signed, stamped. */}
-      <section aria-labelledby={`${fieldId}-meta`}>
-        <h4 id={`${fieldId}-meta`} className="text-[11px] font-bold uppercase tracking-wide text-mm-text-muted mb-1">Meta-inference</h4>
-        {drift.kind === 'moved' && (
-          <div role="status" className="mb-2 rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-            <p className="font-medium">
-              Numbers moved{drift.stampedAt ? ` since ${formatWrittenDate(drift.stampedAt)}` : ''}:
-            </p>
-            <ul className="list-disc pl-4">
-              {drift.changes.map(c => (
-                <li key={c.key}>{c.label}: {c.was ?? 'not shown'} → {c.now ?? 'not shown'}</li>
-              ))}
-            </ul>
-            {isEditable && restampPressed && (
-              <p className="mt-1">
-                Check the text still says what the data says.{' '}
-                {/* #1714 (a), D396: every per-construct control names its construct, its words first. */}
-                <button type="button" className="underline font-medium" onClick={restampPressed}
-                  aria-label={`Accept the new numbers for ${construct}`}>
-                  Accept the new numbers
-                </button>
-              </p>
-            )}
-          </div>
-        )}
-        {(drift.kind === 'other_scope' || drift.kind === 'cleared') && (
-          <div role="status" className="mb-2 rounded-md border border-mm-border-subtle bg-mm-surface-hover px-3 py-2 text-xs text-mm-text-secondary">
-            <p>
-              {drift.kind === 'cleared' ? driftClearedText(formatWrittenDate(drift.stampedAt)) : DRIFT_OTHER_SCOPE_TEXT}
-              {isEditable && restampPressed && (
-                <>
-                  {' '}
-                  <button type="button" className="underline font-medium" onClick={restampPressed}
-                    aria-label={`${DRIFT_ACCEPT_CURRENT_TEXT} for ${construct}`}>
-                    {DRIFT_ACCEPT_CURRENT_TEXT}
-                  </button>
-                </>
-              )}
-            </p>
-          </div>
-        )}
-        {isEditable ? (
-          <div className="space-y-2">
-            <Textarea
-              id={metaTextId}
-              aria-label={`Meta-inference for ${construct}`}
-              placeholder="What do the strands say together about this construct?"
-              value={text}
-              onChange={e => setText(e.target.value)}
-              rows={3}
-            />
-            <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <legend className="text-mm-text-secondary mr-1 float-left">
-                {/* The space sits OUTSIDE the sr-only span: a name computation may trim a child's
-                    own leading space, which ran "Type (optional)— …" together (#1713's shape). */}
-                Type (optional) <span className="sr-only">— meta-inference for {construct}</span>
-              </legend>
-              {META_INFERENCE_LEVELS.map(t => (
-                <label key={t.key} className="inline-flex items-center gap-1" title={t.definition}>
-                  <input type="radio" name={`${fieldId}-level`} checked={level === t.key}
-                    onChange={() => setLevel(t.key as 'global' | 'specific')} />{t.label}
-                </label>
-              ))}
-              <label className="inline-flex items-center gap-1">
-                <input type="radio" name={`${fieldId}-level`} checked={level == null} onChange={() => setLevel(null)} />None
-              </label>
-              {level != null && (
-                <select
-                  aria-label={`Kind of insight for ${construct}`}
-                  className="h-7 rounded-md border border-mm-border-medium bg-mm-surface px-1.5 text-xs text-mm-text"
-                  value={type ?? ''}
-                  onChange={e => setType(e.target.value || null)}
-                >
-                  <option value="">Kind of insight…</option>
-                  {META_INFERENCE_TYPES.map(t => <option key={t.key} value={t.key} title={t.definition}>{t.label}</option>)}
-                </select>
-              )}
-            </fieldset>
-            <p className="text-xs text-mm-text-muted">{META_INFERENCE_CITATION}</p>
-            <div className="flex items-center gap-2">
-              <Button type="button" size="sm" disabled={!dirty} aria-label={`Save meta-inference for ${construct}`} onClick={e => {
-                const land = landOnMetaText(e.currentTarget)
-                saveMeta()
-                land()
-              }}>Save meta-inference</Button>
-              {byline() && <span className="text-xs text-mm-text-muted">{byline()}</span>}
-            </div>
-          </div>
-        ) : (
-          <div>
-            <p className="whitespace-pre-wrap">{meta?.text || <span className="text-mm-text-muted">Not written.</span>}</p>
-            {byline() && <p className="text-xs text-mm-text-muted">{byline()}</p>}
-          </div>
-        )}
-      </section>
+      {/* Meta-inference (D170) — typed, signed, stamped. Joint display slice 2 (r6-7): one editor,
+          shared with the guided flow's Pillar building through the same kept draft. */}
+      <MetaInferenceEditor construct={construct} display={display} row={row} result={result} isEditable={isEditable} self={self}
+        withholding={withholding} authorName={authorName} draftKey={draftKey} scope={cases.scope} onChange={onChange} />
 
       {display.settings.implication && (
         <section aria-labelledby={`${fieldId}-impl`}>
@@ -458,6 +323,176 @@ export default function ConstructDetail({
         </section>
       )}
     </div>
+  )
+}
+
+function seedDraft(row: JointDisplayRow): RowDraft {
+  const meta = row.meta_inference
+  return { text: meta?.text ?? '', level: meta?.level ?? null, type: meta?.type ?? null, implication: row.implication }
+}
+
+/**
+ * A row's meta-inference (D170): typed, signed, dated, and its save stamps the row's numbers
+ * (D168.5) under the coder view they were read in (#1672 D353–D354: `scope` is the compute's own,
+ * never a second derivation). Joint display slice 2 (r6-7): extracted so the open construct and
+ * the guided flow's Pillar building write it through ONE editor over ONE kept draft (`draftKey`)
+ * — never two copies of the save, whose stamp is what the drift line compares against.
+ */
+export function MetaInferenceEditor({ construct, display, row, result, isEditable, self, withholding, authorName, draftKey, scope, onChange }: {
+  /** The construct's name for every control here (#1714's naming rule) — the caller's, so the
+   *  guided flow's "Construct 2" and the open construct's own word agree with their headings. */
+  construct: string
+  display: JointDisplay
+  row: JointDisplayRow
+  result: JointDisplayRowResult | null
+  isEditable: boolean
+  self: number | null
+  withholding: boolean
+  authorName: (id: number) => string | null
+  draftKey: string
+  scope: DisplayCoderScope | null
+  onChange: (patch: Partial<JointDisplayRow>) => void
+}) {
+  const fieldId = useId()
+  const meta = row.meta_inference
+  const [draft, setDraft] = useKeptState<RowDraft>(draftKey, () => seedDraft(row))
+  const { text, level, type } = draft
+  const setText = (v: string) => setDraft(d => ({ ...d, text: v }))
+  const setLevel = (v: 'global' | 'specific' | null) => setDraft(d => ({ ...d, level: v }))
+  const setType = (v: string | null) => setDraft(d => ({ ...d, type: v }))
+  const viewerScope = baselineScopeOf(scope)
+  const drift = result ? rowDriftState(row.baseline, result, viewerScope, strandTagOf(display)) : { kind: 'none' as const }
+  const restamp = result && viewerScope != null ? () => onChange({ baseline: stampBaseline(result, viewerScope) }) : null
+  // #1689 (D375): *Accept the new numbers*, *Accept the current numbers* (each unmounts with its
+  // note) and *Save meta-inference* (disables itself) take their own button away; the open
+  // construct is in the node view, so focus fell to <body>. Each lands on the text box beside them.
+  const metaTextId = `${fieldId}-meta-text`
+  const landOnMetaText = (pressed: HTMLElement) => landAfterPress(pressed, () => document.getElementById(metaTextId))
+  const restampPressed = restamp && ((e: MouseEvent<HTMLElement>) => {
+    const land = landOnMetaText(e.currentTarget)
+    restamp()
+    land()
+  })
+  const dirty = text !== (meta?.text ?? '') || level !== (meta?.level ?? null) || type !== (meta?.type ?? null)
+
+  const saveMeta = () => {
+    // D214: a type rides either level (Younas et al. 2025's two axes); none without a level.
+    const savedType = level != null ? type : null
+    onChange({
+      meta_inference: { text, author_id: self, written_at: todayIso(), level, type: savedType },
+      // D168.5: the row's numbers are stamped when its meta-inference is saved (#1672 D353:
+      // with the coder view they were read under).
+      baseline: result && viewerScope != null ? stampBaseline(result, viewerScope) : row.baseline,
+    })
+    setDraft(d => ({ ...d, type: savedType }))
+  }
+
+  const byline = () => {
+    if (!meta || !meta.text) return null
+    const date = formatWrittenDate(meta.written_at)
+    let who: string
+    if (meta.author_id != null && meta.author_id === self) who = 'You'
+    else if (withholding) who = 'A colleague'
+    else if (meta.author_id == null) who = 'A coder not on this install'
+    else who = authorName(meta.author_id) ?? 'A coder not on this install'
+    return date ? `${who} · ${date}` : who
+  }
+
+  return (
+    <section aria-labelledby={`${fieldId}-meta`}>
+      <h4 id={`${fieldId}-meta`} className="text-[11px] font-bold uppercase tracking-wide text-mm-text-muted mb-1">Meta-inference</h4>
+      {drift.kind === 'moved' && (
+        <div role="status" className="mb-2 rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <p className="font-medium">
+            Numbers moved{drift.stampedAt ? ` since ${formatWrittenDate(drift.stampedAt)}` : ''}:
+          </p>
+          <ul className="list-disc pl-4">
+            {drift.changes.map(c => (
+              <li key={c.key}>{c.label}: {c.was ?? 'not shown'} → {c.now ?? 'not shown'}</li>
+            ))}
+          </ul>
+          {isEditable && restampPressed && (
+            <p className="mt-1">
+              Check the text still says what the data says.{' '}
+              {/* #1714 (a), D396: every per-construct control names its construct, its words first. */}
+              <button type="button" className="underline font-medium" onClick={restampPressed}
+                aria-label={`Accept the new numbers for ${construct}`}>
+                Accept the new numbers
+              </button>
+            </p>
+          )}
+        </div>
+      )}
+      {(drift.kind === 'other_scope' || drift.kind === 'cleared') && (
+        <div role="status" className="mb-2 rounded-md border border-mm-border-subtle bg-mm-surface-hover px-3 py-2 text-xs text-mm-text-secondary">
+          <p>
+            {drift.kind === 'cleared' ? driftClearedText(formatWrittenDate(drift.stampedAt)) : DRIFT_OTHER_SCOPE_TEXT}
+            {isEditable && restampPressed && (
+              <>
+                {' '}
+                <button type="button" className="underline font-medium" onClick={restampPressed}
+                  aria-label={`${DRIFT_ACCEPT_CURRENT_TEXT} for ${construct}`}>
+                  {DRIFT_ACCEPT_CURRENT_TEXT}
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+      )}
+      {isEditable ? (
+        <div className="space-y-2">
+          <Textarea
+            id={metaTextId}
+            aria-label={`Meta-inference for ${construct}`}
+            placeholder="What do the strands say together about this construct?"
+            value={text}
+            onChange={e => setText(e.target.value)}
+            rows={3}
+          />
+          <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <legend className="text-mm-text-secondary mr-1 float-left">
+              {/* The space sits OUTSIDE the sr-only span: a name computation may trim a child's
+                  own leading space, which ran "Type (optional)— …" together (#1713's shape). */}
+              Type (optional) <span className="sr-only">— meta-inference for {construct}</span>
+            </legend>
+            {META_INFERENCE_LEVELS.map(t => (
+              <label key={t.key} className="inline-flex items-center gap-1" title={t.definition}>
+                <input type="radio" name={`${fieldId}-level`} checked={level === t.key}
+                  onChange={() => setLevel(t.key as 'global' | 'specific')} />{t.label}
+              </label>
+            ))}
+            <label className="inline-flex items-center gap-1">
+              <input type="radio" name={`${fieldId}-level`} checked={level == null} onChange={() => setLevel(null)} />None
+            </label>
+            {level != null && (
+              <select
+                aria-label={`Kind of insight for ${construct}`}
+                className="h-7 rounded-md border border-mm-border-medium bg-mm-surface px-1.5 text-xs text-mm-text"
+                value={type ?? ''}
+                onChange={e => setType(e.target.value || null)}
+              >
+                <option value="">Kind of insight…</option>
+                {META_INFERENCE_TYPES.map(t => <option key={t.key} value={t.key} title={t.definition}>{t.label}</option>)}
+              </select>
+            )}
+          </fieldset>
+          <p className="text-xs text-mm-text-muted">{META_INFERENCE_CITATION}</p>
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" disabled={!dirty} aria-label={`Save meta-inference for ${construct}`} onClick={e => {
+              const land = landOnMetaText(e.currentTarget)
+              saveMeta()
+              land()
+            }}>Save meta-inference</Button>
+            {byline() && <span className="text-xs text-mm-text-muted">{byline()}</span>}
+          </div>
+        </div>
+      ) : (
+        <div>
+          <p className="whitespace-pre-wrap">{meta?.text || <span className="text-mm-text-muted">Not written.</span>}</p>
+          {byline() && <p className="text-xs text-mm-text-muted">{byline()}</p>}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -504,7 +539,8 @@ function ResultBlock({ construct, id, results, formed }: {
  * where neither strand has evidence is DERIVED "not applicable" (r2-8), with no fit to choose.
  * A two-strand display has one pair and no pair controls — slice 1's look.
  */
-function PairFits({ construct, display, row, result, isEditable, fieldId, onChange }: {
+/** A row's fits, one per named pair (D301) — exported for the guided flow's Pillar building (r6-7). */
+export function PairFits({ construct, display, row, result, isEditable, fieldId, onChange }: {
   construct: string
   display: JointDisplay
   row: JointDisplayRow

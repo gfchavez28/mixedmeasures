@@ -15,7 +15,10 @@ import type {
 } from '@/lib/api'
 import { asLayerScope, type LayerScope } from '@/lib/coding-layers'
 import { serverDetailMessage } from '@/lib/api/error-utils'
-import { comparisonSources, cooccurrenceFilterParams, saturationParams } from '@/lib/qual-comparison'
+import {
+  comparisonSources, cooccurrenceCodeIds, cooccurrenceFilterParams, cooccurrenceNeedsAnotherCode,
+  saturationParams,
+} from '@/lib/qual-comparison'
 import { drawsCodedShare } from '@/components/qualitative-analysis/qual-chart-data'
 import {
   orientationFromToken,
@@ -194,6 +197,14 @@ export interface QualComputeParams {
   cooccurrencePreset: string
   comparisonPalette: string
   showEffectSize: boolean
+  /**
+   * #1758 (AL-4) — does a co-occurrence embed count only its saved `code_ids`? TRUE only for a
+   * chart saved since #1758 (`cooccurrence_follows_codes`): until then the matrix took no code
+   * list at all, so every co-occurrence embed placed earlier drew every code whatever its saved
+   * `code_ids` say, and keeps doing so — a figure must not change under a researcher who placed
+   * it (#1757's lesson: making an inert setting act must not quietly redraw existing figures).
+   */
+  cooccurrenceFollowsCodes: boolean
   source: 'all' | 'conversations' | 'text'
   /**
    * ⚠️ Also reachable as `request.layer_scope`, and duplicated here ON PURPOSE
@@ -278,6 +289,8 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
     // always written — but an older config may predate the key, so absent must
     // mean shown, not hidden.
     showEffectSize: content.show_effect_size !== false,
+    // #1758: absent (every chart saved before it) means every code, as it always drew.
+    cooccurrenceFollowsCodes: content.cooccurrence_follows_codes === true,
   }
 }
 
@@ -345,6 +358,18 @@ export function isQualChartRenderable(params: QualComputeParams): boolean {
 }
 
 /**
+ * #1758 (review) — a co-occurrence saved BEFORE #1758 drew every code whatever its saved
+ * `code_ids` say (the matrix took no code list then). Two readers ask it: the Canvas builder
+ * (through `cooccurrenceFollowsCodes`) and `useQualitativeAnalysis.loadMaterial`, which must not
+ * restore those ticks into a page whose matrix now follows them — reopening the chart from the
+ * Materials list or *Open in Analysis* would draw another figure than the one saved.
+ */
+export function savedCooccurrenceDrawsEveryCode(config: Record<string, unknown>): boolean {
+  const params = extractQualComputeParams(config)
+  return qualChartKind(params) === 'cooccurrence' && !params.cooccurrenceFollowsCodes
+}
+
+/**
  * #1529 D94 (1.5.9) — does this source-frequency embed draw a share of the CODED total? The summary
  * table always does (*% of Coded*); a heatmap, bar or stacked bar only under *Proportion · Coded
  * only* (`qual-chart-data.ts::drawsCodedShare`, the rule the charts themselves apply). Decides
@@ -375,8 +400,9 @@ export function sourceFrequencyDrawsCodedShare(params: QualComputeParams): boole
  *     source saved is every source (#1544: one with a selection is exactly that);
  *   · **comparisons need `group_by`** — the view builds a null request without
  *     it and never fires;
- *   · **co-occurrence needs nothing from the config** — it is all-codes by
- *     design (its filter params carry no `code_ids` at all);
+ *   · **co-occurrence needs nothing from the config** — except, for a chart saved since
+ *     #1758 (`cooccurrenceFollowsCodes`), not exactly ONE ticked code (no ticks = every
+ *     code; earlier charts are every code whatever their `code_ids` say);
  *   · **the Timeline needs codes AND a source** — see the note on its branch,
  *     which is spelled out rather than falling through to the shared tail
  *     because the config alone argues for the opposite answer.
@@ -384,7 +410,12 @@ export function sourceFrequencyDrawsCodedShare(params: QualComputeParams): boole
 export function qualChartHasEnoughToFetch(params: QualComputeParams): boolean {
   const kind = qualChartKind(params)
   if (kind === null) return false
-  if (kind === 'saturation' || kind === 'cooccurrence') return true
+  if (kind === 'saturation') return true
+  // #1758: a chart saved since it counts its ticked codes, and one ticked code is no matrix —
+  // the view's own empty state (`cooccurrenceNeedsAnotherCode`), so the save gate refuses it too.
+  if (kind === 'cooccurrence') {
+    return !(params.cooccurrenceFollowsCodes && cooccurrenceNeedsAnotherCode(params.request.code_ids?.length ?? 0))
+  }
   if (kind === 'comparison_table' || kind === 'comparison_bar') return !!params.groupBy
   if (kind === 'timeline') {
     // ⚠️ `code_ids: []` means TWO contradictory things on this path, and this
@@ -446,11 +477,12 @@ export function buildQualSaturationParams(params: QualComputeParams): Saturation
 }
 
 /**
- * Co-occurrence filter params — mirrors the view's shared `filterParams`.
+ * Co-occurrence filter params — mirrors the view's `cooccurrenceParams`.
  *
- * ⚠️ Carries **no `code_ids`**: co-occurrence is all-codes by design (the view
- * gates the sub-view on the project having ≥2 ACTIVE codes, not on the current
- * selection). `level` is NOT set here — `QualCooccurrence` merges its own.
+ * ⚠️ `code_ids` ONLY for a chart saved since #1758 (`cooccurrenceFollowsCodes`), through the
+ * view's own rule (`cooccurrenceCodeIds`: the ticked codes, none = every code). A chart saved
+ * before it drew every code — the matrix took no code list then — and keeps drawing every code.
+ * `level` is NOT set here — `QualCooccurrence` merges its own.
  */
 export function buildQualCooccurrenceParams(params: QualComputeParams): CodeAnalysisFilterParams {
   // Inlined when #749 removed the summary table's second fetch — this became
@@ -466,6 +498,7 @@ export function buildQualCooccurrenceParams(params: QualComputeParams): CodeAnal
     source: params.source,
     coder_ids: csv(req.coder_ids),
     layer_scope: req.layer_scope ?? 'human',
+    code_ids: params.cooccurrenceFollowsCodes ? cooccurrenceCodeIds(req.code_ids ?? []) : undefined,
   }, {
     conversations: req.conversation_ids ?? [], textColumns: req.text_column_ids ?? [],
     documents: req.document_ids ?? [], observations: req.observation_ids ?? [],

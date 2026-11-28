@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
 import { useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { LoadState } from '@/components/LoadStatus'
@@ -39,9 +39,14 @@ import {
   type FilterCategory,
   SOURCE_FILTERS,
   ANNOTATION_FILTERS,
+  ALL_FILTERS,
   DEFAULT_FILTERS,
+  LAST_FILTER_HINT,
+  QUOTABLE_FILTERS,
+  QUOTED_ONLY_IDLE_HINT,
   filtersToBackendTypes,
 } from '@/lib/search-filters'
+import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 
 interface SearchPopoverProps {
   open: boolean
@@ -53,7 +58,6 @@ interface SearchPopoverProps {
 
 // All backend entity types (for prefix parsing)
 const ALL_BACKEND_TYPES: SearchEntityType[] = ['codes', 'segments', 'documents', 'observations', 'text', 'canvases', 'notes', 'memos', 'conversations']
-
 // ── Flat result item for keyboard nav ──
 
 type FlatItemType = 'segment' | 'code' | 'conversation' | 'note' | 'memo' | 'document' | 'observation' | 'text' | 'canvas'
@@ -163,11 +167,11 @@ export default function SearchPopover({
   const [expandedType, setExpandedType] = useState<SearchEntityType | null>(null)
   const [focusedIndex, setFocusedIndex] = useState(-1)
   const [debouncedBackendTypes, setDebouncedBackendTypes] = useState<SearchEntityType[]>(() => filtersToBackendTypes(DEFAULT_FILTERS))
+  const lastFilterHintId = useId()
+  const quotedHintId = useId()
 
-  // Which sources are checked (for filtering displayed segment results)
-  const showConvSegments = selectedFilters.includes('conversations')
-  const showDocSegments = selectedFilters.includes('documents')
-  const showObsSegments = selectedFilters.includes('observations')
+  // Which sources are checked (for filtering displayed segment results) is decided
+  // below, beside the operator it yields to (#1764 OT-8).
 
   // Reset state when closing
   useEffect(() => {
@@ -192,9 +196,19 @@ export default function SearchPopover({
   }, [query])
 
   // Parse query for operators (prefix like "code:term" or exclusion like "term -memos")
-  const parseQuery = (rawQuery: string): { searchTerm: string; parsedTypes: SearchEntityType[] | null } => {
+  // #1764 OT-8: `keeps*` say whether an operator keeps that kind's PASSAGES. Only an
+  // exclusion drops one (`term -documents` — the review noted its passages still listed,
+  // because `segments` stays requested for the other two kinds); every other arm keeps all.
+  // Decided HERE, as plain booleans: reading `parsedTypes` in the component for it made the
+  // React Compiler give up on the display memos below (lint 5 → 8 warnings, measured).
+  type ParsedQuery = {
+    searchTerm: string; parsedTypes: SearchEntityType[] | null
+    keepsConversations: boolean; keepsDocuments: boolean; keepsObservations: boolean
+  }
+  const parseQuery = (rawQuery: string): ParsedQuery => {
+    const keepsAll = { keepsConversations: true, keepsDocuments: true, keepsObservations: true }
     const trimmed = rawQuery.trim()
-    if (!trimmed) return { searchTerm: '', parsedTypes: null }
+    if (!trimmed) return { searchTerm: '', parsedTypes: null, ...keepsAll }
 
     const prefixMatch = trimmed.match(/^(codes?|segments?|notes?|memos?|conversations?|documents?|observations?|comments?|canvases?):(.+)$/i)
     if (prefixMatch) {
@@ -202,7 +216,7 @@ export default function SearchPopover({
       if (!typeName.endsWith('s')) typeName += 's'
       const searchTerm = prefixMatch[2].trim()
       if (ALL_BACKEND_TYPES.includes(typeName as SearchEntityType) && searchTerm.length > 0) {
-        return { searchTerm, parsedTypes: [typeName as SearchEntityType] }
+        return { searchTerm, parsedTypes: [typeName as SearchEntityType], ...keepsAll }
       }
     }
 
@@ -220,19 +234,43 @@ export default function SearchPopover({
 
     if (exclusions.length > 0) {
       const searchTerm = trimmed.replace(/\s+-(codes?|segments?|notes?|memos?|conversations?|documents?|observations?|comments?|canvases?)(?=\s|$)/gi, '').trim()
-      const backendTypes = filtersToBackendTypes(selectedFilters)
+      // #1764 OT-8: an exclusion takes away from EVERY kind, not from the ticks — the
+      // filter row is hidden while an operator is typed, so the ticks are out of sight.
+      const backendTypes = filtersToBackendTypes(ALL_FILTERS)
       const remainingTypes = backendTypes.filter(t => !exclusions.includes(t))
       if (remainingTypes.length > 0) {
-        return { searchTerm, parsedTypes: remainingTypes }
+        return {
+          searchTerm, parsedTypes: remainingTypes,
+          keepsConversations: !exclusions.includes('conversations'),
+          keepsDocuments: !exclusions.includes('documents'),
+          keepsObservations: !exclusions.includes('observations'),
+        }
       }
     }
 
-    return { searchTerm: trimmed, parsedTypes: null }
+    return { searchTerm: trimmed, parsedTypes: null, ...keepsAll }
   }
 
-  const { searchTerm: parsedSearchTerm, parsedTypes } = parseQuery(query)
+  const {
+    searchTerm: parsedSearchTerm, parsedTypes, keepsConversations, keepsDocuments, keepsObservations,
+  } = parseQuery(query)
   const effectiveBackendTypes = parsedTypes || filtersToBackendTypes(selectedFilters)
   const hasOperator = parsedTypes !== null
+  // #1764 OT-8: while an operator is typed the filter row is HIDDEN, so nothing in it may
+  // narrow the search — the operator alone says what is searched (the banner names it).
+  // Before, *Quoted only* and an unticked source still applied out of sight: "Searching
+  // segments only" over an empty list.
+  // #1764 OT-7: *Quoted only* narrows passages and survey answers, so it acts only while
+  // one of those kinds is ticked; with only codes, notes or memos it changed nothing.
+  const quotableKindTicked = selectedFilters.some(f => QUOTABLE_FILTERS.has(f))
+  const effectiveQuotedOnly = quotedOnly && !hasOperator && quotableKindTicked
+  // Under an operator a passage's kind is shown when the OPERATOR keeps it (`keeps*`, decided
+  // in `parseQuery`), never by the hidden ticks. `=== true` is load-bearing for the React
+  // Compiler: a bare property read off the parsed object counted as "may be mutated later",
+  // and it skipped the display memos below (lint 5 → 8, measured); a comparison is a primitive.
+  const showConvSegments = hasOperator ? keepsConversations === true : selectedFilters.includes('conversations')
+  const showDocSegments = hasOperator ? keepsDocuments === true : selectedFilters.includes('documents')
+  const showObsSegments = hasOperator ? keepsObservations === true : selectedFilters.includes('observations')
 
   // Debounce search
   useEffect(() => {
@@ -245,9 +283,9 @@ export default function SearchPopover({
 
   // Search query
   const searchQuery = useQuery({
-    queryKey: ['search', projectId, debouncedQuery, debouncedBackendTypes.join(','), expandedType, quotedOnly],
+    queryKey: ['search', projectId, debouncedQuery, debouncedBackendTypes.join(','), expandedType, effectiveQuotedOnly],
     queryFn: () => {
-      const quoted = quotedOnly ? true : undefined
+      const quoted = effectiveQuotedOnly ? true : undefined
       if (expandedType) {
         return searchApi.searchFullType(projectId, debouncedQuery, expandedType, quoted)
       }
@@ -271,6 +309,10 @@ export default function SearchPopover({
   const searchLoad = useListLoad(searchQuery)
 
   const toggleFilter = (filter: FilterCategory) => {
+    // #1764 OT-9: the last ticked box refuses here, BEFORE anything else changes — the
+    // review found `setExpandedType(null)` below still collapsing an expanded "All codes"
+    // list on the refused press. The updater's own check stays for two presses in one tick.
+    if (selectedFilters.length === 1 && selectedFilters[0] === filter) return
     setSelectedFilters(prev => {
       if (prev.includes(filter)) {
         if (prev.length === 1) return prev
@@ -279,6 +321,31 @@ export default function SearchPopover({
       return [...prev, filter]
     })
     setExpandedType(null)
+  }
+
+  /**
+   * One filter box. #1764 OT-9: the only box left ticked cannot be unticked (a search of
+   * nothing is not a search — `toggleFilter`'s refusal is the load-bearing half), so it
+   * says so: `aria-disabled` with `LAST_FILTER_HINT` as its description, which is also
+   * shown beside the row. It stays focusable — the tab stop is the disclosure.
+   */
+  const renderFilterBox = (f: FilterCategory) => {
+    const isLastTicked = selectedFilters.length === 1 && selectedFilters[0] === f
+    return (
+      <div key={f} className="flex items-center gap-1.5">
+        <Checkbox
+          id={`search-filter-${f}`}
+          checked={selectedFilters.includes(f)}
+          onCheckedChange={() => toggleFilter(f)}
+          aria-disabled={isLastTicked || undefined}
+          aria-describedby={isLastTicked ? lastFilterHintId : undefined}
+          className={isLastTicked ? MODE_DISABLED_CLASS : undefined}
+        />
+        <Label htmlFor={`search-filter-${f}`} className="text-xs font-normal cursor-pointer capitalize">
+          {f}
+        </Label>
+      </div>
+    )
   }
 
   // ── Display-filtered results ──
@@ -323,7 +390,7 @@ export default function SearchPopover({
   // Comments: filter by is_quoted when quotedOnly is on
   const displayTexts = useMemo(() => {
     if (!searchResults?.text) return null
-    if (!quotedOnly) return searchResults.text
+    if (!effectiveQuotedOnly) return searchResults.text
     const fetched = searchResults.text.items
     const items = fetched.filter(c => c.is_quoted)
     if (items.length === 0) return null
@@ -331,29 +398,29 @@ export default function SearchPopover({
       count: displayCountAfterLocalFilter(searchResults.text.count, fetched.length, items.length),
       items,
     }
-  }, [searchResults?.text, quotedOnly])
+  }, [searchResults?.text, effectiveQuotedOnly])
 
   // Conversations/Documents name matches: suppress when quotedOnly (name matches aren't "quoted")
   const displayConversations = useMemo(() => {
-    if (quotedOnly) return null
+    if (effectiveQuotedOnly) return null
     return searchResults?.conversations ?? null
-  }, [searchResults?.conversations, quotedOnly])
+  }, [searchResults?.conversations, effectiveQuotedOnly])
 
   // Observation name matches (the 4th name block, slab 4b) — same posture.
   const displayObservations = useMemo(() => {
-    if (quotedOnly) return null
+    if (effectiveQuotedOnly) return null
     return searchResults?.observations ?? null
-  }, [searchResults?.observations, quotedOnly])
+  }, [searchResults?.observations, effectiveQuotedOnly])
 
   const displayDocuments = useMemo(() => {
-    if (quotedOnly) return null
+    if (effectiveQuotedOnly) return null
     return searchResults?.documents ?? null
-  }, [searchResults?.documents, quotedOnly])
+  }, [searchResults?.documents, effectiveQuotedOnly])
 
   const displayCanvases = useMemo(() => {
-    if (quotedOnly) return null
+    if (effectiveQuotedOnly) return null
     return searchResults?.canvases ?? null
-  }, [searchResults?.canvases, quotedOnly])
+  }, [searchResults?.canvases, effectiveQuotedOnly])
 
   const formatTime = (seconds: number | null): string => {
     if (seconds === null) return ''
@@ -954,52 +1021,39 @@ export default function SearchPopover({
               <>
                 {/* Sources cluster */}
                 <div className="flex items-center gap-2.5" role="group" aria-label="Filter by source">
-                  {SOURCE_FILTERS.map(f => (
-                    <div key={f} className="flex items-center gap-1.5">
-                      <Checkbox
-                        id={`search-filter-${f}`}
-                        checked={selectedFilters.includes(f)}
-                        onCheckedChange={() => toggleFilter(f)}
-                      />
-                      <Label htmlFor={`search-filter-${f}`} className="text-xs font-normal cursor-pointer capitalize">
-                        {f}
-                      </Label>
-                    </div>
-                  ))}
+                  {SOURCE_FILTERS.map(renderFilterBox)}
                 </div>
 
                 <div className="w-px h-4 bg-mm-border-subtle" />
 
                 {/* Annotations cluster */}
                 <div className="flex items-center gap-2.5" role="group" aria-label="Filter by annotation">
-                  {ANNOTATION_FILTERS.map(f => (
-                    <div key={f} className="flex items-center gap-1.5">
-                      <Checkbox
-                        id={`search-filter-${f}`}
-                        checked={selectedFilters.includes(f)}
-                        onCheckedChange={() => toggleFilter(f)}
-                      />
-                      <Label htmlFor={`search-filter-${f}`} className="text-xs font-normal cursor-pointer capitalize">
-                        {f}
-                      </Label>
-                    </div>
-                  ))}
+                  {ANNOTATION_FILTERS.map(renderFilterBox)}
                 </div>
 
                 <div className="w-px h-4 bg-mm-border-subtle" />
 
-                {/* Quoted modifier */}
+                {/* Quoted modifier — #1764 OT-7: off, and saying why, while no kind it
+                    narrows is ticked (a precondition beside it, so native `disabled`). */}
                 <div className="flex items-center gap-1.5">
                   <Checkbox
                     id="search-filter-quoted"
-                    checked={quotedOnly}
+                    checked={quotedOnly && quotableKindTicked}
+                    disabled={!quotableKindTicked}
+                    aria-describedby={quotableKindTicked ? undefined : quotedHintId}
                     onCheckedChange={() => setQuotedOnly(!quotedOnly)}
                   />
-                  <Label htmlFor="search-filter-quoted" className="text-xs font-normal cursor-pointer flex items-center gap-1">
+                  <Label htmlFor="search-filter-quoted" className={`text-xs font-normal flex items-center gap-1 ${quotableKindTicked ? 'cursor-pointer' : 'text-mm-text-muted'}`}>
                     <Quote className="w-3 h-3 text-amber-500 fill-amber-500" />
                     Quoted only
                   </Label>
                 </div>
+                {!quotableKindTicked && (
+                  <span id={quotedHintId} className="text-xs text-mm-text-muted">{QUOTED_ONLY_IDLE_HINT}</span>
+                )}
+                {selectedFilters.length === 1 && (
+                  <span id={lastFilterHintId} className="text-xs text-mm-text-muted">{LAST_FILTER_HINT}</span>
+                )}
               </>
             )}
             {ghostSuggestion && (

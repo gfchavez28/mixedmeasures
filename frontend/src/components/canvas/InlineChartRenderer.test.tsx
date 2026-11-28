@@ -412,6 +412,20 @@ describe('the slab-2 kinds (saturation · co-occurrence · comparisons)', () => 
     expect(codeAnalysisApi.sourceFrequencies).not.toHaveBeenCalled()
   })
 
+  it('#1756: a saturation embed prints the sources it walked as its N — as the analysis view does', async () => {
+    vi.mocked(codeAnalysisApi.saturation).mockResolvedValue({ ...saturation(), total_sources: 17 } as never)
+    renderEmbed(qualConfig({ chart_type: 'saturation', show_chart_n: true }))
+    expect(await screen.findByText(/N = 17/)).toBeInTheDocument()
+    expect(codeAnalysisApi.sourceFrequencies).not.toHaveBeenCalled()
+  })
+
+  it('#1756: …and none when the material did not ask for one', async () => {
+    vi.mocked(codeAnalysisApi.saturation).mockResolvedValue({ ...saturation(), total_sources: 17 } as never)
+    const { container } = renderEmbed(qualConfig({ chart_type: 'saturation', show_chart_n: false }))
+    await waitFor(() => expect(container.querySelector('.recharts-responsive-container')).not.toBeNull())
+    expect(screen.queryByText(/^N = /)).not.toBeInTheDocument()
+  })
+
   it('a co-occurrence embed prints the matrix’s own N (#1527 D83)', async () => {
     renderEmbed(qualConfig({ tab: 'relationships', rel_view: 'cooccurrence', show_chart_n: true }))
     expect(await screen.findByText(/N = 11/)).toBeInTheDocument()
@@ -471,6 +485,19 @@ describe('the slab-2 kinds (saturation · co-occurrence · comparisons)', () => 
 
     expect(await screen.findByText(/no grouping variable selected/i)).toBeInTheDocument()
     expect(codeAnalysisApi.demographicComparison).not.toHaveBeenCalled()
+  })
+
+  it('#1758: a co-occurrence saved since #1758 holding one code says so, and asks for nothing', async () => {
+    renderEmbed(qualConfig({ tab: 'relationships', rel_view: 'cooccurrence', cooccurrence_follows_codes: true, code_ids: [65] }))
+    expect(await screen.findByText('This co-occurrence chart counts one code. It needs at least two.')).toBeInTheDocument()
+    expect(screen.queryByText(/no codes or sources selected/i)).not.toBeInTheDocument()
+    expect(codeAnalysisApi.cooccurrence).not.toHaveBeenCalled()
+  })
+
+  it('#1758 control: one saved before it draws every code — it asks', async () => {
+    renderEmbed(qualConfig({ tab: 'relationships', rel_view: 'cooccurrence', code_ids: [65] }))
+    await waitFor(() => expect(codeAnalysisApi.cooccurrence).toHaveBeenCalled())
+    expect((vi.mocked(codeAnalysisApi.cooccurrence).mock.calls[0][1] as { code_ids?: string }).code_ids).toBeUndefined()
   })
 
   it('still asks for saturation when nothing is selected — empty means ALL sources', async () => {

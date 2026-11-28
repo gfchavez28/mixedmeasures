@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { FileInput, X, AlertTriangle, Film } from 'lucide-react'
 
-import { observationsApi, mediaApi } from '@/lib/api'
+import { observationsApi, mediaApi, serverDetailMessage } from '@/lib/api'
 import type { SegmentationMode, ClipPreviewResponse } from '@/lib/api'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { Button } from '@/components/ui/button'
@@ -278,6 +278,39 @@ export default function ObservationImport() {
    * that FAILS leaves the recording banked so the researcher can switch mode and
    * retry instead of re-uploading gigabytes.
    */
+  /**
+   * #1752 — the observation is CREATED, with the name typed then, at the first
+   * *Preview clips*; the Name field stays editable through Back. So a rename made
+   * after that is sent to the staged observation before anything else uses it, or
+   * the screen accepts an edit and drops it. Returns the observation as it now
+   * stands, or null — having said why on the step — when the server refuses the
+   * rename; the caller then stops.
+   */
+  async function renameStagedIfChanged(
+    current: { id: number; name: string },
+  ): Promise<{ id: number; name: string } | null> {
+    const wanted = name.trim()
+    if (!wanted || wanted === current.name) return current
+    try {
+      const renamed = await observationsApi.update(projectId, current.id, { name: wanted })
+      const next = { id: renamed.id, name: renamed.name }
+      invalidateObservationQueries()
+      if (mountedRef.current) setStaged(next)
+      return next
+    } catch (err) {
+      if (mountedRef.current) {
+        // The server's own sentence when it gave one — never the upload's
+        // wording (`describeMediaUploadError`), which would be false here: the
+        // recording is already attached.
+        const detail = serverDetailMessage(err)
+        setPreviewError(
+          `The new name could not be saved, so nothing else was done.${detail ? ` ${detail}` : ''}`,
+        )
+      }
+      return null
+    }
+  }
+
   async function handleStageAndPreview() {
     // The button stays focusable while busy (#1195), so this guard is what stops a
     // second press from creating a second observation.
@@ -287,6 +320,7 @@ export default function ObservationImport() {
 
     let observationId = staged?.id ?? null
     try {
+      if (staged !== null && (await renameStagedIfChanged(staged)) === null) return
       if (observationId === null) {
         // 1. Create the row — the recording needs an owner id to be stored under.
         const obs = await observationsApi.create(projectId, { name: name.trim() || file.name })
@@ -371,8 +405,15 @@ export default function ObservationImport() {
     if (!staged || busy) return
     setBusy(true)
     setPreviewError(null)
+    // Outside the cut's try: a refused rename is not a failed cut, and must not
+    // land the observation empty under the cut's words.
+    const current = await renameStagedIfChanged(staged)
+    if (current === null) {
+      if (mountedRef.current) setBusy(false)
+      return
+    }
     try {
-      await runCut(staged.id)
+      await runCut(current.id)
     } catch (err) {
       const message = describeMediaUploadError(err)
       if (!mountedRef.current) {
@@ -383,8 +424,8 @@ export default function ObservationImport() {
       // failure here is the cut alone. Land the observation empty and say why —
       // never discard a recording over a failed slice.
       setResult({
-        id: staged.id,
-        name: staged.name,
+        id: current.id,
+        name: current.name,
         created: 0,
         warnings: [
           `The recording uploaded fine, but the clips couldn't be cut: ${message}`,

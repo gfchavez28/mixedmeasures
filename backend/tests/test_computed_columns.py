@@ -100,7 +100,8 @@ class TestTokenizer:
         ]
 
     def test_error_on_invalid_char(self):
-        with pytest.raises(ExpressionError, match="Unexpected character"):
+        # #1781: the character as a person counts it (1-based), not the parser's offset.
+        with pytest.raises(ExpressionError, match=r"cannot contain '@' \(character 5\)"):
             tokenize("[A] @ [B]")
 
     def test_column_ref_with_spaces(self):

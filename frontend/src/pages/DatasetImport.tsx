@@ -19,7 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ValueLabelRows, buildValueLabelPayload, type ValueLabelRow } from '@/components/ValueLabelRows'
 import { cn } from '@/lib/utils'
 import { consumePendingImportFiles } from '@/lib/pending-import-files'
-import { COLUMN_TYPES, TYPE_BADGE_CLASSES } from '@/lib/dataset-constants'
+import { COLUMN_TYPES, TYPE_BADGE_CLASSES, VARIABLE_RULES_INELIGIBLE_TYPES } from '@/lib/dataset-constants'
 import {
   DATASET_ACCEPT, DATASET_FORMAT_LABEL, isSupportedDatasetFile,
   describeDatasetUploadError, estimatedProcessingSeconds, SLOW_UPLOAD_THRESHOLD_BYTES,
@@ -103,6 +103,28 @@ interface ImportResult {
   error?: string
 }
 
+/** The columns the import will create: neither ticked Skip nor typed Skip. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
+export function importedColumnCount(config: FileConfig): number {
+  return config.previewColumns.filter(c => {
+    const effectiveType = config.typeOverrides[c.column_index] || c.suggested_type
+    return !config.skippedIndices.has(c.column_index) && effectiveType !== 'skip'
+  }).length
+}
+
+/**
+ * #1763 IW-11: the file has columns and every one is skipped, so the import would
+ * create records with no variables. *Import Dataset* stayed enabled in that state;
+ * the server now refuses it too (`dataset_import.NothingToImportError`).
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
+export function everyColumnSkipped(config: FileConfig): boolean {
+  return config.previewColumns.length > 0 && importedColumnCount(config) === 0
+}
+
+/** #1763 IW-11: said beside the counts, where the researcher sees "0 columns". */
+const NOTHING_TO_IMPORT = 'Every column is skipped, so there is nothing to import. Keep at least one column.'
+
 /** #414: identifier-typed, non-skipped columns of a file (the link candidates). */
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
 export function identifierColumns(config: FileConfig): DatasetColumnPreview[] {
@@ -111,6 +133,21 @@ export function identifierColumns(config: FileConfig): DatasetColumnPreview[] {
     const effectiveType = config.typeOverrides[col.column_index] || col.suggested_type
     return effectiveType === 'identifier'
   })
+}
+
+/**
+ * #1753: whether the configure step offers to author value labels on a column —
+ * only a numbers-only, imported column whose own type can carry labels. Labels take
+ * over the column's type (Ordinal/Nominal), so offering them on an Identifier
+ * column retyped the column the import was asked to link by, and the import failed.
+ * The type set is `VARIABLE_RULES_INELIGIBLE_TYPES` (the server's
+ * `VALUE_LABEL_INELIGIBLE_TYPES`): an Identifier or free text never has labels.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
+export function valueLabelsOffered(config: FileConfig, col: DatasetColumnPreview): boolean {
+  if (!col.all_numeric || config.skippedIndices.has(col.column_index)) return false
+  const ownType = config.typeOverrides[col.column_index] || col.suggested_type
+  return !VARIABLE_RULES_INELIGIBLE_TYPES.includes(ownType)
 }
 
 /** #414: the column_index the import will link by, or null when linking is off. */
@@ -725,6 +762,15 @@ export default function DatasetImport() {
       const newSkipped = new Set(config.skippedIndices)
       if (newSkipped.has(columnIndex)) {
         newSkipped.delete(columnIndex)
+        // #1763 (review): a column the wizard skipped ITSELF (platform metadata) is
+        // TYPED Skip, so unticking it changed nothing — it was still dropped at
+        // import, and the type picker drew its first option over a value it does not
+        // offer. Kept, it takes Nominal (a category, the type that makes no numeric
+        // claim), which the picker then shows and the researcher can change.
+        const col = config.previewColumns.find(c => c.column_index === columnIndex)
+        if (col?.suggested_type === 'skip' && !config.typeOverrides[columnIndex]) {
+          config.typeOverrides = { ...config.typeOverrides, [columnIndex]: 'nominal' }
+        }
       } else {
         newSkipped.add(columnIndex)
       }
@@ -957,6 +1003,7 @@ export default function DatasetImport() {
     if (existingDatasetsLoad.status === 'loading') return false
     return fileConfigs.every((config, i) => {
       if (config.previewError) return false // files with errors can't proceed
+      if (everyColumnSkipped(config)) return false // #1763 IW-11
       if (!config.datasetName.trim()) return false
       if (nameDuplicates[i]) return false
       return true
@@ -1184,11 +1231,6 @@ export default function DatasetImport() {
     return counts
   }
 
-  const getColumnCount = (config: FileConfig) =>
-    config.previewColumns.filter(c => {
-      const effectiveType = config.typeOverrides[c.column_index] || c.suggested_type
-      return !config.skippedIndices.has(c.column_index) && effectiveType !== 'skip'
-    }).length
 
   /** Render the configure panel body for a single file */
   const renderConfigurePanel = (config: FileConfig, fileIndex: number) => {
@@ -1205,7 +1247,7 @@ export default function DatasetImport() {
     }
 
     const typeCounts = getTypeCounts(config)
-    const columnCount = getColumnCount(config)
+    const columnCount = importedColumnCount(config)
     const skipCount = config.skippedIndices.size
 
     return (
@@ -1356,8 +1398,9 @@ export default function DatasetImport() {
                       </select>
                     )}
                   </div>
-                  {/* #575: value-labels authoring for a numbers-only scale column. */}
-                  {col.all_numeric && !isSkipped && (
+                  {/* #575: value-labels authoring for a numbers-only scale column —
+                      never an Identifier or free-text one (#1753). */}
+                  {valueLabelsOffered(config, col) && (
                     <ColumnValueLabelsControl
                       col={col}
                       authored={authoredVL}
@@ -1509,6 +1552,16 @@ export default function DatasetImport() {
         <div className="text-sm text-mm-text-muted">
           {countLabel(columnCount, 'column', 'columns')} from {countLabel(config.previewColumns.length, 'column', 'columns')} ({skipCount} skipped)
           {config.preview && <> &middot; {config.preview.total_rows} records</>}
+          {/* #1763 IW-11: why *Import Dataset* is off. The button is natively
+              disabled (a precondition the next tick of a checkbox clears), so it
+              has no tab stop and the reason must be on screen. A polite live
+              region that is ALWAYS in the tree — never `hidden`/`display:none`
+              while empty, or it is not there to announce the sentence (the
+              review's catch) — inside this line, so an empty one adds no gap.
+              Whether a screen reader speaks it is unverified (no reader passes). */}
+          <p role="status" className="text-amber-700 dark:text-amber-400">
+            {everyColumnSkipped(config) ? NOTHING_TO_IMPORT : ''}
+          </p>
         </div>
       </div>
     )
@@ -1784,6 +1837,7 @@ export default function DatasetImport() {
                     const isExpanded = expandedFileIndex === i
                     const hasError = !!config.previewError
                     const hasNameIssue = !config.datasetName.trim() || !!nameDuplicates[i]
+                    const nothingToImport = !hasError && everyColumnSkipped(config)
                     const hasOverlong = (config.preview?.overlong_records?.count ?? 0) > 0
 
                     return (
@@ -1807,7 +1861,7 @@ export default function DatasetImport() {
                           {!hasError && config.preview && (
                             <>
                               <span className="text-xs text-mm-text-muted flex-shrink-0">
-                                {countLabel(getColumnCount(config), 'column', 'columns')}
+                                {countLabel(importedColumnCount(config), 'column', 'columns')}
                               </span>
                               <span className="text-xs text-mm-text-faint flex-shrink-0">
                                 {config.preview.total_rows.toLocaleString()} records
@@ -1823,7 +1877,7 @@ export default function DatasetImport() {
                               changes as the name field below is edited (#770). */}
                           {hasError ? (
                             <CircleX aria-hidden="true" className="w-4 h-4 text-red-500 flex-shrink-0" />
-                          ) : hasNameIssue || hasOverlong ? (
+                          ) : nothingToImport || hasNameIssue || hasOverlong ? (
                             <CircleAlert aria-hidden="true" className="w-4 h-4 text-amber-500 flex-shrink-0" />
                           ) : (
                             <CircleCheck aria-hidden="true" className="w-4 h-4 text-green-500 flex-shrink-0" />
@@ -1832,7 +1886,9 @@ export default function DatasetImport() {
                         <span id={`file-status-${i}`} hidden>
                           {hasError
                             ? 'Preview failed.'
-                            : hasNameIssue
+                            : nothingToImport
+                              ? 'Every column is skipped.'
+                              : hasNameIssue
                               ? 'Needs a unique dataset name.'
                               : hasOverlong
                                 ? 'Some rows have more values than there are column headings.'

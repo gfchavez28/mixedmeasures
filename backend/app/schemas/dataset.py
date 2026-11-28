@@ -1031,6 +1031,26 @@ class DatasetAppendRequest(BaseModel):
         return self
 
 
+class AppendColumnNames(BaseModel):
+    """The fields the client names a column by (`lib/dataset-column-label.ts::
+    columnDisplayLabel`), so the Results step names it the way every other
+    surface does rather than by whichever field the server picked."""
+    id: int
+    column_name: str | None = None
+    column_text: str
+    column_code: str | None = None
+
+
+class DerivedNotFilled(BaseModel):
+    """#1732: a variable made from a recode that an append left empty for the
+    records it added. It holds a COPY of the rule's output (Decision B), so the
+    append cannot fill it; this is how the Results step knows to say so."""
+    column: AppendColumnNames
+    source: AppendColumnNames
+    # The rule's name as snapshotted when the variable was made (`derived_via`).
+    rule_name: str | None = None
+
+
 class DatasetAppendResponse(BaseModel):
     rows_created: int
     values_created: int
@@ -1045,6 +1065,9 @@ class DatasetAppendResponse(BaseModel):
     unmapped_values: list[str] = Field(default_factory=list)
     # #985: the file's too-long records; `row_id` set for each one appended.
     overlong_records: OverlongRecords = Field(default_factory=OverlongRecords)
+    # #1732: derived variables whose source took values from this file and which
+    # therefore have no value for the new records. Empty when no record was added.
+    derived_not_filled: list[DerivedNotFilled] = Field(default_factory=list)
 
 
 class LinkByColumnRequest(BaseModel):

@@ -47,6 +47,15 @@ interface UsePlaybackOptions<S extends TimelineUnit> {
    * never empties) — conversations byte-identical without it.
    */
   findUnitsAtTime?: (units: S[], time: number) => number[]
+  /**
+   * #1766 — which units a playback act may SELECT. A list can hide units (the
+   * Observations search hides clips), and a selection holds only what the list
+   * shows (`hooks/useDropHiddenSelection`), so Follow, a scrub's nearest unit
+   * and Play's first unit choose among these only; the media itself still goes
+   * wherever it was sent. Default: every unit — a caller whose `segments` are
+   * already the shown list (the conversation transcript) passes nothing.
+   */
+  isSelectable?: (unit: S) => boolean
 }
 
 /** Order-sensitive id equality — the follow drivers' write-skip guard. */
@@ -113,6 +122,7 @@ export function usePlayback<S extends TimelineUnit>({
   source,
   followPlayhead = true,
   findUnitsAtTime,
+  isSelectable,
 }: UsePlaybackOptions<S>): UsePlaybackReturn<S> {
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
@@ -145,11 +155,19 @@ export function usePlayback<S extends TimelineUnit>({
   followPlayheadRef.current = followPlayhead
   const findUnitsAtTimeRef = useRef(findUnitsAtTime)
   findUnitsAtTimeRef.current = findUnitsAtTime
+  const isSelectableRef = useRef(isSelectable)
+  isSelectableRef.current = isSelectable
+  /** The units a playback act may select (#1766). */
+  const selectable = useCallback((units: S[]): S[] => {
+    const keep = isSelectableRef.current
+    return keep ? units.filter(keep) : units
+  }, [])
 
   // The follow write, shared by both clock drivers (D27): the multi-unit
   // finder writes the FULL array (including an honest []); the floor-single
   // default keeps the conversation behavior byte-identical.
-  const followSelection = useCallback((segs: S[], time: number) => {
+  const followSelection = useCallback((allSegs: S[], time: number) => {
+    const segs = selectable(allSegs)
     const finder = findUnitsAtTimeRef.current
     if (finder) {
       const ids = finder(segs, time)
@@ -162,7 +180,7 @@ export function usePlayback<S extends TimelineUnit>({
     if (targetSegment && targetSegment.id !== selectedSegmentsRef.current[0]) {
       onSelectionChangeRef.current([targetSegment.id])
     }
-  }, [])
+  }, [selectable])
 
   const hasPlayableMedia = isPlayableMedia(source)
 
@@ -565,9 +583,10 @@ export function usePlayback<S extends TimelineUnit>({
         // followPlayhead: with follow off (observations) Play must simply roll
         // from the current position — auto-selecting the first clip and seeking
         // to it is the same playback→selection coupling D14 makes opt-in.
-        if (followPlayhead && selectedSegments.length === 0 && segmentsWithTime.length > 0) {
-          onSelectionChange([segmentsWithTime[0].id])
-          const startTime = (segmentsWithTime[0].start_time ?? 0) + offset
+        const first = selectable(segmentsWithTime)[0]
+        if (followPlayhead && selectedSegments.length === 0 && first) {
+          onSelectionChange([first.id])
+          const startTime = (first.start_time ?? 0) + offset
           seekMedia(media, startTime)
         }
         media.play().catch(() => {
@@ -581,21 +600,22 @@ export function usePlayback<S extends TimelineUnit>({
         // recording. Seed a start position ONLY if we have none — a transcript-only
         // resume must continue from where the researcher scrubbed to, not jump back
         // to the first segment.
+        const first = selectable(segmentsWithTime)[0]
         if (
           followPlayhead
           && selectedSegments.length === 0
-          && segmentsWithTime.length > 0
+          && first
           && currentPlaybackTimeRef.current === null
         ) {
-          onSelectionChange([segmentsWithTime[0].id])
-          const startTime = segmentsWithTime[0].start_time ?? 0
+          onSelectionChange([first.id])
+          const startTime = first.start_time ?? 0
           currentPlaybackTimeRef.current = startTime
           setCurrentPlaybackTime(startTime)
         }
       }
       setIsPlaying(true)
     }
-  }, [isPlaying, selectedSegments, segmentsWithTime, onSelectionChange, mediaRef, hasPlayableMedia, isMediaReady, offset, reportPlaybackError, seekMedia, followPlayhead])
+  }, [isPlaying, selectedSegments, segmentsWithTime, onSelectionChange, mediaRef, hasPlayableMedia, isMediaReady, offset, reportPlaybackError, seekMedia, followPlayhead, selectable])
 
   const cyclePlaybackSpeed = useCallback(() => {
     setPlaybackSpeed(current => {
@@ -663,7 +683,9 @@ export function usePlayback<S extends TimelineUnit>({
     currentPlaybackTimeRef.current = time
     setCurrentPlaybackTime(time)
 
-    const segment = findNearestSegment(segments, time)
+    // #1766: the media goes where it was sent; the SELECTION is the nearest
+    // unit the list shows.
+    const segment = findNearestSegment(selectable(segments), time)
     if (segment) {
       // Pre-seed the manual-seek guard: this selection change rides a PRECISE
       // scrub — the selection effect must not override the scrubbed position
@@ -676,7 +698,7 @@ export function usePlayback<S extends TimelineUnit>({
       }
     }
     return null
-  }, [segments, onSelectionChange, mediaRef, hasPlayableMedia, offset, seekMedia, setTranscriptOnly, timelineOutrunsRecording])
+  }, [segments, onSelectionChange, mediaRef, hasPlayableMedia, offset, seekMedia, setTranscriptOnly, timelineOutrunsRecording, selectable])
 
   const seekToSegment = useCallback((segment: S) => {
     const media = mediaRef?.current

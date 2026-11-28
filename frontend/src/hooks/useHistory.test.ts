@@ -20,8 +20,22 @@ vi.mock('sonner', () => ({
 }))
 
 import { useHistory, type HistoryAction } from './useHistory'
+import api, { ApiError } from '@/lib/api/client'
+import { SAVE_FAILED_SENTENCE, NO_ANSWER_SENTENCE } from '@/lib/api/error-utils'
 
 beforeEach(() => { toastError.mockClear(); toastInfo.mockClear() })
+
+/**
+ * #1776 — the error the REAL client throws when no answer arrives (a stopped
+ * engine): `fetch` rejects, and `client.ts` marks it. Built through the client,
+ * never by hand, so the mark these tests rely on is the one production sets.
+ */
+async function unansweredError(): Promise<unknown> {
+  const real = globalThis.fetch
+  globalThis.fetch = (() => Promise.reject(new TypeError('Failed to fetch'))) as typeof fetch
+  try { await api.post('/segments/1/codes', {}) } catch (e) { return e } finally { globalThis.fetch = real }
+  throw new Error('the request did not fail')
+}
 
 /**
  * A thrown API error. `status` is OMITTED unless given, which is the shape a
@@ -55,16 +69,49 @@ describe('useHistory — failure toasts', () => {
     expect(result.current.canUndo).toBe(false)
   })
 
-  it('an error with no server detail keeps the generic wording', async () => {
+  it('an error with no server detail says the one fallback sentence — never its own message', async () => {
     const { result } = renderHook(() => useHistory())
     await act(async () => {
       await result.current.execute({
         type: 'code_apply', description: 'x',
+        // A plain Error thrown inside an entry after the engine answered (the
+        // canvas restore's "Nothing was recorded to restore" is this shape).
         redo: () => Promise.reject(new Error('network down')),
         undo: () => Promise.resolve(),
       })
     })
-    expect(toastError).toHaveBeenCalledWith('Action failed')
+    expect(toastError).toHaveBeenCalledWith(SAVE_FAILED_SENTENCE)
+  })
+
+  // ── #1776: CA-14 and the crash's plain text ─────────────────────────────
+
+  it('CA-14: a request the engine never answered SAYS so (it read "Action failed" and nothing else)', async () => {
+    const err = await unansweredError()
+    const { result } = renderHook(() => useHistory())
+    await act(async () => {
+      await result.current.execute({
+        type: 'code_apply', description: 'x',
+        redo: () => Promise.reject(err),
+        undo: () => Promise.resolve(),
+      })
+    })
+    expect(toastError).toHaveBeenCalledWith(NO_ANSWER_SENTENCE)
+  })
+
+  it('a crash says the fallback sentence, as a failed save does', async () => {
+    // What `client.ts` builds from Starlette's plain-text 500: the body is
+    // consumed by the JSON read, so the error carries `{}` (error-utils.test.ts
+    // measures it through the real client).
+    const crash = new ApiError(500, {}, { 'content-type': 'text/plain; charset=utf-8' })
+    const { result } = renderHook(() => useHistory())
+    await act(async () => {
+      await result.current.execute({
+        type: 'code_apply', description: 'x',
+        redo: () => Promise.reject(crash),
+        undo: () => Promise.resolve(),
+      })
+    })
+    expect(toastError).toHaveBeenCalledWith(SAVE_FAILED_SENTENCE)
   })
 
   // ── #871: the other two detail shapes ────────────────────────────────────
@@ -121,7 +168,7 @@ describe('useHistory — failure toasts', () => {
           undo: () => Promise.resolve(),
         })
       })
-      expect(toastError).toHaveBeenCalledWith('Action failed')
+      expect(toastError).toHaveBeenCalledWith(SAVE_FAILED_SENTENCE)
     }
   })
 
@@ -189,16 +236,17 @@ describe('useHistory — a refused undo drops its entry (#874)', () => {
   it('a TRANSIENT failure keeps the entry, so the user can try again', async () => {
     const log: string[] = []
     let offline = true
+    // What the real client throws when the request never arrives (#1776's mark).
+    const noAnswer = await unansweredError()
     const { result } = renderHook(() => useHistory())
     await act(async () => {
       await result.current.execute(recorded(log, 'A', {
-        // No `status` — what `fetch` throws when the request never arrives.
-        undo: () => (offline ? Promise.reject(new Error('Failed to fetch')) : (log.push('undo:A'), Promise.resolve())),
+        undo: () => (offline ? Promise.reject(noAnswer) : (log.push('undo:A'), Promise.resolve())),
       }))
     })
 
     await act(async () => { await result.current.undo() })
-    expect(toastError).toHaveBeenCalledWith('Undo failed')       // ONE argument: no consequence to report
+    expect(toastError).toHaveBeenCalledWith(NO_ANSWER_SENTENCE)  // ONE argument: no consequence to report
     expect(result.current.canUndo).toBe(true)                    // still there to retry
 
     offline = false
@@ -396,6 +444,77 @@ describe('useHistory — a stack belongs to ONE coder (#1042)', () => {
     const { result, rerender } = renderHook(() => useHistory())
     await act(async () => { await result.current.execute(recorded([], 'a')) })
     rerender()
+    expect(result.current.canUndo).toBe(true)
+  })
+})
+
+describe('useHistory — clear(), for an act outside the history that makes its entries wrong (#1835)', () => {
+  // A Canvas snapshot restore replaces every section and reissues their ids, so *Create theme*'s
+  // undo — a delete by id — deleted a restored section the researcher never touched.
+  const NOTICE = { title: 'Undo history cleared', description: 'Restoring replaced this canvas.' }
+
+  it('empties BOTH stacks and says so once', async () => {
+    const log: string[] = []
+    const { result } = renderHook(() => useHistory())
+    await act(async () => {
+      await result.current.execute(recorded(log, 'a'))
+      await result.current.execute(recorded(log, 'b'))
+      await result.current.undo()   // b to the future stack
+    })
+    expect(result.current.canUndo).toBe(true)
+    expect(result.current.canRedo).toBe(true)
+    await act(async () => { await result.current.clear(NOTICE) })
+    expect(result.current.canUndo).toBe(false)
+    expect(result.current.canRedo).toBe(false)
+    expect(toastInfo).toHaveBeenCalledTimes(1)
+    expect(toastInfo).toHaveBeenCalledWith(NOTICE.title, { description: NOTICE.description })
+  })
+
+  it('🔴 an undo pressed after the clear replays nothing (the deleted-section case)', async () => {
+    const log: string[] = []
+    const { result } = renderHook(() => useHistory())
+    await act(async () => { await result.current.execute(recorded(log, 'create C')) })
+    await act(async () => {
+      await result.current.clear(NOTICE)
+      await result.current.undo()
+      await result.current.redo()
+    })
+    expect(log).toEqual(['redo:create C'])
+  })
+
+  it('🔴 it WAITS for a step already running, and that step is cleared with the rest', async () => {
+    const log: string[] = []
+    let finish!: () => void
+    const { result } = renderHook(() => useHistory())
+    let running!: Promise<void>
+    let cleared = false
+    await act(async () => {
+      running = result.current.execute(recorded(log, 'slow', {
+        redo: () => new Promise<void>((resolve) => { finish = () => { log.push('redo:slow'); resolve() } }),
+      }))
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    })
+    let clearing!: Promise<void>
+    await act(async () => { clearing = result.current.clear(NOTICE).then(() => { cleared = true }) })
+    await act(async () => { await new Promise(r => setTimeout(r, 10)) })
+    expect(cleared).toBe(false)          // the restore waits on this before it is sent
+    await act(async () => { finish(); await running; await clearing })
+    expect(cleared).toBe(true)
+    expect(result.current.canUndo).toBe(false)
+  })
+
+  it('nothing to lose: clears and says nothing', async () => {
+    const { result } = renderHook(() => useHistory())
+    await act(async () => { await result.current.clear(NOTICE) })
+    expect(toastInfo).not.toHaveBeenCalled()
+  })
+
+  it('a step made AFTER the clear is recorded as usual', async () => {
+    const { result } = renderHook(() => useHistory())
+    await act(async () => {
+      await result.current.clear(NOTICE)
+      await result.current.execute(recorded([], 'later'))
+    })
     expect(result.current.canUndo).toBe(true)
   })
 })

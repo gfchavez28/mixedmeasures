@@ -26,9 +26,13 @@ import type {
   StatisticalTestResponse,
 } from '@/lib/api'
 import { toast } from 'sonner'
+import { reportsItsOwnFailure } from '@/lib/query-client'
 import {
   DEFAULT_FORMATTING,
   formatPValue,
+  effectiveCategoryOrder,
+  parseCategoryOrder,
+  type CategoryOrder,
   type ChartType,
   type MetricType,
   type ChartFormatting,
@@ -226,7 +230,8 @@ export default function AnalysisView() {
   // Formatting + display-only state (not in URL — saved in chart_config)
   const [formatting, setFormatting] = useState<ChartFormatting>(DEFAULT_FORMATTING)
   const [hiddenResponseOptions, setHiddenResponseOptions] = useState<string[]>([])
-  const [scaleOrder, setScaleOrder] = useState<'natural' | 'reversed'>('natural')
+  // #1737 — *Category order* as CHOSEN; what is drawn and saved is `scaleOrder`, below.
+  const [chosenScaleOrder, setScaleOrder] = useState<CategoryOrder>('natural')
   const [groupByClearedNotice, setGroupByClearedNotice] = useState(false)
   const [customOrder, setCustomOrder] = useState<number[]>([])
   const [labelMode, setLabelMode] = useState<LabelMode>('full')
@@ -459,6 +464,8 @@ export default function AnalysisView() {
       include_empty_as_missing: dqIncludeEmpty,
       ...coderIdsField(coderIds),
     }),
+    // The Data Quality tab shows the failure (`mcarError`) — #1776.
+    onError: reportsItsOwnFailure,
   })
 
   // Determine if DQ selection spans multiple datasets (for pattern/MCAR warnings)
@@ -540,7 +547,7 @@ export default function AnalysisView() {
     selectedMetricIds, orderedMetrics, metricLabelsMap,
     availableScaleValues, hasShortLabels, activeLabelMap,
     colorMap, hasGrouping, chartTypeInfo, activeChartType, chartType,
-    hasResults, hasAnySelection, responseLabels, hasMixedScales, hasMixedTypes,
+    hasResults, hasAnySelection, responseLabels, hasMixedScales, hasMixedTypes, selectionHasOrderedScale,
     divergingCenterAuto, relevantDatasetIds, selectedColumnIdsKey,
     crossTabEligibleColumns, groupByAvailability, canGroupBy, groupByDisabledReason,
     canDecompose, sharedDemographics, availableGroupValues,
@@ -551,6 +558,10 @@ export default function AnalysisView() {
     labelMode,
     analysisColumnsData, columnsData, domainsData,
   })
+
+  // #1737 — what the figure draws and a saved material carries: *Most common first*
+  // stands down to Natural wherever the panel withholds it (never saved).
+  const scaleOrder = effectiveCategoryOrder(chosenScaleOrder, { selectionHasOrderedScale, chartType })
 
   /**
    * #693 — do the items behind the charted scale scores share a scale?
@@ -1207,7 +1218,7 @@ export default function AnalysisView() {
     setChartSubtitle(config.subtitle || '')
     setChartFootnote(config.footnote || '')
     setHiddenResponseOptions(config.hiddenResponseOptions || [])
-    setScaleOrder(config.scaleOrder || 'natural')
+    setScaleOrder(parseCategoryOrder(config.scaleOrder))
     setFormatting({ ...DEFAULT_FORMATTING, ...(config.formatting || {}) })
     setCustomOrder(config.custom_order || [])
     setLabelMode(config.label_mode || 'full')
@@ -1504,7 +1515,7 @@ export default function AnalysisView() {
             onFormattingChange={patch => setFormatting(prev => ({ ...prev, ...patch }))}
             onLabelModeChange={setLabelMode}
             onCustomOrderChange={setCustomOrder}
-            onScaleOrderChange={v => setScaleOrder(v as 'natural' | 'reversed')}
+            onScaleOrderChange={v => setScaleOrder(parseCategoryOrder(v))}
             onHiddenResponseOptionsChange={setHiddenResponseOptions}
             onTitleChange={setChartTitle}
             onSubtitleChange={setChartSubtitle}
@@ -1524,7 +1535,9 @@ export default function AnalysisView() {
                 if (config.threshold_values !== undefined) setProportionValues(config.threshold_values)
               }
             }}
+            selectionHasOrderedScale={selectionHasOrderedScale}
             rcView={rcView}
+            rcChartType={rcChartType}
             corrType={corrType}
             sigLevelsRaw={sigLevelsRaw}
             bonferroniOn={bonferroniOn}

@@ -79,7 +79,7 @@ export function useCoderCoverage(
  * particular, which is how a model layer arrives.
  */
 export function useProjectCoderKinds(projectId: number) {
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ['coder-coverage', projectId, null, null, null, ''],
     queryFn: () => codeAnalysisApi.coderCoverage(projectId),
     enabled: !!projectId,
@@ -90,8 +90,15 @@ export function useProjectCoderKinds(projectId: number) {
     const machines = coders.filter(isMachineCoder)
     return {
       known: data != null,
+      /** The coverage read FAILED with no answer in hand (#1814's review): a reader waiting on
+       *  `known` must not wait forever — it takes its fail-closed fallback instead. */
+      failed: data == null && isError,
       hasMachine: machines.length > 0,
       hasActiveMachine: machines.some(c => !c.archived),
+      /** #1814 — the ids of the models that coded THIS project, archived ones included (their
+       *  codings still count on the Machine layer); `null` until the coverage answers. */
+      machineIds: data != null ? machines.map(c => c.user_id).sort((a, b) => a - b) : null,
     }
-  }, [data])
+    // `isError` too: a failure leaves `data` undefined, so a memo on `data` alone never sees it.
+  }, [data, isError])
 }

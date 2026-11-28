@@ -51,6 +51,9 @@ interface ByTextTableProps {
   codes: Array<{ id: number; name: string; color: string | null; description?: string | null; is_active?: boolean; category_id?: number | null; category_color?: string | null; is_universal?: boolean; numeric_id?: number | null; magnitude_scale?: MagnitudeScale | null }>
   searchText?: string
   onClearSearch?: () => void
+  /** #1755: whether a search or filter narrows the texts — the empty table
+   * blames filters only when one is set. REQUIRED, so a mount decides. */
+  narrowed: boolean
   hiddenCoderIds?: CoderLens  // Track J · J1 visibility filter (#964: or blind mode's allow-list)
   activeCoderId?: number | null  // Track J · J1 active coder (#446 context-menu check)
   extraCoders?: Coder[]  // #451 archived-who-coded — folded into the chip map
@@ -230,6 +233,9 @@ const byTextComponents: TableComponents<TextCodingResponse, ByTextTableContext> 
 export interface ByTextTableHandle {
   /** Bring the row at `index` (into the `comments` array) into view. */
   scrollToIndex: (index: number) => void
+  /** #1755: put focus back on the grid — a column switch pressed from it
+   * replaces the grid with a loading line while the new column loads. */
+  focusGrid: () => void
 }
 
 function ByTextTable({
@@ -250,6 +256,7 @@ function ByTextTable({
   codes,
   searchText,
   onClearSearch,
+  narrowed,
   hiddenCoderIds,
   activeCoderId,
   extraCoders,
@@ -261,9 +268,13 @@ function ByTextTable({
 
   // The jump path's only channel into the scroller. `align: 'center'` matches
   // the two sibling workbenches' jump calls.
+  const rootRef = useRef<HTMLDivElement>(null)
   useImperativeHandle(ref, () => ({
     scrollToIndex: (index: number) => {
       virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'smooth' })
+    },
+    focusGrid: () => {
+      rootRef.current?.querySelector<HTMLElement>('[role="grid"]')?.focus()
     },
   }), [])
 
@@ -443,7 +454,7 @@ function ByTextTable({
   if (comments.length === 0) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
-        No texts found. Try adjusting your filters.
+        {narrowed ? 'No texts match the filters.' : 'No texts in this column.'}
       </div>
     )
   }
@@ -454,7 +465,7 @@ function ByTextTable({
         the table says so, as By Record and the Data view do. The wrapper is ALWAYS rendered —
         swapping it in when the notice arrives would remount the scroller (#826: focus to
         <body>) — and the scroller keeps its own definite-height box below the notice. */}
-    <div className="h-full flex flex-col">
+    <div ref={rootRef} className="h-full flex flex-col">
     {withheldNotice && (
       <p className="shrink-0 px-4 py-1.5 text-xs text-muted-foreground border-b border-mm-border-subtle"
         data-testid="by-text-withheld">{withheldNotice}</p>

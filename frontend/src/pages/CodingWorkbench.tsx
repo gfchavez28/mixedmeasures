@@ -41,11 +41,21 @@ import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
 import { useCollapsibleColumn } from '@/hooks/useCollapsibleColumn'
 import { useSegmentSelection } from '@/hooks/useSegmentSelection'
+import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
+import {
+  LINKED_PASSAGE_HIDDEN_MESSAGE,
+  LINKED_PASSAGE_HIDDEN_TOAST_ID,
+  NOTE_PASSAGE_HIDDEN_MESSAGE,
+  NOTE_PASSAGE_HIDDEN_TOAST_ID,
+} from '@/lib/note-passage-hidden'
+import { useSelectOnSource } from '@/hooks/useSelectOnSource'
+import { passesSpeakerFilter, passesQuotedFilter } from '@/lib/transcript-filters'
 import { useCodeChordShortcuts } from '@/hooks/useCodeChordShortcuts'
 import { codeKeyHint } from '@/lib/codeShortcuts'
 import { useCoders, useMachineCoderIds } from '@/hooks/useCoders'
 import { useCoderCoverage } from '@/hooks/useCoderCoverage'
 import { isSegmentCodedVisible, computeCoverage, isCodeAppliedByActiveCoder } from '@/lib/coding-progress'
+import { nothingUncodedMessage } from '@/lib/jump-uncoded'
 import { lensHidesAnyCoder } from '@/lib/coder-color'
 import { invalidateAfterRating, invalidateDerivedCounts } from '@/lib/coding-cache'
 import { describeQuoteNotesStayed } from '@/lib/split-disclosure'
@@ -58,7 +68,7 @@ import { useAuth } from '@/lib/auth-context'
 import CodePanel, { type CodePanelHandle } from '@/components/CodePanel'
 import { useListLoad } from '@/hooks/useListLoad'
 import CollapsiblePanel, { PANEL_EXPANDED, PANEL_RAIL_SCROLL } from '@/components/CollapsiblePanel'
-import NotesPanel, { type NotesPanelHandle } from '@/components/NotesPanel'
+import NotesPanel, { type ExcerptNoteRequest, type NotesPanelHandle } from '@/components/NotesPanel'
 import MemoPanel, { type MemoPanelHandle } from '@/components/MemoPanel'
 import { useHistory } from '@/hooks/useHistory'
 import { useTextEditSave } from '@/hooks/useTextEditSave'
@@ -107,6 +117,17 @@ export default function CodingWorkbench() {
   )
 
   const [selectedSegments, setSelectedSegments] = useState<number[]>([])
+  // #1766 review (probe C1) — a selection belongs to ONE conversation. The
+  // route is not keyed, so moving to another kept the old turn selected (out of
+  // `useDropHiddenSelection`'s reach: the new list does not know its id) and a
+  // chord coded it. Adjusted while rendering, so no render pairs the two.
+  const [selectionSourceId, setSelectionSourceId] = useState(cid)
+  if (selectionSourceId !== cid) {
+    setSelectionSourceId(cid)
+    setSelectedSegments([])
+  }
+  // #1800 — an undo or redo replayed after that move selects nothing here.
+  const selectOnSource = useSelectOnSource(cid, setSelectedSegments)
   const [savedIndicator, setSavedIndicator] = useState(false)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const codePanelRef = useRef<CodePanelHandle>(null)
@@ -161,6 +182,18 @@ export default function CodingWorkbench() {
   const [focusedPanel, setFocusedPanel] = useState<'transcript' | 'codes' | 'notes' | 'memos'>('transcript')
   const notesPanelRef = useRef<NotesPanelHandle>(null)
   const memoPanelRef = useRef<MemoPanelHandle>(null)
+  // 🔴 #1820 — "write a note for this quote", handed to the Notes panel as STATE, because the
+  // panel is not mounted while it (or the whole right column, #39) is collapsed: the old ref
+  // call made in the same pass reached nothing, and the note was saved with neither quote nor
+  // passage. Both doors — *Add Note to Quoted Segment* and a part-turn quote — come through here.
+  const [excerptNoteRequest, setExcerptNoteRequest] = useState<ExcerptNoteRequest | null>(null)
+  const expandRightColumn = rightColumn.expand
+  const requestNoteForExcerpt = useCallback((excerptId: number, segmentId: number) => {
+    expandRightColumn()
+    setPanelStates(prev => ({ ...prev, notes: { collapsed: false } }))
+    setExcerptNoteRequest({ excerptId, segmentId })
+  }, [expandRightColumn])
+  const takeExcerptNoteRequest = useCallback(() => setExcerptNoteRequest(null), [])
 
   // Inline editing state (Issues 101 & 102)
   const [editingSegmentId, setEditingSegmentId] = useState<number | null>(null)
@@ -274,6 +307,7 @@ export default function CodingWorkbench() {
     retry: retryUnanswered,
   })
   const segmentsData = segmentsQuery.data
+  const segmentsFetching = segmentsQuery.isFetching
   /**
    * #963 Tier 2 — whether the transcript is an ANSWER.
    *
@@ -391,15 +425,29 @@ export default function CodingWorkbench() {
   // Handle search navigation params: ?segment=ID&q=term (Issue 115)
   const searchNavApplied = useRef(false)
   useEffect(() => {
+    const targetSegmentId = searchParams.get('segment')
+    // A link is spent by clearing it from the address, and once it has gone the next one is
+    // read. The flag was never reset, and the route is not keyed, so after one link every later
+    // `?segment=` in the same open workbench was ignored — #1841 (b)'s spent hidden-turn link
+    // made that the case after any link (the fresh review's find). The flag still holds while
+    // the cleared address has not landed, so a re-render in between cannot apply it twice.
+    if (!targetSegmentId) {
+      searchNavApplied.current = false
+      return
+    }
     if (searchNavApplied.current || allSegments.length === 0) return
 
-    const targetSegmentId = searchParams.get('segment')
     const searchTerm = searchParams.get('q')
 
     if (targetSegmentId) {
       const segId = parseInt(targetSegmentId)
       // Verify segment exists in this conversation
-      if (allSegments.some(s => s.id === segId)) {
+      const target = allSegments.find(s => s.id === segId)
+      if (target) {
+        // #1766 review (probe C2): a link selects ONE turn on purpose, so it
+        // clears a filter that hides it rather than have the turn dropped.
+        if (!passesSpeakerFilter(target, speakerFilter)) setSpeakerFilter(new Set())
+        if (!passesQuotedFilter(target, quotedFilter)) setQuotedFilter(false)
         setSelectedSegments([segId])
         if (searchTerm) {
           setTextFilter(searchTerm)
@@ -407,21 +455,39 @@ export default function CodingWorkbench() {
         searchNavApplied.current = true
         // Clear params from URL without re-render navigation
         setSearchParams({}, { replace: true })
+      } else if (!segmentsFetching) {
+        // #1841 (b): a link to a turn this conversation does not show (a merge or split hid
+        // it) landed with nothing selected and nothing said. Once the turns have answered and
+        // no re-read is in flight (cached turns shown during one may not hold it yet), the
+        // link is spent and says why — #1819's sentence, naming the passage, since a link
+        // does not know what made it. A malformed id is spent silently.
+        searchNavApplied.current = true
+        setSearchParams({}, { replace: true })
+        if (/^\d+$/.test(targetSegmentId)) {
+          toast.info(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID })
+        }
       }
     }
-  }, [allSegments, searchParams, setSearchParams])
+  }, [allSegments, searchParams, setSearchParams, speakerFilter, quotedFilter, segmentsFetching])
 
   // Filter segments based on speaker filter and quoted filter (text search is now a popover overlay, not a filter)
   const segments = useMemo(() => {
     let result = allSegments
-    if (speakerFilter.size > 0) {
-      result = result.filter(s => speakerFilter.has(s.speaker_name || ''))
-    }
-    if (quotedFilter) {
-      result = result.filter(s => s.excerpts.length > 0)
-    }
+    if (speakerFilter.size > 0) result = result.filter(s => passesSpeakerFilter(s, speakerFilter))
+    if (quotedFilter) result = result.filter(s => passesQuotedFilter(s, quotedFilter))
     return result
   }, [allSegments, speakerFilter, quotedFilter])
+  const shownSegmentIds = useMemo(() => new Set(segments.map(s => s.id)), [segments])
+  const allSegmentIds = useMemo(() => new Set(allSegments.map(s => s.id)), [allSegments])
+  // #1766: a speaker or quoted-only filter that hides a selected segment
+  // deselects it, and says so.
+  useDropHiddenSelection({
+    shownIds: shownSegmentIds,
+    knownIds: allSegmentIds,
+    selectedIds: selectedSegments,
+    onSelectionChange: setSelectedSegments,
+    units: { one: 'segment', many: 'segments' },
+  })
 
   // Refs for always-fresh values in keyboard handler (Issue 123)
   // useEffect fires async after paint, so the handler closure can be stale
@@ -542,7 +608,7 @@ export default function CodingWorkbench() {
           mergedSegmentId = result.merged_segment.id
           queryClient.invalidateQueries({ queryKey: ['segments', cid] })
           invalidateDerivedCounts(queryClient, pid)  // #450: merge changes coverage counts
-          setSelectedSegments([result.merged_segment.id])
+          selectOnSource(cid, [result.merged_segment.id])
         },
         undo: async () => {
           if (mergedSegmentId) {
@@ -550,14 +616,14 @@ export default function CodingWorkbench() {
             queryClient.invalidateQueries({ queryKey: ['segments', cid] })
             queryClient.invalidateQueries({ queryKey: ['codes', pid] })
             if (result.restored_segments.length > 0) {
-              setSelectedSegments([result.restored_segments[0].id])
+              selectOnSource(cid, [result.restored_segments[0].id])
             }
           }
         },
       })
       showSaved()
     },
-    [cid, pid, history, queryClient, showSaved]
+    [cid, pid, history, queryClient, showSaved, selectOnSource]
   )
 
   // Unmerge segment with undo support
@@ -574,20 +640,20 @@ export default function CodingWorkbench() {
           queryClient.invalidateQueries({ queryKey: ['codes', pid] })
           invalidateDerivedCounts(queryClient, pid)  // #450: unmerge changes coverage counts
           if (result.restored_segments.length > 0) {
-            setSelectedSegments([result.restored_segments[0].id])
+            selectOnSource(cid, [result.restored_segments[0].id])
           }
         },
         undo: async () => {
           if (restoredSegmentIds.length > 0) {
             const result = await segmentsApi.merge(cid, restoredSegmentIds)
             queryClient.invalidateQueries({ queryKey: ['segments', cid] })
-            setSelectedSegments([result.merged_segment.id])
+            selectOnSource(cid, [result.merged_segment.id])
           }
         },
       })
       showSaved()
     },
-    [cid, pid, history, queryClient, showSaved]
+    [cid, pid, history, queryClient, showSaved, selectOnSource]
   )
 
   // #1334 — a group of turns counts ONCE in reliability and in a participant's
@@ -1299,12 +1365,9 @@ export default function CodingWorkbench() {
         },
       })
       showSaved()
-      if (createdExcerptId !== null) {
-        setPanelStates(prev => ({ ...prev, notes: { collapsed: false } }))
-        notesPanelRef.current?.createForExcerpt(createdExcerptId, segmentId)
-      }
+      if (createdExcerptId !== null) requestNoteForExcerpt(createdExcerptId, segmentId)
     },
-    [pid, cid, history, queryClient, showSaved]
+    [pid, cid, history, queryClient, showSaved, requestNoteForExcerpt]
   )
 
   // Handle excerpt deletion
@@ -1345,11 +1408,8 @@ export default function CodingWorkbench() {
 
   // Handle adding a note to an existing excerpt (from context menu)
   const handleAddNoteToExcerpt = useCallback(
-    (excerptId: number, segmentId: number) => {
-      setPanelStates(prev => ({ ...prev, notes: { collapsed: false } }))
-      notesPanelRef.current?.createForExcerpt(excerptId, segmentId)
-    },
-    []
+    (excerptId: number, segmentId: number) => requestNoteForExcerpt(excerptId, segmentId),
+    [requestNoteForExcerpt]
   )
 
   // Handle bulk excerpt toggle for selected segments
@@ -1499,8 +1559,8 @@ export default function CodingWorkbench() {
   // keyboard closure fresh. #1077 (c): membership is `uncodedSegmentIds`, the set
   // the ring draws, so the two can never disagree about a turn.
   const handleJumpToNextUncoded = useCallback(() => {
+    if (allSegmentsRef.current.length === 0) return
     const pool = segmentsRef.current
-    if (pool.length === 0) return
     const currentId = selectedSegmentsRef.current.length > 0 ? selectedSegmentsRef.current[0] : null
     const currentIdx = currentId != null ? pool.findIndex(s => s.id === currentId) : -1
     for (let offset = 1; offset <= pool.length; offset++) {
@@ -1511,8 +1571,16 @@ export default function CodingWorkbench() {
         return
       }
     }
-    toast('All participant segments are coded')
-  }, [uncodedSegmentIds])
+    // #1747: the walk covered the FILTERED list; nothing uncoded in it found, so
+    // every uncoded turn there is is one the filter hides (`uncodedSegmentIds`
+    // is over every participant turn). Never "all coded" while it hides any.
+    const narrowed = speakerFilter.size > 0 || quotedFilter
+    toast(nothingUncodedMessage({
+      units: { one: 'participant segment', many: 'participant segments' },
+      narrowedBy: narrowed ? 'filter' : null,
+      hiddenUncoded: uncodedSegmentIds.size,
+    }))
+  }, [uncodedSegmentIds, speakerFilter, quotedFilter])
 
   // Get codes applied to selected segments (memoized for performance)
   const selectedCodesMap = useMemo(() => {
@@ -1613,20 +1681,20 @@ export default function CodingWorkbench() {
           invalidateAfterSplitChange()
           const selectedSeg = result.new_segments[Math.floor(result.new_segments.length / 2)]
           if (selectedSeg) {
-            setSelectedSegments([selectedSeg.id])
+            selectOnSource(cid, [selectedSeg.id])
           }
         },
         undo: async () => {
           if (newSegmentIds.length > 0) {
             const result = await segmentsApi.unsplit(cid, newSegmentIds[0])
             invalidateAfterSplitChange()
-            setSelectedSegments([result.restored_segment.id])
+            selectOnSource(cid, [result.restored_segment.id])
           }
         },
       })
       showSaved()
     },
-    [cid, pid, history, queryClient, showSaved]
+    [cid, pid, history, queryClient, showSaved, selectOnSource]
   )
 
   // Unsplit/rejoin — executed directly (not on undo stack).
@@ -1640,10 +1708,10 @@ export default function CodingWorkbench() {
       queryClient.invalidateQueries({ queryKey: ['codes', pid] })
       queryClient.invalidateQueries({ queryKey: ['notes', cid] })
       invalidateDerivedCounts(queryClient, pid)  // #450: unsplit changes coverage counts
-      setSelectedSegments([result.restored_segment.id])
+      selectOnSource(cid, [result.restored_segment.id])
       showSaved()
     },
-    [cid, pid, queryClient, showSaved]
+    [cid, pid, queryClient, showSaved, selectOnSource]
   )
 
   // Handle clicking a note icon in the transcript (Item 66)
@@ -2510,7 +2578,21 @@ export default function CodingWorkbench() {
                 projectId={pid}
                 conversationId={cid}
                 selectedSegmentId={selectedSegments.length > 0 ? selectedSegments[0] : null}
+                excerptNoteRequest={excerptNoteRequest}
+                onExcerptNoteRequestTaken={takeExcerptNoteRequest}
                 onJumpToSegment={(segmentId) => {
+                  const target = allSegmentsMap.get(segmentId)
+                  // 🔴 #1819: a turn this conversation does not show (a merge or split hid
+                  // it) is never selected — a code shortcut then coded it unseen. Said once
+                  // the turns have answered (before that, nothing is known to be hidden).
+                  if (!target) {
+                    if (segmentsData) toast.info(NOTE_PASSAGE_HIDDEN_MESSAGE, { id: NOTE_PASSAGE_HIDDEN_TOAST_ID })
+                    return
+                  }
+                  // #1766: a jump to a segment a filter hides clears that filter,
+                  // so the segment is shown (and stays selected).
+                  if (!passesSpeakerFilter(target, speakerFilter)) setSpeakerFilter(new Set())
+                  if (!passesQuotedFilter(target, quotedFilter)) setQuotedFilter(false)
                   // Setting selection triggers auto-scroll in TranscriptPanel
                   setSelectedSegments([segmentId])
                 }}

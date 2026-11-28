@@ -14,6 +14,14 @@ class SegmentationMode(str, enum.Enum):
     DOUBLE_NEWLINE = "double_newline"
 
 
+# Every format a document's original can be stored as — what
+# `routers/documents.py::_format_from_filename` returns, and the keys of its
+# `_CONTENT_TYPES`. The original is stored as `original.{source_format}`, so the
+# column is a PATH COMPONENT: `routers/documents.py::_document_original_path` refuses
+# any other value, and a `.mmproject` carrying one is refused at import (#1723).
+DOCUMENT_SOURCE_FORMATS = frozenset({"docx", "pdf", "txt"})
+
+
 class Document(Base):
     __tablename__ = "documents"
 

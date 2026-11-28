@@ -28,7 +28,10 @@ import { LoadState } from '@/components/LoadStatus'
 import CrossTabTable from './CrossTabTable'
 import CodeDensityPanel from './CodeDensityPanel'
 import ResponseLengthPanel from './ResponseLengthPanel'
-import { availableLayerScopes, effectiveLayerScope, layerScopeLabel, showLayerPicker, type LayerScope } from '@/lib/coding-layers'
+import {
+  availableLayerScopes, blindNoticeApplies, effectiveLayerScope, layerScopeLabel, showLayerPicker,
+  withheldCoderScope, type LayerScope,
+} from '@/lib/coding-layers'
 import { useProjectCoderKinds } from '@/hooks/useCoderCoverage'
 import { useBlindMode } from '@/hooks/useBlindMode'
 import BlindScopeNotice from '@/components/qualitative-analysis/BlindScopeNotice'
@@ -90,11 +93,20 @@ export default function CrossAnalysisPanel({
   // colleagues BY NAME on a blind coder's screen and the counts were every coder's.
   const { blind, withholding, settled, toggleReveal } = useBlindMode(projectId)
   const self = user?.id ?? null
+  // 🔴 #1817 — whose coding a withholding panel asks for is the LAYER's question, answered as the
+  // Qualitative page answers it (#1814, `lib/coding-layers.ts::withheldCoderScope`): the viewer
+  // under people's coding, this project's models under Machine. It sent `[self]` under every
+  // layer, which the server read as "the viewer, within the machine layer" — nothing — so the
+  // Machine layer counted 0 here while the page beside it showed the model's coding.
+  const withheldScope = useMemo(
+    () => withheldCoderScope(layerScope, self, projectKinds.machineIds),
+    [layerScope, self, projectKinds.machineIds],
+  )
   const coderInclude = useMemo(
-    () => withholding && self != null
-      ? [self]
+    () => withholding && withheldScope != null
+      ? [...withheldScope]
       : hiddenCoders.size === 0 ? undefined : coders.filter(c => !hiddenCoders.has(c.id)).map(c => c.id),
-    [withholding, self, coders, hiddenCoders],
+    [withholding, withheldScope, coders, hiddenCoders],
   )
   const coderIncludeArr = coderInclude ?? null
   const coderIncludeCsv = coderInclude ? coderInclude.join(',') : undefined
@@ -108,6 +120,10 @@ export default function CrossAnalysisPanel({
   // #1615 / D96 — fail closed: withholding with no self id has no scope to send (the coder
   // filter's path would send NONE, read as every coder, and the flag would then withhold
   // nothing), so nothing is asked until the viewer is known.
+  // ⚠️ #1817 needs no wait for the model ids, unlike the Qualitative page (whose layer comes from
+  // the URL and is kept while unanswered): here `effectiveLayerScope` honours Machine only once
+  // this project's coverage has answered with a model in it, so `machineIds` is known whenever
+  // the layer is Machine.
   const scopeReady = settled && (!withholding || self != null)
 
   const columnIdsStr = focalColumnIds.join(',')
@@ -275,9 +291,10 @@ export default function CrossAnalysisPanel({
       {/* Screen reader announcements */}
       <div aria-live="polite" className="sr-only">{srAnnouncement}</div>
 
-      {/* #1531 D99 — the scope said once, with the logged reveal. Not under the consensus
-          layer: one synthetic coder, viewable while blind (DEC-H), and no coder scope applies. */}
-      <BlindScopeNotice blind={blind && layerScope !== 'consensus'} onReveal={toggleReveal} surface="cross_analysis">
+      {/* #1531 D99 — the scope said once, with the logged reveal. #1817: only where it is TRUE —
+          the people's layer (`blindNoticeApplies`). Not under Consensus (one synthetic coder,
+          viewable while blind, DEC-H) and not under Machine, which shows the model's coding. */}
+      <BlindScopeNotice blind={blindNoticeApplies(blind, layerScope)} onReveal={toggleReveal} surface="cross_analysis">
         Blind mode is on — these counts and the CSV hold only your own coding.
       </BlindScopeNotice>
 

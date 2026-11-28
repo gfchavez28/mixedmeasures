@@ -1,8 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
-import { OutboundLink } from '@/components/OutboundLink'
-import { Plus, FolderOpen, Archive, Trash2, Pencil, Moon, Sun, Settings, FileInput, Package, ChevronDown, Copy, UserPlus } from 'lucide-react'
+import { Plus, FolderOpen, Archive, Trash2, Pencil, Moon, Sun, Settings, FileInput, Package, ChevronDown, Copy, UserPlus, BookOpen } from 'lucide-react'
 import { projectsApi, projectPortabilityApi, type Project, retryUnanswered} from '@/lib/api'
 import { useListLoad } from '@/hooks/useListLoad'
 import { LoadState } from '@/components/LoadStatus'
@@ -66,6 +65,11 @@ import ProjectDeleteDialog from '@/components/ProjectDeleteDialog'
 import { SAFETY_COPIES_QUERY_KEY } from '@/lib/safety-copies'
 import { projectFileRefusal } from '@/lib/mm-file-refusal'
 import { forgetCachedProjectPages } from '@/lib/project-cache'
+import { fetchExampleProject, EXAMPLE_UNAVAILABLE_TEXT, EXAMPLE_REVEALED_TEXT } from '@/lib/example-project'
+import { revealColleaguesWork } from '@/hooks/useBlindMode'
+import { landOnMainContentAfterNavigate } from '@/lib/dialog-focus-return'
+import { documentTitle } from '@/lib/page-title'
+import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 
 /**
  * #459 — Dashboard coder switcher. The TopRail only lives inside a project, so the
@@ -225,6 +229,7 @@ function importWaitSentence(mode: ProjectImportMode | null, copyExistsHere: bool
 }
 
 export default function Dashboard() {
+  useDocumentTitle(documentTitle('Projects'))  // #1770
   const { isDark, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -377,6 +382,59 @@ export default function Dashboard() {
     }
   }, [importFile, importLoading, importPreview, whoBlocker, whoIsYou, user?.id, queryClient, navigate])
 
+  // #1771 — the worked example, from the empty project list. It comes in through the SAME
+  // import a picked file takes, as an independent project ('new' — the file's coders are
+  // fictional people, so they are matched or created, never mapped onto you), and so it
+  // takes that door's steps: forget the cached pages before the navigate (#1206), reset
+  // the coder roster (#964). No preview dialog: the file is the app's own. The guard is a
+  // REF — busy is `aria-disabled`, never `disabled` (#965).
+  const [openingExample, setOpeningExample] = useState(false)
+  const openingExampleRef = useRef(false)
+  const handleOpenExample = useCallback(async () => {
+    if (openingExampleRef.current) return
+    openingExampleRef.current = true
+    setOpeningExample(true)
+    try {
+      let file: File
+      try {
+        file = await fetchExampleProject()
+      } catch {
+        toast.error(EXAMPLE_UNAVAILABLE_TEXT, { duration: 10_000 })
+        return
+      }
+      try {
+        const result = await projectPortabilityApi.importProject(file, { mode: 'new' })
+        forgetCachedProjectPages(queryClient)
+        queryClient.invalidateQueries({ queryKey: ['projects'] })
+        void resetCoderRoster(queryClient)
+        // Decided 2026-11-23b: the example's coding is two fictional coders', so the two
+        // join the roster and blind mode would withhold all of it from the person who
+        // opened it. Revealed for this project only — logged, as every reveal is.
+        revealColleaguesWork(result.project_id, user?.id ?? null, 'example_project')
+        const stale = staleResultsNote(result.metrics_marked_stale, result.tests_marked_stale)
+        toast.success(`Opened "${result.project_name}"`, {
+          description: [EXAMPLE_REVEALED_TEXT, stale].filter(Boolean).join(' '),
+        })
+        navigate(`/projects/${result.project_id}/overview`)
+        // #1828 (a): the pressed button leaves with this page, so focus fell to <body> on the
+        // Overview — land on its main content once it mounts, as a closing dialog's ladder does.
+        landOnMainContentAfterNavigate()
+      } catch (err) {
+        // As the import's own catch: the server's reason, and an import the client stopped
+        // waiting for may still have finished — so its coders may be on the install too
+        // (Merge resets the roster on a non-answer for the same reason). Not revealed: no
+        // project id came back, so that copy opens blind (#1771's review, stated).
+        toast.error(importFailureSentence(err), { duration: 10_000 })
+        forgetCachedProjectPages(queryClient)
+        queryClient.invalidateQueries({ queryKey: ['projects'] })
+        void resetCoderRoster(queryClient)
+      }
+    } finally {
+      openingExampleRef.current = false
+      setOpeningExample(false)
+    }
+  }, [queryClient, navigate, user?.id])
+
   // Track J · J3-2: merge is a multi-step flow, so hand the file + validate result
   // off to the full-page merge page (a File can't ride a route param) and navigate.
   const handleMergeStart = useCallback(() => {
@@ -423,6 +481,12 @@ export default function Dashboard() {
       navigate(`/projects/${project.id}/overview`)
     },
   })
+
+  // #1828 (b) — ONE busy state across the three doors that bring a project in: while the
+  // example opens, *Import Project* and *New Project* stayed live, and while a file was checked
+  // the example's button did — two imports could overlap. Each door refuses (`aria-disabled` +
+  // its click guard, never `disabled`: #965) while any of them runs.
+  const doorBusy = importValidating || openingExample || createMutation.isPending
 
   const deleteTarget = deleteProjectId !== null
     ? data?.projects.find(p => p.id === deleteProjectId) ?? null
@@ -538,8 +602,8 @@ export default function Dashboard() {
                 pick, so focus sat on <body> for the check and the preview dialog's
                 focus return (#959) had no opener. */}
             <button
-              onClick={() => { if (!importValidating) importFileRef.current?.click() }}
-              aria-disabled={importValidating || undefined}
+              onClick={() => { if (!doorBusy) importFileRef.current?.click() }}
+              aria-disabled={doorBusy || undefined}
               aria-busy={importValidating || undefined}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium border border-border text-mm-text bg-mm-surface hover:bg-mm-surface-hover transition-colors aria-disabled:opacity-50 aria-busy:cursor-wait"
             >
@@ -548,7 +612,12 @@ export default function Dashboard() {
             </button>
           <Dialog open={isNewProjectOpen} onOpenChange={setIsNewProjectOpen}>
             <DialogTrigger asChild>
-              <button className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium text-mm-on-fill bg-mm-green-fill hover:opacity-90 transition-opacity">
+              <button
+                // #1828 (b): refused while another door runs — Radix skips its open on a prevented click.
+                onClick={(e) => { if (doorBusy) e.preventDefault() }}
+                aria-disabled={doorBusy || undefined}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium text-mm-on-fill bg-mm-green-fill hover:opacity-90 transition-opacity aria-disabled:opacity-50"
+              >
                 <Plus className="w-4 h-4" />
                 New Project
               </button>
@@ -847,22 +916,29 @@ export default function Dashboard() {
               and documents, analyze survey data, and link both through shared participants.
             </p>
             <p className="text-sm text-mm-text-muted mb-4 max-w-lg mx-auto">
-              New here? Download the Ferncrest example project from{' '}
-              <OutboundLink
-                href="https://mixedmeasures.com"
-                className="underline underline-offset-2 hover:text-mm-text"
-              >
-                mixedmeasures.com
-              </OutboundLink>{' '}
-              and open it with Import Project above.
+              New here? The Ferncrest example is a finished study, with invented data, to take apart.
             </p>
-            <button
-              onClick={() => setIsNewProjectOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium text-mm-on-fill bg-mm-green-fill hover:opacity-90 transition-opacity"
-            >
-              <Plus className="w-4 h-4" />
-              New Project
-            </button>
+            {/* #1771 — the example opens from here (it ships with the app); it replaced a
+                link to the website's home page. */}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                onClick={() => { if (!doorBusy) void handleOpenExample() }}
+                aria-disabled={doorBusy || undefined}
+                aria-busy={openingExample || undefined}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium border border-border text-mm-text bg-mm-surface hover:bg-mm-surface-hover transition-colors aria-disabled:opacity-50 aria-busy:cursor-wait"
+              >
+                <BookOpen className="w-4 h-4" />
+                {openingExample ? 'Opening the example…' : 'Open the example project'}
+              </button>
+              <button
+                onClick={() => { if (!doorBusy) setIsNewProjectOpen(true) }}
+                aria-disabled={doorBusy || undefined}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium text-mm-on-fill bg-mm-green-fill hover:opacity-90 transition-opacity aria-disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                New Project
+              </button>
+            </div>
           </div>
         ) : (
           <>

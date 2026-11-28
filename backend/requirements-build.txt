@@ -1,0 +1,21 @@
+# What the release build installs before it freezes the backend — and nothing else (#1345).
+#
+# PyInstaller bundles every module the app's imports can reach in the build environment.
+# When the build installed requirements-dev.txt, pytest was installed, so pytest's
+# `pluggy` sat in the shipped 1.7.0 bundle (the 2026-11-20 full audit, A2-3). The build
+# therefore installs THIS file's lock, `requirements-build-lock.txt`, with --require-hashes.
+#
+# Edit THIS file (and requirements.txt), never the lock: then regenerate both locks as
+# the internal design notes says, so every machine installs the same bytes.
+-r requirements.txt
+# Packaging (P0+). Build tool only — frozen into the desktop bundle, not a runtime dep.
+# EXACT-pinned for REPRODUCIBILITY, not security (#762, the numbers-stack lesson from
+# f44c43e). The frozen interpreter's stdio behaviour is a property of the FREEZER, not of
+# our source — that is the whole of #762 — so a range means the shipped binary's toolchain
+# is whatever the runner resolved that day, and a packaged-only defect cannot be reasoned
+# about or reproduced. It was not hypothetical: 6.22.0 published 2026-08-08, six days
+# before the v1.3.1 cut, so CI froze that release on a version never run locally (this
+# venv is on 6.20.0) and against the "wait several days on minor bumps" policy.
+# 6.20.0 (2026-04-22) is the soaked version actually in hand, so local and CI now freeze
+# with the same one. Bump deliberately, and re-run the packaged smoke (RELEASING §4b).
+pyinstaller==6.20.0

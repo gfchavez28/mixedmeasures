@@ -62,6 +62,20 @@ it('renders nothing in quiet states (idle / checking / error / unsupported)', as
   }
 })
 
+it('notify-only (#1446): an available version shows, and links to Settings for the download', async () => {
+  installBridge({ status: 'available', version: '9.9.9', notifyOnly: true })
+  renderBadge()
+  const link = await screen.findByRole('link', { name: 'Version 9.9.9 available — open Settings for the download link' })
+  expect(link).toHaveAttribute('href', '/settings')
+})
+
+it('"available" without notify-only stays quiet (main never sends it)', async () => {
+  installBridge({ status: 'available', version: '9.9.9' })
+  const { container } = renderBadge()
+  await Promise.resolve()
+  expect(container).toBeEmptyDOMElement()
+})
+
 it('shows download progress while downloading', async () => {
   installBridge({ status: 'downloading', version: '9.9.9', percent: 62 })
   renderBadge()

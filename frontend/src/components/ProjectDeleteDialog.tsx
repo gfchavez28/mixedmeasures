@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { projectsApi, type Project } from '@/lib/api'
 import { deleteFailureSentence, projectContentsSentence } from '@/lib/project-lifecycle-copy'
 import { forgetCachedProjectPages } from '@/lib/project-cache'
+import { forgetBlindReveals } from '@/hooks/useBlindMode'
 
 /**
  * Deleting a project, from the project list (#1035 review §4 #2, #3, #10).
@@ -40,12 +41,16 @@ export default function ProjectDeleteDialog({
     },
     // Settled, not success: a delete the client stopped waiting for may still
     // have finished, and the list is how the researcher can tell.
-    onSettled: () => {
+    onSettled: (_result, _err, target) => {
       onClose()
       // #1206: ids are reused, so the next project created can take this one's
       // id and would open on its cached pages (measured: the deleted project's
       // name). Settled for the same reason as the list.
       forgetCachedProjectPages(queryClient)
+      // …and on its blind-mode reveals (#1771's review): the next project given this
+      // id would open revealed, with no reveal logged for it. A delete that did not
+      // finish only re-blinds the project — the safe direction.
+      forgetBlindReveals(target.id)
       queryClient.invalidateQueries({ queryKey: ['projects'] })
     },
   })

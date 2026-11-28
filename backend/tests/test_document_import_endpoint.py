@@ -110,6 +110,35 @@ def test_the_preview_and_the_import_carry_what_the_walk_reads(client):
     assert detail.json()["image_positions"] == [{"index": 0, "after_sequence_order": 3}]
 
 
+def test_the_blank_line_note_is_said_on_the_preview_and_not_after_the_import(client):
+    # #1832 (a) — CONFIRMED 2026-11-26f: the note that helps choose *By Blank Line* came back on
+    # Results as an amber ⚠ warning beside a successful import. A .txt always gives it (its
+    # paragraphs are already split on blank lines), so it is said on the preview and only there.
+    from app.services.document_import import BLANK_LINE_SAME_AS_PARAGRAPH
+
+    csrf = client.get("/api/auth/status").json()["user"]["csrf_token"]
+    headers = {"X-CSRF-Token": csrf}
+    pid = client.post("/api/projects", json={"name": "Notes"}, headers=headers).json()["id"]
+    body = b"First answer.\n\nSecond answer.\n"
+    form = {"segmentation_mode": "double_newline"}
+
+    preview = client.post(
+        f"/api/projects/{pid}/documents/upload-preview",
+        files={"file": ("answers.txt", body, "text/plain")}, data=form, headers=headers,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["warnings"] == [BLANK_LINE_SAME_AS_PARAGRAPH]
+
+    imported = client.post(
+        f"/api/projects/{pid}/documents/import",
+        files={"file": ("answers.txt", body, "text/plain")}, data=form, headers=headers,
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["error"] is None
+    assert imported.json()["segment_count"] == 2
+    assert imported.json()["warnings"] == []
+
+
 # ── #1372: a Word file that cannot be OPENED is refused in words, at both doors ──
 #
 # Eleven damaged shapes, MEASURED to answer 500 at both doors before the fix.

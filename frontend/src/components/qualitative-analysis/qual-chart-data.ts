@@ -249,6 +249,26 @@ function sortResponseCodes<T extends { id: number; name: string }>(
   })
 }
 
+/**
+ * #1757 AL-5 — the code axis of the GROUPED bar chart, through the same rule as every
+ * other qualitative chart (`orderCodeAxis` over `codeMagnitudes`, the whole selection's
+ * size — so a grouped bar and the ungrouped bar of the same codes rank them alike).
+ * `QualBarChart`'s grouped path drew `axis.drawn` in payload order and never read
+ * *Sort*, so every option moved nothing under a Group by.
+ */
+export function orderedDrawnCodes(
+  response: SourceFrequenciesResponse,
+  valueMode: QualValueMode,
+  denominatorMode: QualDenominatorMode,
+  sortOrder: QualSortOrder,
+  customOrder: number[],
+): SourceFrequenciesResponse['codes'] {
+  return sortResponseCodes(
+    codedShareAxis(response.codes, valueMode, denominatorMode).drawn, sortOrder, customOrder,
+    codeMagnitudes(response, valueMode, denominatorMode),
+  )
+}
+
 export function shapeQualHeatmapData(
   response: SourceFrequenciesResponse,
   valueMode: QualValueMode,

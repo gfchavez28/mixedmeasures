@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { PenLine, Pencil, Palette, ArrowRight, Plus, Trash2, Eye, EyeOff, FolderInput, LayoutGrid, MoveHorizontal, CircleDot, Columns2, Circle, type LucideIcon } from 'lucide-react'
 import { cn, getUnfocusedStyle } from '@/lib/utils'
+import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ColorSwatchPicker } from '@/components/ColorSwatchPicker'
@@ -358,6 +359,19 @@ export default function SpatialCanvas({
     }
     return map
   }, [allThemes])
+
+  // #1759 (AQ-28) — does any card DRAW a preview the *Previews* toggle would hide or show?
+  // A card draws `summary.previews` (a callout stat, or an untitled chart or memo, adds a
+  // material and no preview), its own, and a nested child's only while nesting is shown —
+  // so a nested section's previews need *Nested Themes* on, and that is its own reason.
+  const previewReason = useMemo((): string | null => {
+    const has = (id: number) => (themeContentSummaries.get(id)?.previews.length ?? 0) > 0
+    const nestedHas = (t: CanvasTheme) => (childrenMap.get(t.id) ?? []).some(c => has(c.id))
+    if (topLevelThemes.some(t => has(t.id) || (showNesting && nestedHas(t)))) return null
+    if (!showNesting && topLevelThemes.some(nestedHas)) return 'the sections with previews are nested — turn on Nested Themes'
+    return 'no section has a material to preview yet'
+  }, [topLevelThemes, childrenMap, themeContentSummaries, showNesting])
+  const anyPreviewToShow = previewReason == null
 
   // ── Auto-fit viewport on initial load ──────────────────────────────────
   const hasAutoFit = useRef(false)
@@ -1149,20 +1163,36 @@ export default function SpatialCanvas({
 
       {/* ── Spatial toolbar (top-left, floating) ────────────────────────── */}
       <div className="absolute top-3 left-3 flex gap-1 z-10" data-spatial-toolbar>
+        {/* #1759 (AQ-28) — *Previews*, not *Materials*: the page's toolbar has a *Materials*
+            button too (the drawer), and two controls of one name do different things. Its
+            name is its visible word now (it said "Materials" and announced "Toggle material
+            previews"). With no card holding a preview it says why rather than toggling
+            nothing (#754's persistent arm: adding a material is how it comes back). */}
         <button
           type="button"
           className={cn(
             'h-[30px] px-2.5 border rounded text-[11.5px] font-medium shadow-sm transition-colors flex items-center gap-1',
-            showContent
+            MODE_DISABLED_CLASS,
+            showContent && anyPreviewToShow
               ? 'border-[hsl(var(--mm-blue)/0.3)] bg-[hsl(var(--mm-blue)/0.08)] dark:bg-[hsl(var(--mm-blue)/0.15)] text-[hsl(var(--mm-blue-text))] dark:text-[hsl(var(--mm-blue)/0.8)]'
               : 'border-border bg-white dark:bg-mm-surface text-mm-text-faint',
           )}
-          onClick={() => setShowContent(prev => !prev)}
-          aria-pressed={showContent}
-          aria-label="Toggle material previews"
+          aria-pressed={anyPreviewToShow ? showContent : undefined}
+          {...modeDisabledProps<HTMLButtonElement>({
+            label: 'Previews',
+            blockedReason: previewReason,
+            onActivate: () => setShowContent(prev => !prev),
+          })}
         >
-          {showContent ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-          Materials
+          {showContent ? <Eye className="w-3 h-3" aria-hidden="true" /> : <EyeOff className="w-3 h-3" aria-hidden="true" />}
+          {/* The hover words sit on the label, not the button: a `title` beside the button's
+              `aria-label` becomes its description and repeats the name (#1261/#1287). */}
+          <span title={anyPreviewToShow
+            ? (showContent ? 'Hide material previews on the cards' : 'Show material previews on the cards')
+            : `Previews: ${previewReason}`}
+          >
+            Previews
+          </span>
         </button>
         <button
           type="button"

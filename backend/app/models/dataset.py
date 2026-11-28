@@ -67,6 +67,24 @@ CATEGORICAL_GROUPING_TYPES = frozenset({
     ColumnType.DEMOGRAPHIC,
 })
 
+# PARTICIPANT_PROFILE_TYPES — the types a linked participant's profile panel SHOWS
+# (#353): every non-text type a researcher has not opted out of. OPEN_TEXT (verbatim
+# comments) and SKIP (ignored at import) would clutter the panel, and IDENTIFIER is the
+# link itself. One set, two languages (#1762 DW-2): the server reads it in
+# `routers/participants.py`, and `lib/dataset-constants.ts::PARTICIPANT_PROFILE_TYPES`
+# decides where the Data view offers *Show in participant profile* — it was offered (ticked)
+# on an identifier column, which no profile shows. Held equal by
+# `tests/test_participant_profile_types.py`.
+PARTICIPANT_PROFILE_TYPES = frozenset({
+    ColumnType.ORDINAL,
+    ColumnType.NOMINAL,
+    ColumnType.BINARY,
+    ColumnType.MULTI_SELECT,
+    ColumnType.NUMERIC,
+    ColumnType.PERCENTAGE,
+    ColumnType.DEMOGRAPHIC,
+})
+
 # CROSSWALK_INELIGIBLE_TYPES — types that can never be an equivalence-group /
 # analysis-domain member (#556b). An EXCLUSION set, unlike the two above, because
 # what belongs in a variable group is "a measurement" — an open list — while what

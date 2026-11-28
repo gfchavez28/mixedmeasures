@@ -75,7 +75,8 @@ export function segmentHitPath(
       // Clip hit → the workbench ?clip= deep-link (D26).
       return `/projects/${projectId}/observations/${sourceId}?clip=${hit.id}`
     case 'document':
-      return `/projects/${projectId}/documents/${sourceId}`
+      // #1728 — the workbench opens at the passage (it reads `?segment=` now).
+      return `/projects/${projectId}/documents/${sourceId}?segment=${hit.id}`
     case 'conversation': {
       const params = new URLSearchParams({ segment: String(hit.id) })
       if (term) params.set('q', term)

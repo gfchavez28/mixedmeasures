@@ -94,11 +94,16 @@ export interface GroupStat {
 export interface TestResult {
   test_type: string
   statistic: number
-  df: number
+  /** Absent for Mann–Whitney's U, which has no degrees of freedom (#1735). */
+  df?: number | null
   df2: number | null
   p: number
   effect_size: number
   effect_size_type: string
+  /** #1782 — how the effect size was computed where its type alone does not say
+   *  (`pooled_sd` for Cohen's d). Read only through `lib/group-comparison-display.ts`;
+   *  absent from a server older than #1782, which then names no basis. */
+  effect_size_basis?: string | null
   effect_size_label: string | null
   omega_squared: number | null
   /** Classified from `omega_squared`. Use this whenever ω² is the number on

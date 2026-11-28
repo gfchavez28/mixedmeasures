@@ -18,6 +18,10 @@ import type { DatasetColumn } from '@/lib/api/datasets'
 const getFrequencies = vi.fn()
 const setMissingValues = vi.fn()
 const applyValueLabels = vi.fn()
+const bulkSetMissingValues = vi.fn()
+// Unstubbed by default: the sibling list then fails, as it did before this was
+// mocked, and the bulk offer stays hidden for every test that does not set it.
+const listColumns = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.reject(new Error('listColumns not stubbed')))
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return {
@@ -27,6 +31,11 @@ vi.mock('@/lib/api', async () => {
       getFrequencies: (...a: unknown[]) => getFrequencies(...a),
       setMissingValues: (...a: unknown[]) => setMissingValues(...a),
       applyValueLabels: (...a: unknown[]) => applyValueLabels(...a),
+      bulkSetMissingValues: (...a: unknown[]) => bulkSetMissingValues(...a),
+    },
+    datasetsApi: {
+      ...actual.datasetsApi,
+      listColumns: (...a: unknown[]) => listColumns(...a),
     },
   }
 })
@@ -686,5 +695,56 @@ describe('#963 Tier 3 — the dictionary editor waits for the responses it is bu
     // act this gate exists to prevent.
     expect(screen.queryByTestId('value-labels-section')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+  })
+})
+
+describe('the bulk missing-values offer (#1745)', () => {
+  afterEach(() => {
+    listColumns.mockReset()
+    bulkSetMissingValues.mockReset()
+  })
+
+  const sibling = (id: number, over: Partial<DatasetColumn> = {}): DatasetColumn => ({
+    ...BASE_COLUMN, id, column_code: `C${id}`, column_name: `q${id}`,
+    column_type: 'numeric', source: 'manual', ...over,
+  })
+
+  it('neither counts nor sends the participant table’s tool-maintained score columns', async () => {
+    getFrequencies.mockResolvedValue(FREQ(['1', '2', '99']))
+    listColumns.mockResolvedValue([
+      sibling(31, { column_type: 'ordinal', source: 'imported' }), // this column
+      sibling(40),
+      sibling(41),
+      sibling(99, { column_name: 'Fidelity (score)', source: 'managed' }),
+      sibling(100, { column_name: 'Fidelity (rated passages)', source: 'managed' }),
+      sibling(42, { source: 'computed' }),
+      sibling(43, { column_type: 'identifier' }),
+    ])
+    bulkSetMissingValues.mockImplementation(
+      (_p: number, _d: number, ids: number[]) => Promise.resolve({
+        applied: ids.map(id => ({
+          column_id: id, missing_values: [{ value: '99' }], nulled_rows: 0,
+          labelled_rows: 0, stripped_scale_points: 0, recovered_rows: 0,
+          recovered_values: [], recovered_unmapped: [], unmatched_rules: [],
+        })),
+        skipped: [], nulled_rows_total: 0, unmatched_everywhere: [],
+      }),
+    )
+    renderDialog({ ...BASE_COLUMN, source: 'imported' })
+
+    await screen.findByRole('tab', { name: 'These values' })
+    fireEvent.click(screen.getByRole('tab', { name: 'These values' }))
+    fireEvent.change(screen.getByLabelText('Missing value code for row 1'), {
+      target: { value: '99' },
+    })
+
+    // The two ordinary siblings, and nothing the server would skip.
+    const offer = await screen.findByRole('checkbox', { name: /Also apply these missing values/ })
+    expect(offer.closest('label')).toHaveTextContent(/the other 2 columns/)
+
+    fireEvent.click(offer)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(bulkSetMissingValues).toHaveBeenCalled())
+    expect(bulkSetMissingValues.mock.calls[0][2]).toEqual([31, 40, 41])
   })
 })

@@ -91,7 +91,7 @@ function descriptives(chartType: string, participantIds: number[]) {
   } as unknown as DescriptivesContentProps['qa']
   const props: DescriptivesContentProps = {
     qa, codes: [{ id: 601, is_active: true }],
-    hasQualSelection: true, hasCodeSelection: true, hasSourceSelection: true,
+    hasQualSelection: true, hasCodeSelection: true, hasSourceSelection: true, selectAllSources: null,
     conversationSourceCount: 2, descriptivesN: null,
     sourceFreqData: undefined, sourceFreqLoading: false,
     saturationData: { points: [], total_unique_codes: 0, total_sources: 0, category_level: false, ordering: 'import_date' } as unknown as DescriptivesContentProps['saturationData'],

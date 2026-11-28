@@ -10,15 +10,14 @@
 //   D7  a failed check/download is logged and swallowed. Offline is a NORMAL state
 //       for this audience (field researchers, air-gapped IRB machines); it must
 //       never surface an error dialog or throw into the main process.
-//   D9  Linux AppImage self-replace only works when the AppImage file is writable.
-//       Installed to /opt or on an immutable distro it is not — degrade to
-//       "unsupported" and let the UI point at the release page.
+//   D9  an installation that cannot be updated at all (a dev run, Linux not run from
+//       an AppImage) reports "unsupported" and the UI points at the release page.
 //   D10 the check is one HTTPS request to github.com carrying version + platform.
 //       It is user-controllable and defaults ON.
+//   #1446 a Linux AppImage is NOTIFY-ONLY (decided 2026-11-22): it checks and says a
+//       new version exists, and never downloads or replaces itself — see `updateMode`.
 
 'use strict'
-
-const path = require('node:path')
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000 // 4h (D3)
 
@@ -33,53 +32,26 @@ const STATUS = Object.freeze({
 })
 
 /**
- * Can this AppImage actually be replaced in place (D9)?
+ * Which kind of update this installation gets (#1446).
  *
- * The APPIMAGE env var is set by the AppImage runtime and holds the path of the
- * .AppImage file itself. Absent ⇒ not running from an AppImage (e.g. a distro
- * package or a dev run), which we also treat as non-updatable: replacing a file
- * we did not install is not ours to do.
- *
- * #554d — THE DIRECTORY IS THE ONE THAT MATTERS, and it was never checked.
- * electron-updater's `AppImageUpdater.doInstall` does exactly two things:
- *
- *     unlinkSync(appImageFile)                       // delete the running AppImage
- *     execFileSync('mv', ['-f', staged, destination]) // move the new one into place
- *
- * Both are operations on the CONTAINING DIRECTORY — POSIX `unlink` needs write+exec
- * on the parent dir and does not care about the file's own mode, and `mv` writes a
- * new entry into that same dir. So the original gate (W_OK on the FILE) tested
- * nearly the wrong thing: a user-owned AppImage sitting in a root-owned directory
- * reported `supported: true`, downloaded the update in full, and then threw EACCES
- * at `unlinkSync` on every quit — forever, invisibly (D7 swallows the error).
- *
- * We require BOTH bits. The dir check is the necessary one; the file check is kept
- * because it fails CLOSED in the sticky-dir case (`/tmp`-style +t, where you may
- * only unlink files you own) and because degrading to "unsupported" costs the user
- * nothing but a link to the release page.
+ * - `'install'` — macOS and Windows: download in the background, install on request or
+ *   at the next quit (D3). Each platform checks the download's code signature before it
+ *   runs (Squirrel.Mac's designated requirement; NSIS `verifyUpdateCodeSignature`).
+ * - `'notify'` — a Linux AppImage: check, and say that a new version exists, with a link
+ *   to the releases page. NEVER download or replace. electron-updater 6.8.10's
+ *   `AppImageUpdater` checks a downloaded AppImage only against a SHA-512 from the same
+ *   feed, then deletes the running file, moves the new one into place and runs it — so
+ *   the install rested on TLS alone (#1446). The developer decided on notify-only,
+ *   2026-11-22 (*"Yes making the linux app notify-only works"*), over a signature check.
+ *   A file's writability no longer matters, so a read-only AppImage (#554d) is notified too.
+ * - `'none'` — a dev run (electron-updater throws on an unpackaged app), or Linux not run
+ *   from an AppImage (no `APPIMAGE`, which the AppImage runtime sets): D9's "unsupported".
  */
-function appImageIsUpdatable({ env, fs }) {
-  const appImagePath = env && env.APPIMAGE
-  if (!appImagePath) return false
-  try {
-    fs.accessSync(appImagePath, fs.constants.W_OK)
-    fs.accessSync(path.dirname(appImagePath), fs.constants.W_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Can this installation update itself in place at all?
- *
- * Dev runs are excluded: electron-updater throws on an unpackaged app, and a dev
- * build has no signature to verify against.
- */
-function canAutoUpdate({ isPackaged, platform, env, fs }) {
-  if (!isPackaged) return false
-  if (platform === 'linux') return appImageIsUpdatable({ env, fs })
-  return platform === 'darwin' || platform === 'win32'
+function updateMode({ isPackaged, platform, env }) {
+  if (!isPackaged) return 'none'
+  if (platform === 'darwin' || platform === 'win32') return 'install'
+  if (platform === 'linux' && env && env.APPIMAGE) return 'notify'
+  return 'none'
 }
 
 /**
@@ -117,6 +89,7 @@ function writeAutoCheck(autoCheck, { configPath, fs, log = () => {} }) {
 function createUpdaterController({
   autoUpdater,
   supported,
+  notifyOnly = false,
   autoCheck,
   emit = () => {},
   log = () => {},
@@ -131,6 +104,9 @@ function createUpdaterController({
     message: null,
     autoCheck: Boolean(autoCheck),
     supported: Boolean(supported),
+    // #1446: the renderer says "download it from the releases page" instead of offering
+    // a restart, and the badge points at Settings with that sentence.
+    notifyOnly: Boolean(supported && notifyOnly),
   }
   let timer = null
 
@@ -139,7 +115,27 @@ function createUpdaterController({
     emit(state)
   }
 
-  if (supported) {
+  if (supported && state.notifyOnly) {
+    // #1446: check only. Both switches are set EXPLICITLY false — electron-updater's own
+    // default for `autoDownload` is true, so leaving it unset would download on the first
+    // check — and no download or install handler is wired, so nothing can reach
+    // DOWNLOADED and `install()` below can never run.
+    autoUpdater.autoDownload = false
+    autoUpdater.autoInstallOnAppQuit = false
+    autoUpdater.on('checking-for-update', () => setState({ status: STATUS.CHECKING, message: null }))
+    autoUpdater.on('update-available', (info) =>
+      setState({ status: STATUS.AVAILABLE, version: (info && info.version) || null, percent: 0 }),
+    )
+    autoUpdater.on('update-not-available', () => setState({ status: STATUS.IDLE, version: null, percent: 0 }))
+    autoUpdater.on('error', (err) => {
+      log(`updater: ${(err && err.message) || err}`)
+      setState({
+        status: STATUS.ERROR,
+        message: "Could not check for updates. If you're offline, that's fine — it will try again later.",
+        percent: 0,
+      })
+    })
+  } else if (supported) {
     // Background download (D3): the user is never blocked, and "Restart to update"
     // is instant because the bytes are already staged.
     autoUpdater.autoDownload = true
@@ -244,7 +240,8 @@ function createUpdaterController({
      * `before-quit` → stopBackend path runs and the backend shuts down properly (D4).
      */
     install() {
-      if (!supported || state.status !== STATUS.DOWNLOADED) return false
+      // #1446: a notify-only install never stages anything, and never installs.
+      if (!supported || state.notifyOnly || state.status !== STATUS.DOWNLOADED) return false
       autoUpdater.quitAndInstall()
       return true
     },
@@ -254,8 +251,7 @@ function createUpdaterController({
 module.exports = {
   CHECK_INTERVAL_MS,
   STATUS,
-  appImageIsUpdatable,
-  canAutoUpdate,
+  updateMode,
   readAutoCheck,
   writeAutoCheck,
   createUpdaterController,

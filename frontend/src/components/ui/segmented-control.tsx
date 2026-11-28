@@ -1,4 +1,4 @@
-import { useCallback, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { SELECTED_TINT, SELECTED_TEXT, SELECTED_RING } from '@/lib/selection'
 
 interface SegmentedControlProps<T extends string> {
@@ -18,6 +18,21 @@ export default function SegmentedControl<T extends string>({
   idPrefix = 'seg',
 }: SegmentedControlProps<T>) {
   const activeIndex = options.findIndex(o => o.value === value)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  // #1838 — focus follows the SELECTED tab, moved in an effect after the commit. The key
+  // handler used to focus the new tab in a frame that read the event's `currentTarget`, which
+  // React has set to null by then: the frame threw and focus stayed on the tab you left.
+  // Keyed on `value`, so focus moves only once the parent has accepted the change (a refused
+  // change leaves focus where it is), and only while focus is already inside this tablist, so
+  // a change made from elsewhere never pulls focus here.
+  useEffect(() => {
+    const list = listRef.current
+    if (!list || !list.contains(document.activeElement)) return
+    const selected = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find(btn => btn.dataset.seg === value)
+    if (selected && selected !== document.activeElement) selected.focus()
+  }, [value])
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const idx = options.findIndex(o => o.value === value)
@@ -34,17 +49,12 @@ export default function SegmentedControl<T extends string>({
     if (next != null) {
       e.preventDefault()
       onChange(options[next].value)
-      requestAnimationFrame(() => {
-        const btn = (e.currentTarget as HTMLElement).querySelector(
-          `[data-seg="${options[next!].value}"]`
-        ) as HTMLButtonElement | null
-        btn?.focus()
-      })
     }
   }, [options, value, onChange])
 
   return (
     <div
+      ref={listRef}
       className="inline-flex rounded-md border bg-mm-bg p-0.5 relative"
       role="tablist"
       aria-label={ariaLabel}

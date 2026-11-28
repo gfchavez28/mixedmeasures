@@ -49,10 +49,18 @@ import type { CoderLens } from '@/lib/coder-color'
  * "Remove code Bob theme" button. Unlike the *By Code* lists (D102's server flag), every payload
  * here names each application's coder, so the client lens can narrow it.
  */
+/** #1758 (AL-17) — By Source with no code ticked in the Lens. */
+export const BY_SOURCE_NO_CODES_TICKED = 'No codes are ticked in the Lens. Tick codes to show them on these passages.'
+
 function shownCodeIds(
   details: readonly CodeApplicationIdentity[], lens: CoderLens | null, asBefore: number[],
+  lensCodeIds: ReadonlySet<number>,
 ): number[] {
-  return lens ? distinctVisibleCodeIds(details, lens) : asBefore
+  const shown = lens ? distinctVisibleCodeIds(details, lens) : asBefore
+  // #1758 (AL-17): and only the codes ticked in the Lens — the Content tab's rule (nothing
+  // ticked shows nothing, as *By Code* lists nothing). The chips and the focus dimming follow
+  // it; a passage's add list still reads every application (`viewer.applications`, #1592).
+  return shown.filter(id => lensCodeIds.has(id))
 }
 
 interface ContentBySourceProps {
@@ -87,6 +95,12 @@ interface ContentBySourceProps {
    * — that hide set names only the ACTIVE roster, so an archived colleague's chips showed.
    */
   coderLens: CoderLens | null
+  /**
+   * #1758 (AL-17) — the codes ticked in the Lens: a passage's chips (and the focus dimming) show
+   * only these, as *By Code* lists only these. REQUIRED, so a mount decides it; the page passes
+   * its selection (empty = none, the Content tab's rule).
+   */
+  lensCodeIds: ReadonlySet<number>
   /**
    * #1592 — the viewer's coder id (`useAuth().user.id`). REQUIRED: a chip here shows a
    * distinct code, so its *Remove code* acts only when the viewer applied that code (the
@@ -128,6 +142,7 @@ export default function ContentBySource({
   onFocusCode,
   onCodeChange,
   coderLens,
+  lensCodeIds,
   viewerId,
   blind,
   onReveal,
@@ -309,6 +324,12 @@ export default function ContentBySource({
         Blind mode is on — each passage shows only your own codes. The coded counts include every coder.
       </BlindScopeNotice>
 
+      {/* #1758 (AL-17): with nothing ticked no passage shows a code — say why, or the source
+          reads as uncoded beside its own "N coded". */}
+      {lensCodeIds.size === 0 && (
+        <p className="text-xs text-mm-text-muted">{BY_SOURCE_NO_CODES_TICKED}</p>
+      )}
+
       {parsedSource.type === 'conversation' ? (
         <ConversationReader
           projectId={projectId}
@@ -324,6 +345,7 @@ export default function ContentBySource({
           onFocusCode={onFocusCode}
           onCodeChange={onCodeChange}
           coderLens={coderLens}
+          lensCodeIds={lensCodeIds}
           viewerId={viewerId}
         />
       ) : parsedSource.type === 'document' ? (
@@ -340,6 +362,7 @@ export default function ContentBySource({
           onFocusCode={onFocusCode}
           onCodeChange={onCodeChange}
           coderLens={coderLens}
+          lensCodeIds={lensCodeIds}
           viewerId={viewerId}
         />
       ) : parsedSource.type === 'observation' ? (
@@ -356,6 +379,7 @@ export default function ContentBySource({
           onFocusCode={onFocusCode}
           onCodeChange={onCodeChange}
           coderLens={coderLens}
+          lensCodeIds={lensCodeIds}
           viewerId={viewerId}
         />
       ) : (
@@ -372,6 +396,7 @@ export default function ContentBySource({
           onFocusCode={onFocusCode}
           onCodeChange={onCodeChange}
           coderLens={coderLens}
+          lensCodeIds={lensCodeIds}
           viewerId={viewerId}
         />
       )}
@@ -396,6 +421,7 @@ function ConversationReader({
   onFocusCode,
   onCodeChange,
   coderLens,
+  lensCodeIds,
   viewerId,
 }: {
   projectId: number
@@ -411,6 +437,7 @@ function ConversationReader({
   onFocusCode?: (codeId: number) => void
   onCodeChange?: () => void
   coderLens: CoderLens | null
+  lensCodeIds: ReadonlySet<number>
   viewerId: number | null
 }) {
   const segmentsQuery = useQuery({
@@ -465,7 +492,7 @@ function ConversationReader({
 
       <div className="border rounded-lg overflow-hidden divide-y divide-mm-border-subtle bg-mm-surface">
         {segments.map((seg, idx) => {
-          const shown = shownCodeIds(seg.applied_code_details, coderLens, seg.applied_codes)
+          const shown = shownCodeIds(seg.applied_code_details, coderLens, seg.applied_codes, lensCodeIds)
           const isFocused = focusedCodeId == null || shown.includes(focusedCodeId)
           return (
           <div
@@ -571,6 +598,7 @@ function DocumentReader({
   onFocusCode,
   onCodeChange,
   coderLens,
+  lensCodeIds,
   viewerId,
 }: {
   projectId: number
@@ -585,6 +613,7 @@ function DocumentReader({
   onFocusCode?: (codeId: number) => void
   onCodeChange?: () => void
   coderLens: CoderLens | null
+  lensCodeIds: ReadonlySet<number>
   viewerId: number | null
 }) {
   const documentQuery = useQuery({
@@ -642,7 +671,7 @@ function DocumentReader({
           // Distinct codes (per-coder rows collapse): one chip per code (#441).
           const appliedCodeIds = shownCodeIds(
             seg.codes.map(c => ({ code_id: c.id, user_id: c.user_id })), coderLens,
-            [...new Set(seg.codes.map(c => c.id))],
+            [...new Set(seg.codes.map(c => c.id))], lensCodeIds,
           )
           const isFocused = focusedCodeId == null || appliedCodeIds.includes(focusedCodeId)
           return (
@@ -722,6 +751,7 @@ function CommentColumnReader({
   onFocusCode,
   onCodeChange,
   coderLens,
+  lensCodeIds,
   viewerId,
 }: {
   projectId: number
@@ -736,6 +766,7 @@ function CommentColumnReader({
   onFocusCode?: (codeId: number) => void
   onCodeChange?: () => void
   coderLens: CoderLens | null
+  lensCodeIds: ReadonlySet<number>
   viewerId: number | null
 }) {
   /**
@@ -822,7 +853,7 @@ function CommentColumnReader({
           </div>
         ) : (
           comments.map(comment => {
-            const shown = shownCodeIds(comment.applied_code_details ?? [], coderLens, comment.applied_code_ids ?? [])
+            const shown = shownCodeIds(comment.applied_code_details ?? [], coderLens, comment.applied_code_ids ?? [], lensCodeIds)
             const isFocused = focusedCodeId == null || shown.includes(focusedCodeId)
             return (
             <div
@@ -929,6 +960,7 @@ function ObservationReader({
   onFocusCode,
   onCodeChange,
   coderLens,
+  lensCodeIds,
   viewerId,
 }: {
   projectId: number
@@ -943,6 +975,7 @@ function ObservationReader({
   onFocusCode?: (codeId: number) => void
   onCodeChange?: () => void
   coderLens: CoderLens | null
+  lensCodeIds: ReadonlySet<number>
   viewerId: number | null
 }) {
   const clipsQuery = useQuery({
@@ -989,7 +1022,7 @@ function ObservationReader({
       <div className="border rounded-lg overflow-hidden divide-y divide-mm-border-subtle bg-mm-surface">
         {clips.map((clip) => {
           // Distinct codes (per-coder rows collapse): one chip per code (#441).
-          const appliedCodeIds = shownCodeIds(clip.applied_code_details, coderLens, [...new Set(clip.applied_codes)])
+          const appliedCodeIds = shownCodeIds(clip.applied_code_details, coderLens, [...new Set(clip.applied_codes)], lensCodeIds)
           const isFocused = focusedCodeId == null || appliedCodeIds.includes(focusedCodeId)
           const timecode = clip.start_time === clip.end_time
             ? formatTimecode(clip.start_time)

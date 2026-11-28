@@ -6,6 +6,8 @@ import type { CodedSegmentsParams, QualCsvParams } from '@/lib/qual-comparison'
 // Export options type
 export interface ExportOptions {
   coded_data?: boolean
+  /** #1813 (e): the *Ratings* sheet — `include_ratings`, which the route read and nothing sent. */
+  ratings?: boolean
   matrix?: boolean
   cooccurrence?: boolean
   codebook?: boolean

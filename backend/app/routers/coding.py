@@ -44,6 +44,28 @@ from .helpers import _get_project_or_404, _verify_segment_ownership, _verify_con
 router = APIRouter(prefix="/api", tags=["coding"])
 
 
+HIDDEN_SEGMENT_CODING_MESSAGE = (
+    "This passage has been merged or split, so it is not shown and cannot be coded. "
+    "Code the passage shown in its place."
+)
+
+
+def _refuse_hidden_segment(segment: Segment) -> None:
+    """#1819 — no coding is written onto, or taken off, a passage a merge or split HID.
+
+    A hidden passage (`merged_into_id` or `split_into_id` set — `visible_segment_filter`'s
+    rule) is on no workbench, so a coding there is one nobody can see: measured 2026-11-26f, a
+    note on a merged-away turn selected that turn, and a chord then coded it unseen. Its own
+    codings are kept — the merge's or split's undo brings them back — so a REMOVE is refused
+    too (a chord on a hidden turn that already holds the code would take it off unseen), and so
+    is a rating or a code-set choice. 409: the request conflicts with what the passage now is
+    (`segment_operations._refuse_undo_of_hidden`'s shape). Every segment-coding door asks it;
+    `bulk_code` fails a hidden id like a missing one. Guard: `test_hidden_segment_coding_1819.py`.
+    """
+    if segment.merged_into_id is not None or segment.split_into_id is not None:
+        raise HTTPException(status_code=409, detail=HIDDEN_SEGMENT_CODING_MESSAGE)
+
+
 def _get_segment_project_id(db: Session, segment: Segment) -> int | None:
     """Get project_id for a segment via its parent (conversation, document, or
     observation).
@@ -138,6 +160,7 @@ async def apply_code(
     """Apply a code to a segment. Target: <50ms response time."""
     # Verify ownership and that segment exists
     segment = _verify_segment_ownership(db, segment_id, user.id)
+    _refuse_hidden_segment(segment)  # #1819
 
     code = db.query(Code).filter(Code.id == code_id).first()
     if not code:
@@ -337,6 +360,7 @@ def set_segment_code_set_selection(
     direct-call test must therefore NOT wrap it in `asyncio.run`.
     """
     segment = _verify_segment_ownership(db, segment_id, user.id)
+    _refuse_hidden_segment(segment)  # #1819
     project_id = _get_segment_project_id(db, segment)
     if not project_id:
         raise HTTPException(status_code=400, detail="Segment is not in a project")
@@ -410,6 +434,7 @@ def set_code_magnitude(
     ⚠️ `magnitude: null` UNRATES. It does not write 0.
     """
     segment = _verify_segment_ownership(db, segment_id, user.id)
+    _refuse_hidden_segment(segment)  # #1819
 
     code = db.query(Code).filter(Code.id == code_id).first()
     if not code:
@@ -527,6 +552,7 @@ async def remove_code(
 ):
     """Remove a code from a segment."""
     segment = _verify_segment_ownership(db, segment_id, user.id)
+    _refuse_hidden_segment(segment)  # #1819
 
     # Verify segment and code belong to the same project
     code = db.query(Code).filter(Code.id == code_id).first()
@@ -631,7 +657,11 @@ async def bulk_code(
     segments = project_scoped_segments(
         db.query(Segment), code.project_id
     ).filter(Segment.id.in_(requested_ids)).all()
-    segment_map = {s.id: s for s in segments}
+    # #1819 — a passage a merge or split hid fails like a missing one (`_refuse_hidden_segment`'s
+    # rule). Judged here, not in the query, so the read's plan is the one it always had.
+    segment_map = {
+        s.id: s for s in segments if s.merged_into_id is None and s.split_into_id is None
+    }
 
     # Batch check existing code applications by THIS coder (per-coder dedup;
     # #J2-1b — "have *I* applied this?", not "has anyone?").

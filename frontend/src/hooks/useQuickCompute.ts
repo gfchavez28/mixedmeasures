@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { metricsApi, QuickComputeRequest, MetricDefinitionResponse } from '../lib/api'
 import { coderIdsField } from '../lib/analysis-scope'
+import { metricTypeTakesGrouping } from '../lib/chart-data'
 
 const DEBOUNCE_MS = 300
 
@@ -90,13 +91,16 @@ export function useQuickCompute(projectId: number): UseQuickComputeReturn {
         ...domainIds.map(id => ({ source_type: 'dataset_domain' as const, source_id: id })),
       ]
 
+      // #1757 AQ-15: a metric type that cannot be grouped is never SENT a grouping —
+      // the server refuses it, and with no chart the page could not clear it.
+      const grouped = metricTypeTakesGrouping(metricType)
       const request: QuickComputeRequest = {
         sources,
         metric_type: metricType,
         config: config || {},
-        grouping_column_id: groupingColumnId ?? null,
-        grouping_column_id_2: groupingColumnId2 ?? null,
-        grouping_mode: groupingMode ?? null,
+        grouping_column_id: grouped ? (groupingColumnId ?? null) : null,
+        grouping_column_id_2: grouped ? (groupingColumnId2 ?? null) : null,
+        grouping_mode: grouped ? (groupingMode ?? null) : null,
         exclude_values: excludeValues ?? null,
         decompose: decompose || undefined,
         ...coderIdsField(coderIds ?? null),

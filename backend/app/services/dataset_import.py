@@ -754,7 +754,7 @@ def _strip_bom(text: str) -> str:
 def _csv_lines(text: str) -> Iterator[str]:
     """Yield ``text`` one line at a time, without a copy of the whole file.
 
-    \ud83d\udd34 **`io.StringIO(text)` stores its buffer as UCS-4 \u2014 MEASURED at exactly
+    🔴 **`io.StringIO(text)` stores its buffer as UCS-4 — MEASURED at exactly
     4.00 bytes per character**, whatever compact representation the source
     string has. So `csv.reader(io.StringIO(text))` on a 36 MB file allocates
     **144 MB** before a single row is read and holds it for the whole parse, and
@@ -1070,6 +1070,23 @@ class CsvRecords:
 # at the top of this file) so the many existing importers (grouping,
 # code_analysis, computed_columns, data_quality, export_r, …) are unchanged;
 # slab 2 migrates call sites to the column-aware predicate.
+
+
+def default_column_code(sequence_order: int) -> str:
+    """The code the import gives a column whose file brought none: ``C001``…
+
+    The ONE spelling (#1779): the datasets workbook asks it to tell a code the
+    researcher's file brought (a LimeSurvey ``G01Q03``) from the importer's own
+    numbering, which is no name and does not head a data sheet.
+    """
+    return f"C{sequence_order + 1:03d}"
+
+
+def is_importer_numbering(code: str | None, sequence_order: int) -> bool:
+    """Whether ``code`` is the number the import gave this column's POSITION —
+    today's ``C001``, or the ``Q001`` it wrote before ``c5d95b81`` (2026-04-28,
+    pre-1.0), which nothing migrated (#1779)."""
+    return code in (default_column_code(sequence_order), f"Q{sequence_order + 1:03d}")
 
 
 # -- LimeSurvey header parsing ------------------------------------------------
@@ -1841,6 +1858,63 @@ class DatasetTooLargeError(ValueError):
     """
 
 
+# Said of the REQUEST, which may skip every column or name none at all (an API
+# caller's `column_configs: []`) — so not the wizard's "Every column is skipped",
+# which the page says in its own words before it ever sends one.
+NOTHING_TO_IMPORT_MESSAGE = (
+    "No column is set to be imported, so there is nothing to import. Keep at least one column."
+)
+
+
+class NothingToImportError(ValueError):
+    """Refused: every column of the file is skipped (#1763 IW-11).
+
+    The import used to create a dataset of N records and no variables. A
+    DISTINCT type for #797's reason (`LinkColumnError` below): the endpoint's
+    generic arm would say *"Check the file format"* about a file that is fine.
+    The wizard refuses first, with the same words; this is the operation's own
+    guard for a caller that skips the wizard (#589).
+    """
+
+
+class LinkColumnError(ValueError):
+    """Refused: the column chosen to link records to participants is not an
+    imported Identifier column (#1753).
+
+    ⚠️ A DISTINCT type for #797's reason, one door over: the import endpoint
+    turns a bare `ValueError` into *"Import failed. Check the file format and
+    column configuration."* — about a file that is fine. Its message names the
+    column and the ways out, and the router shows it verbatim. Subclasses
+    `ValueError`, so every caller that already caught the refusal still does.
+    """
+
+
+def _link_column_refusal(link_col: DatasetColumn | None, *, labelled: bool) -> str:
+    """The sentence for a link column the import cannot link by.
+
+    ``labelled`` = the column's config authored value labels (`cells_are_codes`),
+    the one way the wizard reached this — the sentence names that cause only
+    when it is the cause.
+    """
+    if link_col is None:
+        return (
+            "The column chosen to link records to participants is not being "
+            "imported. Choose an Identifier column to link by, or turn linking off."
+        )
+    label = link_col.column_name or link_col.column_text
+    kind = link_col.column_type.value.replace("_", " ")
+    if labelled:
+        return (
+            f"“{label}” is chosen to link records to participants, but its value "
+            f"labels made it {kind}, not Identifier. Remove its value labels and "
+            f"set it back to Identifier, or turn linking off."
+        )
+    return (
+        f"“{label}” is chosen to link records to participants, but it is set "
+        f"to {kind}, not Identifier. Set it to Identifier, or turn linking off."
+    )
+
+
 # 🔴 **The remedy sentence, shared by both cap messages, and it no longer names
 # the wizard (#973 defect 1).** Both used to say *"Importing fewer columns — the
 # wizard can skip any you don't need"*, and **a researcher shown either message
@@ -1996,6 +2070,16 @@ def _open_xlsx(content: bytes):
 
     from openpyxl import load_workbook
     from openpyxl.utils.exceptions import InvalidFileException
+
+    from .archive_safety import MAX_WORKBOOK_PART_BYTES, oversized_part, oversized_part_sentence
+
+    # #1724: openpyxl holds a whole cell's text, and a whole shared-strings part, in
+    # memory — so each part's declared size is asked before it sees the bytes.
+    found = oversized_part(content, limit=MAX_WORKBOOK_PART_BYTES)
+    if found is not None:
+        raise XlsxImportError(
+            oversized_part_sentence("Excel file", found, MAX_WORKBOOK_PART_BYTES)
+        )
 
     try:
         return load_workbook(_io.BytesIO(content), read_only=True, data_only=True)
@@ -2635,6 +2719,15 @@ def import_dataset_csv(
         values_created, recognized_missing_*, participant_link_report
         (None unless linking ran), overlong_records (#985).
     """
+    # #1763 IW-11: a column is created only from a config that is not skipped
+    # (step 2 below), so with none there would be records and no variables.
+    # Asked first: it reads only the configs, so the file is never scanned for it.
+    if not any(
+        not cfg.get("skip") and cfg.get("column_type") != ColumnType.SKIP.value
+        for cfg in column_configs
+    ):
+        raise NothingToImportError(NOTHING_TO_IMPORT_MESSAGE)
+
     text = _strip_bom(file_contents)
     headers = CsvRecords(text).header
     # #799: ONE streaming pass instead of a retained row list — see
@@ -2731,7 +2824,7 @@ def import_dataset_csv(
 
         column = DatasetColumn(
             dataset_id=dataset.id,
-            column_code=cfg.get("column_code") or f"C{seq + 1:03d}",
+            column_code=cfg.get("column_code") or default_column_code(seq),
             column_name=cfg.get("column_name"),
             group_code=cfg.get("group_code"),
             group_label=cfg.get("group_label"),
@@ -3018,9 +3111,11 @@ def import_dataset_csv(
     if participant_link_column_index is not None:
         link_col = columns.get(participant_link_column_index)
         if link_col is None or link_col.column_type != ColumnType.IDENTIFIER:
-            raise ValueError(
-                "participant_link_column_index must reference a non-skipped identifier column"
-            )
+            # #1753: named, and shown verbatim by the router.
+            raise LinkColumnError(_link_column_refusal(
+                link_col,
+                labelled=bool(cfg_by_idx.get(participant_link_column_index, {}).get("cells_are_codes")),
+            ))
         # Function-level import, kept from when participant_linking imported _is_na
         # from this module (it no longer does — #592 moved that to missing_values).
         # One apply inside this import's own transaction (#1054: `commit_every`

@@ -23,7 +23,8 @@ const PANEL = stripComments(readFileSync(
 
 describe('the Relationships tab’s co-occurrence wiring', () => {
   it('builds the figure’s request with the one exact-selection builder', () => {
-    expect(SRC).toMatch(/const cooccurrenceParams[^=]*=\s*useMemo\(\(\)\s*=>\s*cooccurrenceFilterParams\(filterParams,/)
+    // #1758 (AL-4): over `filterParams` plus the Lens's ticked codes, through the one rule.
+    expect(SRC).toMatch(/const cooccurrenceParams[^=]*=\s*useMemo\(\(\)\s*=>\s*cooccurrenceFilterParams\(\s*\{\s*\.\.\.filterParams,\s*code_ids:\s*cooccurrenceCodeIds\(qa\.selectedCodeIds\)\s*\},/)
   })
 
   it('hands that request — not filterParams — to the figure', () => {

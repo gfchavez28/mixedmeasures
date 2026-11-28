@@ -111,3 +111,39 @@ describe('#1035 — the delete confirmation', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('A restore is running.', { duration: 10_000 }))
   })
 })
+
+/**
+ * #1771's review — project ids are reused, so a deleted project's blind-mode reveals would open
+ * the NEXT project given its id revealed, with no reveal logged for it. Every coder's flag for
+ * this id goes; another project's — id 40 shares the first digit — stays.
+ */
+describe('#1771 — a deleted project takes its blind-mode reveals with it', () => {
+  const KEPT = ['mm-blind-revealed-40-1', 'mm-blind-revealed-14-1', 'mm-theme']
+  const seed = () => {
+    localStorage.clear()
+    for (const k of ['mm-blind-revealed-4-1', 'mm-blind-revealed-4-2', ...KEPT]) localStorage.setItem(k, '1')
+  }
+  const blindKeys = () => {
+    const out: string[] = []
+    for (let i = 0; i < localStorage.length; i++) out.push(localStorage.key(i)!)
+    return out.sort()
+  }
+
+  it('on a finished delete', async () => {
+    seed()
+    api.del.mockResolvedValue(undefined)
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalled())
+    expect(blindKeys()).toEqual([...KEPT].sort())
+  })
+
+  it('on a delete with no answer too — it may have finished', async () => {
+    seed()
+    api.del.mockRejectedValue(new TypeError('Failed to fetch'))
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(blindKeys()).toEqual([...KEPT].sort())
+  })
+})

@@ -14,16 +14,40 @@ import { SRC_DIR } from '@/test-support/source-tree'
 import {
   asLayerScope,
   availableLayerScopes,
+  blindNoticeApplies,
   effectiveLayerScope,
   isMachineCoder,
   LAYER_SCOPES,
   LAYER_SCOPE_META,
   layerScopeLabel,
   MACHINE_CODER_TYPE,
+  offeredLayerScopes,
   rosterHasMachineCoders,
   showLayerPicker,
+  withheldCoderScope,
   type LayerScope,
 } from './coding-layers'
+
+describe('#1791 — offeredLayerScopes keeps the saved layer while its own list has not answered', () => {
+  const none = { consensusAvailable: false, hasMachineCoders: false }
+  const unanswered = { consensus: false, machine: false }
+  const answered = { consensus: true, machine: true }
+
+  it('a saved Consensus layer is offered (in order) while its status is out', () => {
+    expect(offeredLayerScopes('consensus', none, unanswered)).toEqual(['human', 'consensus'])
+    expect(offeredLayerScopes('consensus', { consensusAvailable: false, hasMachineCoders: true }, unanswered))
+      .toEqual(['human', 'consensus', 'machine'])
+  })
+
+  it('once ANSWERED unavailable it is no longer offered (the page resets it)', () => {
+    expect(offeredLayerScopes('consensus', none, answered)).toEqual(['human'])
+  })
+
+  it('the default layer adds nothing, and an unanswered OTHER layer is not offered', () => {
+    expect(offeredLayerScopes('human', none, unanswered)).toEqual(['human'])
+    expect(offeredLayerScopes('consensus', none, { consensus: false, machine: false })).not.toContain('machine')
+  })
+})
 
 // `coder_type` stated EXPLICITLY as undefined: that is the shape a payload from a
 // server predating the field has, and it is the case `isMachineCoder` must read as
@@ -183,5 +207,31 @@ describe('effectiveLayerScope (#1038 g)', () => {
     expect(panel).toMatch(/const layerScope: LayerScope = effectiveLayerScope\(layerScopePref, layerAvailability\)/)
     expect(panel).toMatch(/hasMachineCoders: projectKinds\.hasMachine/)
     expect(panel).not.toMatch(/rosterHasMachineCoders/)
+  })
+})
+
+describe('#1814 — whose coding a withholding page asks for, per layer', () => {
+  it('Machine: the project’s models; the viewer while they are unknown or there are none', () => {
+    expect(withheldCoderScope('machine', 1, [3, 4])).toEqual([3, 4])
+    expect(withheldCoderScope('machine', 1, null)).toEqual([1])   // coverage unanswered: fail closed
+    expect(withheldCoderScope('machine', 1, [])).toEqual([1])     // no model coded this project
+  })
+
+  it('people’s coding and Consensus: the viewer alone, models or not', () => {
+    expect(withheldCoderScope('human', 1, [3])).toEqual([1])
+    expect(withheldCoderScope('consensus', 1, [3])).toEqual([1])
+  })
+
+  it('an unknown viewer has no scope — except the models under Machine, which name no person', () => {
+    expect(withheldCoderScope('human', null, [3])).toBeNull()
+    expect(withheldCoderScope('machine', null, null)).toBeNull()
+    expect(withheldCoderScope('machine', null, [3])).toEqual([3])
+  })
+
+  it('the “only your own coding” notice is true on the people’s layer alone', () => {
+    expect(blindNoticeApplies(true, 'human')).toBe(true)
+    expect(blindNoticeApplies(true, 'consensus')).toBe(false)
+    expect(blindNoticeApplies(true, 'machine')).toBe(false)
+    expect(blindNoticeApplies(false, 'human')).toBe(false)
   })
 })

@@ -339,8 +339,10 @@ def apply_sav_metadata(
     entry, leaving the midpoint with no number; that was the ranking, now fixed.)
 
     Identity: the SPSS variable NAME is a name, so it lands in
-    ``suggested_column_name`` (which the R export uses as its identifier
-    fallback), and the variable LABEL — the human-readable question — becomes
+    ``suggested_column_name`` (which heads the datasets workbook's column since
+    #1779; the R export reaches it only for a column with NO code, which an
+    import never leaves, so it names the variable ``c003`` — #1784), and the
+    variable LABEL — the human-readable question — becomes
     ``suggested_column_text``. Overwriting the text without keeping the name
     would lose "satisfied" entirely, leaving only an auto-assigned "C003".
     """

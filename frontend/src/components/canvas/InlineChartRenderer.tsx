@@ -35,6 +35,10 @@ import {
   shapeDumbbellRows,
   computeDumbbellChartN,
   shapeSummaryStats,
+  parseCategoryOrder,
+  effectiveCategoryOrder,
+  selectionHasOrderedScale,
+  type CategoryOrder,
 } from '@/lib/chart-data'
 import HorizontalBarChart from '@/components/charts/HorizontalBarChart'
 import GroupedScalarBarChart from '@/components/charts/GroupedScalarBarChart'
@@ -77,6 +81,7 @@ import { isQualitativeMaterialConfig } from '@/lib/material-kind'
 import { describeUnavailable } from '@/lib/comparison-unavailable'
 import { useAnalysisScope } from '@/hooks/useAnalysisScope'
 import { coderIdsField, ratingsViewerField } from '@/lib/analysis-scope'
+import { COOCCURRENCE_EMBED_ONE_CODE } from '@/lib/qual-comparison'
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -347,6 +352,33 @@ export default function InlineChartRenderer({
   )
   const chartType = configChartType ?? detectedChartType
 
+  // #1813 (c) — *Category order* as the page DRAWS it, not only as the material saved it: a
+  // chart saved with *Most common first* on a nominal variable stands down to Natural once a
+  // variable it reads has an order of its own (retyped to ordinal, say), by the page's own rule
+  // (`selectionHasOrderedScale` + `effectiveCategoryOrder`). The variable types are asked only
+  // when that choice was saved — the same key and staleTime as `ChartEmbedView`'s read, so it is
+  // one fetch per canvas — and while they are unknown the chart waits; if they cannot be read it
+  // draws Natural, the order that never scrambles a scale.
+  const savedCategoryOrder = parseCategoryOrder(content.scaleOrder)
+  const asksVariableTypes = hasSelection && savedCategoryOrder === 'count_desc'
+  const { data: analysisColumns, isError: variableTypesFailed } = useQuery({
+    queryKey: ['analysis-columns', projectId],
+    queryFn: () => metricsApi.analysisColumns(projectId),
+    enabled: asksVariableTypes,
+    staleTime: 60_000,
+  })
+  const variableTypesPending = asksVariableTypes && !analysisColumns && !variableTypesFailed
+  const categoryOrder = useMemo<CategoryOrder>(() => {
+    if (savedCategoryOrder !== 'count_desc') return savedCategoryOrder
+    const ordered = analysisColumns
+      ? selectionHasOrderedScale(
+        analysisColumns.datasets.flatMap(d => d.columns),
+        new Set(params.columnIds), new Set(params.domainIds),
+      )
+      : true
+    return effectiveCategoryOrder(savedCategoryOrder, { selectionHasOrderedScale: ordered, chartType })
+  }, [savedCategoryOrder, analysisColumns, params.columnIds, params.domainIds, chartType])
+
   const formatting = useMemo(() => extractFormatting(content), [content])
 
   // ── Shared chrome ───────────────────────────────────────────────────────
@@ -425,17 +457,25 @@ export default function InlineChartRenderer({
       return notice(
         isComparison
           ? 'This comparison has no grouping variable selected.'
-          : 'This chart has no codes or sources selected.',
+          // #1758 (review): a co-occurrence saved since #1758 counts its codes, and holds one
+          // (a code deleted since) — the one way this kind can lack what it needs.
+          : kind === 'cooccurrence'
+            ? COOCCURRENCE_EMBED_ONE_CODE
+            : 'This chart has no codes or sources selected.',
       )
     }
 
     if (kind === 'saturation') {
       if (saturationLoading) return spinner
       if (saturationError || !qualSaturation) return notice('Chart unavailable')
-      // Deliberately no N: the analysis view's saturation chart shows none
-      // either, because the N it displays comes from the source-frequencies
-      // payload and that query is disabled for this chart type.
-      return frame(<QualChartRouter projectId={projectId} params={qualParams} formatting={formatting} saturation={qualSaturation} />)
+      // #1756: the sources the curve walked, as the analysis view states it.
+      // (This said "deliberately no N" because the analysis view's came from
+      // the source-frequencies payload, disabled for this chart type — but a
+      // disabled query still served the previous chart's cached count there.)
+      return frame(
+        <QualChartRouter projectId={projectId} params={qualParams} formatting={formatting} saturation={qualSaturation} />,
+        qualParams.showChartN ? qualSaturation.total_sources : null,
+      )
     }
 
     if (isComparison) {
@@ -536,7 +576,7 @@ export default function InlineChartRenderer({
   // ── Quantitative branch ─────────────────────────────────────────────────
 
   if (!hasSelection) return notice('No data configured')
-  if (isLoading) return spinner
+  if (isLoading || variableTypesPending) return spinner
   if (isError || metrics.length === 0) return notice('Chart unavailable')
 
   return frame(
@@ -546,6 +586,7 @@ export default function InlineChartRenderer({
       metricType={params.metricType}
       formatting={formatting}
       content={content}
+      categoryOrder={categoryOrder}
       crossTab={crossTabData ?? null}
       crossTabLoading={crossTabLoading}
       crossTabConfigured={crossTabParams.request != null}
@@ -576,17 +617,17 @@ interface ChartRouterProps {
    */
   crossTabDisplay: string
   crossTabScaleOrder: string
+  /** #1737 / #1813 (c) — *Category order* as drawn: the saved one, stood down where the page would. */
+  categoryOrder: CategoryOrder
 }
 
 function ChartRouter({
-  chartType, metrics, metricType, formatting, content,
+  chartType, metrics, metricType, formatting, content, categoryOrder,
   crossTab, crossTabLoading, crossTabConfigured, crossTabDisplay, crossTabScaleOrder,
 }: ChartRouterProps) {
   const display = (content.display as 'percentage' | 'count') ?? 'percentage'
   const scaling = (content.scaling as 'relative' | 'absolute') ?? 'relative'
   const hiddenResponseOptions = (content.hiddenResponseOptions as string[]) ?? []
-  const scaleOrder = (content.scaleOrder as 'natural' | 'reversed') ?? 'natural'
-  const reverseScale = scaleOrder === 'reversed'
 
   if (!chartType) {
     return (
@@ -604,7 +645,7 @@ function ChartRouter({
   const groupOpts = extractGroupDisplayOptions(content)
   const shapeOpts = {
     hiddenLabels: hiddenResponseOptions.length > 0 ? hiddenResponseOptions : undefined,
-    reverseScale: reverseScale || undefined,
+    categoryOrder: categoryOrder !== 'natural' ? categoryOrder : undefined,
     ...groupOpts,
   }
 
@@ -618,7 +659,7 @@ function ChartRouter({
             display={display}
             formatting={formatting}
             hiddenLabels={shapeOpts.hiddenLabels}
-            reverseScale={reverseScale}
+            categoryOrder={categoryOrder}
             hiddenGroupValues={groupOpts.hiddenGroupValues}
             chartN={nInfo.chartN}
           />
@@ -799,7 +840,7 @@ function ChartRouter({
         <DetailedFrequencyTable
           metrics={metrics}
           formatting={formatting}
-          reverseScale={reverseScale}
+          categoryOrder={categoryOrder}
           hiddenLabels={shapeOpts.hiddenLabels}
           hiddenGroupValues={groupOpts.hiddenGroupValues}
         />

@@ -31,6 +31,13 @@ import {
 import {
   IMPLICIT_STRAND_TAG, SERVER_VOCABULARY as V, UNNAMED_STRAND_TAG,
 } from '@/lib/joint-display-vocabulary'
+import { CATEGORICAL_GROUPING_TYPES, VALUE_NUMERIC_TYPES } from '@/lib/dataset-constants'
+
+/**
+ * The column types a survey strand's cell can summarise — the builder's survey picker and the
+ * guided flow's Listing (r6-4) read this ONE set, so a variable listed is one a row can bind.
+ */
+export const SURVEY_VARIABLE_TYPES: ReadonlySet<string> = new Set<string>([...VALUE_NUMERIC_TYPES, ...CATEGORICAL_GROUPING_TYPES])
 
 // ONE implementation of removing a strand: the model's (r1-8 — its bindings, statuses and every
 // fit naming it go with it). Re-exported so the builder's edits read from one module.

@@ -117,6 +117,7 @@ function renderBySource(selectedSourceId: string, over: Record<string, unknown> 
       onSourceSelect={() => {}}
       source="all"
       coderLens={null}
+      lensCodeIds={new Set(CODES.map(c => c.id))}
       viewerId={1}
       blind={false}
       {...over}

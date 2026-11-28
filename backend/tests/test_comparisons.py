@@ -1,5 +1,6 @@
 """Tests for comparisons computation service (mtcars data)."""
 import pytest
+from app.schemas.comparison import TestResult
 from app.services.comparisons import compute_group_comparison
 
 # Column IDs from conftest: mpg=1, hp=2, wt=3, disp=4, cyl=5, am=6
@@ -128,7 +129,11 @@ def test_mann_whitney(mtcars_session):
 
     assert test["test_type"] == "mann_whitney_u"
     assert test["statistic"] == pytest.approx(42.0, abs=0.5)
-    assert test["df"] == pytest.approx(30.0, abs=0.01)
+    # #1735 (audit F-9): a rank-sum U has no degrees of freedom. This line used to
+    # assert df == 30 (n1 + n2 − 2, a t-test's), which pinned a number that means
+    # nothing for this test; R's `wilcox.test` reports none.
+    assert "df" not in test
+    assert TestResult(**test).df is None
     assert test["p"] == pytest.approx(1.871391e-03, rel=0.05)
     assert test["effect_size_type"] == "rank_biserial_r"
     assert test["effect_size"] == pytest.approx(0.6599, abs=0.01)

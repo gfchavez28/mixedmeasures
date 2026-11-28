@@ -1,22 +1,13 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
+import { createAppQueryClient } from './lib/query-client'
 import './index.css'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60,
-      retry: 1,
-    },
-    mutations: {
-      onError: () => toast.error('Something went wrong. Please try again.'),
-    },
-  },
-})
+// The mutation default (what a failed save says) lives in `lib/query-client.ts` (#1776).
+const queryClient = createAppQueryClient()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

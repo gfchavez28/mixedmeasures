@@ -141,7 +141,7 @@ test('every workflow job names its machine — no `-latest` label (#1097, #1119)
     }
   }
   // Population check: a pattern that matched nothing would pass any workflow. ci.yml has three
-  // jobs and release.yml five labels (verify, three package legs, finalize), in both repos.
+  // jobs and release.yml six labels (verify, three package legs, finalize, attest), in both repos.
   assert.ok(labels.length >= 8, `found only ${labels.length} runner labels: ${labels.join(', ')}`)
   const floating = labels.filter((l) => !/: (ubuntu|macos|windows)-\d/.test(l) || /latest/.test(l))
   assert.deepEqual(floating, [], `pin these to a versioned image (a label change is a pipeline change, RELEASING §3b)`)
@@ -156,6 +156,112 @@ test('both workflows that install R assert the 4.3.3 anchor (#1097)', () => {
       `${name}: assert the version before anything is built against it`,
     )
   }
+})
+
+// --- #1345 / #1744: what the build installs, and which job may write or sign ----------
+
+// js-yaml is already in the tree (electron-updater's own dependency) and update-manifest.test.js
+// reads with it; a parse is the only honest way to say which job holds which permission.
+const yaml = require('js-yaml')
+const releaseDoc = yaml.load(releaseYml)
+
+// ANYWHERE on a line, in any form: the first version matched only lines that BEGAN with
+// `pip install`, so `python -m pip install …`, `cd backend && pip install …` and `pip3 install`
+// passed unseen (the batch-4 review).
+const PIP_INSTALL = /\b(?:python3?\s+-m\s+)?pip3?\s+install\b/
+const PY_AUDIT = /pip[-_]audit|audit_lock\.py/
+
+/** Every non-comment workflow line that runs a Python install or the Python audit. */
+function pythonLines(text) {
+  return text.split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+    .map((l) => l.replace(/^\s*(?:-\s*)?(?:run:\s*)?/, '').replace(/\s+#.*$/, '').trim())
+    .filter((l) => PIP_INSTALL.test(l) || PY_AUDIT.test(l))
+}
+
+test('the install matcher sees the forms that used to slip past it', () => {
+  const fixture = [
+    'run: python -m pip install -r requirements-dev.txt',
+    '  cd backend && pip install -r requirements.txt',
+    '  pip3 install pytest',
+    '  python -m pip_audit -r requirements.txt',
+    '  # pip install -r a-comment.txt',
+  ].join('\n')
+  assert.equal(pythonLines(fixture).length, 4)
+})
+
+test('every Python install in both workflows takes a hashed lock (#1345)', () => {
+  const installs = [...pythonLines(ciYml), ...pythonLines(releaseYml)].filter((l) => PIP_INSTALL.test(l))
+  // Population: ci.yml's backend job, release.yml's verify and package jobs.
+  assert.ok(installs.length >= 3, `found only ${installs.length} pip installs: ${installs.join(' | ')}`)
+  for (const line of installs) {
+    assert.match(line, /^pip install --require-hashes -r requirements-(dev|build)-lock\.txt$/,
+      `"${line}" resolves on the day or skips the hashes — install a lock (dependency-security.md §3a)`)
+  }
+})
+
+test('the release build freezes the BUILD lock, so no test tool can be bundled (#1345)', () => {
+  const freeze = releaseDoc.jobs.package.steps.find((s) => s.name === 'Freeze backend (PyInstaller)')
+  assert.ok(freeze, 'release.yml has no "Freeze backend (PyInstaller)" step')
+  const lines = freeze.run.trim().split('\n').map((l) => l.trim())
+  assert.deepEqual(lines, ['pip install --require-hashes -r requirements-build-lock.txt', 'pyinstaller mixedmeasures.spec'])
+})
+
+test('both workflows audit the whole build lock, on every platform\'s markers (#1345)', () => {
+  // `audit_lock.py`, never a bare `pip-audit -r`: that one skips the entries whose markers
+  // are false on the runner (57 of 61 audited on Linux).
+  for (const [name, text] of [['ci.yml', ciYml], ['release.yml', releaseYml]]) {
+    const audits = pythonLines(text).filter((l) => PY_AUDIT.test(l))
+    assert.deepEqual(audits, ['python scripts/audit_lock.py requirements-build-lock.txt'], name)
+  }
+})
+
+test('release.yml is read-only by default; only the jobs that publish write, and only attest signs (#1345, #1744)', () => {
+  assert.deepEqual(releaseDoc.permissions, { contents: 'read' })
+  const writes = { package: { contents: 'write' }, 'finalize-mac-manifest': { contents: 'write' },
+    attest: { contents: 'write', 'id-token': 'write', attestations: 'write', actions: 'read' } }
+  for (const [job, spec] of Object.entries(releaseDoc.jobs)) {
+    assert.deepEqual(spec.permissions || null, writes[job] || null, `job "${job}" holds the wrong permissions`)
+  }
+  // Population: the parse found the jobs this test is about.
+  assert.ok(['verify', ...Object.keys(writes)].every((j) => j in releaseDoc.jobs), Object.keys(releaseDoc.jobs).join(', '))
+})
+
+test('every release.yml checkout leaves no credentials on disk (#1345)', () => {
+  let checkouts = 0
+  for (const [job, spec] of Object.entries(releaseDoc.jobs)) {
+    for (const step of spec.steps) {
+      if (!String(step.uses || '').startsWith('actions/checkout@')) continue
+      checkouts += 1
+      assert.equal(step.with && step.with['persist-credentials'], false, `${job}: a checkout keeps its token`)
+    }
+  }
+  assert.ok(checkouts >= 4, `found only ${checkouts} checkouts`)
+})
+
+test('attest runs after the merge, only on a complete draft, and attests every file on it (#1744)', () => {
+  const attest = releaseDoc.jobs.attest
+  assert.ok(attest, 'release.yml has no attest job')
+  assert.deepEqual([...attest.needs].sort(), ['finalize-mac-manifest', 'package'])
+  assert.match(attest.if, /needs\.package\.result == 'success'/)
+  assert.match(attest.if, /needs\.finalize-mac-manifest\.result == 'success'/)
+  const action = attest.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@'))
+  assert.ok(action, 'the attest job runs no attestation')
+  assert.match(action.uses, /@[0-9a-f]{40}$/, 'pin the action by its full commit SHA (dependency-security.md §5a)')
+  const download = attest.steps.find((s) => /gh release download "v\$\{VERSION\}"/.test(String(s.run || '')))
+  assert.ok(download, 'the attest job does not download the draft')
+  assert.ok(!/--pattern/.test(download.run), 'it must download EVERY file on the draft, not a pattern')
+  // The review's case: an rc before the version bump resolves to the PUBLISHED release, and a
+  // reused draft can hold an earlier run's files — neither may be attested as this run's.
+  const run = download.run
+  const draftCheck = run.indexOf('--json isDraft --jq .isDraft')
+  const ageCheck = run.indexOf('select(.createdAt < ')
+  const fetch = run.indexOf('gh release download')
+  assert.ok(draftCheck > -1 && /!= "true"[\s\S]*?exit 1/.test(run), 'it does not refuse a release that is not a draft')
+  assert.ok(ageCheck > -1 && /actions\/runs\/\$\{GITHUB_RUN_ID\}" --jq \.created_at/.test(run), 'it does not refuse files older than this run')
+  assert.ok(draftCheck < fetch && ageCheck < fetch, 'both checks must come before the download')
+  assert.equal(action.with['subject-path'], '${{ runner.temp }}/release-assets/*')
+  assert.ok(attest.steps.indexOf(download) < attest.steps.indexOf(action))
 })
 
 test('the release workflow proves the macOS floor, stamps the feed, checks it, and reads the fuses', () => {

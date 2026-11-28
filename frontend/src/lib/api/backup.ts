@@ -54,6 +54,16 @@ export interface BackupStatus {
    * only from a server that predates the field. */
   auto_backup_interval_hours: number | null
   auto_backup_max_count: number | null
+  /** #1738: the last backup refused because the database failed its check, until a
+   * backup passes or a restore replaces the database. Absent from a server that
+   * predates it. Both fields are null when the server's record could not be read —
+   * a failure is still recorded, so it is still said. */
+  last_check_failure?: BackupCheckFailure | null
+}
+
+export interface BackupCheckFailure {
+  failed_at: string | null
+  backup_type: string | null
 }
 
 export interface BackupInfo {

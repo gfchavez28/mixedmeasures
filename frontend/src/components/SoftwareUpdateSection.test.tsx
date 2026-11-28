@@ -117,6 +117,39 @@ it('unsupported install: releases-page link instead of controls (D9)', async () 
   expect(screen.queryByRole('checkbox')).toBeNull()
 })
 
+// #1446 — a Linux AppImage is notify-only: it never downloads or replaces itself.
+it('notify-only: a new version says where to download it, and offers no restart (#1446)', async () => {
+  installBridge({ status: 'available', version: '9.9.9', notifyOnly: true })
+  renderSection()
+  const sentence = await screen.findByText(/Version 9\.9\.9 is available/)
+  expect(sentence).toHaveTextContent(
+    'Version 9.9.9 is available. Download it from the releases page and use it in place of this AppImage.',
+  )
+  const link = screen.getByRole('link', { name: /^releases page/i })
+  expect(link).toHaveAttribute('href', expect.stringContaining('/releases'))
+  expect(screen.queryByRole('button', { name: /restart to update/i })).toBeNull()
+  expect(screen.queryByText(/fresh backup is taken/)).toBeNull()
+  expect(screen.getByRole('button', { name: /check now/i })).toBeEnabled()
+})
+
+it('notify-only: the Linux line is always there, and an idle check shows no version', async () => {
+  installBridge({ status: 'idle', notifyOnly: true })
+  renderSection()
+  expect(
+    await screen.findByText("On Linux, Mixed Measures tells you about a new version but doesn't install it."),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/is available/)).toBeNull()
+})
+
+it('an installing platform never shows the notify-only words, whatever its status', async () => {
+  // `available` without notifyOnly is not a state main sends; it must not read as one.
+  installBridge({ status: 'available', version: '9.9.9' })
+  renderSection()
+  expect(await screen.findByText('Software update')).toBeInTheDocument()
+  expect(screen.queryByText(/is available/)).toBeNull()
+  expect(screen.queryByText(/On Linux/)).toBeNull()
+})
+
 it('the privacy sentence says what a check sends, and claims no version (#1288)', async () => {
   installBridge()
   renderSection()

@@ -1,4 +1,4 @@
-import { ApiError } from './client'
+import { ApiError, UNANSWERED_MARK } from './client'
 
 /**
  * The server's own words for a refusal, or null — the ONE reader of
@@ -145,4 +145,76 @@ export function extractApiError(err: unknown, fallback = 'Something went wrong')
     return err.message
   }
   return fallback
+}
+
+// ── A failed SAVE: one rule for what it says (#1776, decided 2026-11-23d) ─────
+
+/** The sentence when the engine answered and gave no reason the researcher can use. */
+export const SAVE_FAILED_SENTENCE = 'Something went wrong. Please try again.'
+
+/**
+ * The sentence when no answer came. "May", because a request the client stopped
+ * waiting for can still finish on the engine (#820) — "was not saved" could be false.
+ */
+export const NO_ANSWER_SENTENCE = 'Mixed Measures did not answer, so this change may not have been saved.'
+
+/**
+ * Did the request get NO answer at all? A timeout (#957), or any rejection of
+ * `fetch` itself, which `client.ts` marks — a stopped engine, a dropped
+ * connection. ⚠️ NOT "no `status`": an undo entry throws plain `Error`s of its
+ * own after the engine HAS answered, and those must not read as silence.
+ */
+export function isUnanswered(err: unknown): boolean {
+  if (isRequestTimeout(err)) return true
+  return (err as Record<string, unknown> | null)?.[UNANSWERED_MARK] === true
+}
+
+/** The two 403 details that are session PLUMBING, not guidance: the CSRF check
+ *  (`auth.py`) and the packaged app's loopback-token gate (`main.py`). */
+const PLUMBING_403_DETAILS = new Set(['Invalid CSRF token', 'Forbidden'])
+
+/**
+ * The engine's reason, when it WROTE one for the researcher — or null.
+ *
+ * **A 401 and two 403s carry a `detail` that is not such a sentence** — a 401 reloads
+ * the page anyway, and `PLUMBING_403_DETAILS` are the session's. Every other 403 IS
+ * guidance (a computed or managed variable's rules, an imported column's delete — ten
+ * such answers, counted by the #1776 review), and so is every other written detail,
+ * the five deliberate 5xx answers included (the restore gate's 503, the disk-full 507,
+ * three 500s).
+ *
+ * ⚠️ **A crash never reaches here as a sentence — MEASURED, not reasoned
+ * (2026-11-23d).** An unhandled exception answers with Starlette's plain-text
+ * `Internal Server Error`, and `client.ts` reads an error body as JSON first,
+ * which CONSUMES it: the parse fails, its `text()` fallback then throws "body
+ * used", and the error carries `{}`. So the crash falls to the fallback sentence
+ * on its own. `error-utils.test.ts` pins that through the real client — if the
+ * client's fallback is ever made to work, the test fails and this function must
+ * learn to refuse a non-JSON body.
+ */
+export function writtenReason(err: unknown): string | null {
+  const status = (err as { status?: unknown } | null)?.status
+  if (status === 401) return null
+  const detail = serverDetailMessage(err)
+  if (status === 403 && detail != null && PLUMBING_403_DETAILS.has(detail)) return null
+  return detail
+}
+
+/**
+ * What a failed save says: no answer → `NO_ANSWER_SENTENCE`; the engine's
+ * written reason; else `SAVE_FAILED_SENTENCE`. The app-wide mutation default
+ * (`lib/query-client.ts`) and `useHistory`'s toast both say it, so a save and its
+ * undo never describe the same failure in two ways.
+ */
+export function saveFailureMessage(err: unknown): string {
+  if (isUnanswered(err)) return NO_ANSWER_SENTENCE
+  const reason = writtenReason(err)
+  if (reason) return reason
+  // A gateway's answer FOR the engine — the dev server's proxy answers 502 with an
+  // empty body when the engine is stopped (MEASURED 2026-11-23d), as a reverse proxy
+  // would in front of a hosted one. The engine's own 503 (the restore gate) carries a
+  // written reason and is said above.
+  const status = (err as { status?: unknown } | null)?.status
+  if (status === 502 || status === 503 || status === 504) return NO_ANSWER_SENTENCE
+  return SAVE_FAILED_SENTENCE
 }

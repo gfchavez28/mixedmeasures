@@ -12,6 +12,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useMutedDatasetDots } from './useMutedDatasetDots'
 
+/** The datasets the crosswalk shows dots for (a stable reference, as the page memoizes it). */
+const IDS: readonly number[] = [10, 20, 30]
+
 // Stub localStorage with an in-memory object — jsdom 29's Storage proxy
 // implementation has uneven function-binding behavior that breaks direct
 // `getItem`/`setItem`/`clear` calls from test assertions in this vitest
@@ -46,14 +49,14 @@ afterEach(() => {
 
 describe('useMutedDatasetDots', () => {
   it('starts with empty state — no muted datasets, allMuted false', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(1))
+    const { result } = renderHook(() => useMutedDatasetDots(1, IDS))
     expect(result.current.mutedSet.size).toBe(0)
     expect(result.current.allMuted).toBe(false)
     expect(result.current.isMuted(10)).toBe(false)
   })
 
   it('toggleMuted toggles a dataset id in the set', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(1))
+    const { result } = renderHook(() => useMutedDatasetDots(1, IDS))
     act(() => result.current.toggleMuted(10))
     expect(result.current.isMuted(10)).toBe(true)
     expect(result.current.isMuted(20)).toBe(false)
@@ -62,7 +65,7 @@ describe('useMutedDatasetDots', () => {
   })
 
   it('persists per-dataset state to localStorage scoped to projectId', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(42))
+    const { result } = renderHook(() => useMutedDatasetDots(42, IDS))
     act(() => result.current.toggleMuted(10))
     act(() => result.current.toggleMuted(20))
     const raw = window.localStorage.getItem('mm-crosswalk-muted-dots-42')
@@ -76,14 +79,14 @@ describe('useMutedDatasetDots', () => {
       'mm-crosswalk-muted-dots-7',
       JSON.stringify([100, 200]),
     )
-    const { result } = renderHook(() => useMutedDatasetDots(7))
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
     expect(result.current.isMuted(100)).toBe(true)
     expect(result.current.isMuted(200)).toBe(true)
     expect(result.current.isMuted(300)).toBe(false)
   })
 
   it('toggleAllMuted flips the master switch and persists', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(7))
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
     act(() => result.current.toggleAllMuted())
     expect(result.current.allMuted).toBe(true)
     expect(window.localStorage.getItem('mm-crosswalk-all-dots-muted-7')).toBe('1')
@@ -93,7 +96,7 @@ describe('useMutedDatasetDots', () => {
   })
 
   it('isMuted returns true for ALL datasets when allMuted is true', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(7))
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
     act(() => result.current.toggleAllMuted())
     expect(result.current.isMuted(10)).toBe(true)
     expect(result.current.isMuted(99999)).toBe(true)
@@ -102,7 +105,7 @@ describe('useMutedDatasetDots', () => {
   })
 
   it('per-dataset state survives toggling allMuted on then off', () => {
-    const { result } = renderHook(() => useMutedDatasetDots(7))
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
     act(() => result.current.toggleMuted(10))
     expect(result.current.isMuted(10)).toBe(true)
     act(() => result.current.toggleAllMuted()) // global on
@@ -113,9 +116,31 @@ describe('useMutedDatasetDots', () => {
     expect(result.current.isMuted(20)).toBe(false) // 20 was never per-dataset muted
   })
 
+  it('#1762 (DW-15): a dot pressed while ALL are hidden shows that dataset, and only it', () => {
+    // Its label then reads "Show {X} color"; the press used to ADD it to the hidden set,
+    // invisible under the master switch, and it stayed hidden once the switch came back.
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
+    act(() => result.current.toggleAllMuted())
+    act(() => result.current.toggleMuted(20))
+    expect(result.current.allMuted).toBe(false)
+    expect(result.current.isMuted(20)).toBe(false)
+    expect(result.current.isMuted(10)).toBe(true)
+    expect(result.current.isMuted(30)).toBe(true)
+    // …and it is stored that way, so a reload agrees.
+    expect(store['mm-crosswalk-all-dots-muted-7']).toBe('0')
+    expect(JSON.parse(store['mm-crosswalk-muted-dots-7']).sort()).toEqual([10, 30])
+  })
+
+  it('positive: with the master switch OFF a press still toggles just that dataset', () => {
+    const { result } = renderHook(() => useMutedDatasetDots(7, IDS))
+    act(() => result.current.toggleMuted(20))
+    expect(result.current.isMuted(20)).toBe(true)
+    expect(result.current.isMuted(10)).toBe(false)
+  })
+
   it('different project IDs maintain independent state', () => {
-    const { result: r1 } = renderHook(() => useMutedDatasetDots(1))
-    const { result: r2 } = renderHook(() => useMutedDatasetDots(2))
+    const { result: r1 } = renderHook(() => useMutedDatasetDots(1, IDS))
+    const { result: r2 } = renderHook(() => useMutedDatasetDots(2, IDS))
     act(() => r1.current.toggleMuted(10))
     expect(r1.current.isMuted(10)).toBe(true)
     expect(r2.current.isMuted(10)).toBe(false)

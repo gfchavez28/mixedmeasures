@@ -2,7 +2,9 @@ import type {
   OtherProjectsWithIdentifier, PreUpdateCopies, UnplacedCanvasPlace, WithdrawalOutcome,
   WithdrawalReport,
 } from '@/lib/api/participants'
-import { isServerRefusal, serverDetailMessage } from '@/lib/api/error-utils'
+import {
+  isServerRefusal, saveFailureMessage, SAVE_FAILED_SENTENCE, serverDetailMessage,
+} from '@/lib/api/error-utils'
 import { plural } from '@/lib/format'
 
 /**
@@ -236,8 +238,10 @@ export const WITHDRAWAL_CONFIRM_DETAILS_LABEL = 'Where the copies are, and what 
 export const WITHDRAWAL_CONFIRM_DETAILS: readonly string[] = [
   'The database copies taken before each update are in the backup folder, which Settings does '
   + 'not list; the five most recent are kept.',
-  'Automatic and On quit backups are replaced over time; the others stay until you delete them '
-  + 'in Settings › Backup & Data.',
+  // #1812 (a): *Download Backup*'s server copies rotate too (`MANUAL_BACKUP_MAX_COUNT`, 2) —
+  // named as Backup history names them (`BACKUP_TYPE_LABELS.manual`, "Downloaded").
+  'Automatic, On quit and Downloaded backups are replaced over time; the others stay until you '
+  + 'delete them in Settings › Backup & Data.',
   'Adding a participant with their ID asks first.',
   'A transcript that names a speaker with their ID, or with a name this project knew them by, '
   + 'does not make them a participant again — even written with different capitals or spacing, '
@@ -621,4 +625,20 @@ export function misfitCasesNote(r: Pick<WithdrawalReport, 'canvas_misfit_cases'>
       + 'display, or a snapshot of one). The entry and your reason are removed.'
     : `They are named, with your reason, in ${n} lists of cases that don’t fit on a canvas (joint `
       + 'displays and their snapshots). Each entry and your reason are removed.'
+}
+
+/** The withdrawal's failure when the engine ANSWERED and gave no written reason. */
+export const WITHDRAWAL_FAILED_SENTENCE = 'Could not remove this participant. Nothing was changed.'
+
+/**
+ * #1812 (b) — what a failed withdrawal says, by #1776's rule (`saveFailureMessage`): the
+ * engine's written reason; *"Mixed Measures did not answer, so this change may not have been
+ * saved."* when no answer came (the request has no client timeout, but a connection that drops
+ * after the commit arrives as a failure, and the act may have finished — the mutation's
+ * `onSettled` refreshes for exactly that); else this act's own sentence. "Nothing was changed"
+ * is true only of an answer: it read for every failure without a detail, the no-answer included.
+ */
+export function withdrawalFailureMessage(err: unknown): string {
+  const said = saveFailureMessage(err)
+  return said === SAVE_FAILED_SENTENCE ? WITHDRAWAL_FAILED_SENTENCE : said
 }

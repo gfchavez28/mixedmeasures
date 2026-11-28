@@ -631,7 +631,8 @@ export function buildJointDisplayReport(inputs: ReportInputs, ctx: ReportContext
       const coded = display.settings.newcombe
         ? 'a coded difference is in percentage points, its interval unadjusted'
         : 'a coded difference is in percentage points, with no interval'
-      s.push(`Differences are ${groups[0].key} − ${groups[1].key}: d is Cohen's d, with its interval labelled beside it; ${coded}. No significance tests are reported for these differences.`)
+      // #1782 (F-10): the same `pooled_cohens_d` as the group comparison — say so.
+      s.push(`Differences are ${groups[0].key} − ${groups[1].key}: d is Cohen's d on the pooled SD, with its interval labelled beside it; ${coded}. No significance tests are reported for these differences.`)
       d.push(display.settings.newcombe
         ? 'A coded difference’s interval is over the participants in these groups.'
         : CODED_DIFFERENCE_NO_INTERVAL_TEXT)

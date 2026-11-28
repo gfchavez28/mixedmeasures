@@ -19,10 +19,10 @@
  * every row under `VirtuosoMockContext`.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Code, DocumentDetailResponse, DocumentSegmentResponse } from '@/lib/api'
@@ -39,6 +39,8 @@ const applyCode = vi.fn()
 const removeCode = vi.fn()
 const bulkCode = vi.fn()
 const setMagnitude = vi.fn()
+const mergeDoc = vi.fn()
+const unmergeDoc = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -49,6 +51,8 @@ vi.mock('@/lib/api', async () => {
       getDetail: (...a: unknown[]) => getDetail(...a),
       list: (...a: unknown[]) => listDocuments(...a),
       listNotes: (...a: unknown[]) => listNotes(...a),
+      merge: (...a: unknown[]) => mergeDoc(...a),
+      unmerge: (...a: unknown[]) => unmergeDoc(...a),
     },
     codesApi: { ...actual.codesApi, list: (...a: unknown[]) => listCodes(...a) },
     categoriesApi: { ...actual.categoriesApi, list: (...a: unknown[]) => listCategories(...a) },
@@ -73,6 +77,22 @@ vi.mock('@/lib/auth-context', () => ({
   useAuth: () => ({ user: { id: 1, username: 'Alice' }, refreshAuth: vi.fn() }),
 }))
 
+// #1747 — a pass-through spy, so a test can read what a toast SAID; every other
+// test in this file sees the real `toast`.
+vi.mock('sonner', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('sonner')>()
+  const spy = vi.fn((...a: Parameters<typeof actual.toast>) => actual.toast(...a))
+  return { ...actual, toast: Object.assign(spy, actual.toast) }
+})
+
+import { toast } from 'sonner'
+import { HIDDEN_SELECTION_TOAST_ID } from '@/hooks/useDropHiddenSelection'
+import {
+  LINKED_PASSAGE_HIDDEN_MESSAGE,
+  LINKED_PASSAGE_HIDDEN_TOAST_ID,
+  NOTE_PASSAGE_HIDDEN_MESSAGE,
+  NOTE_PASSAGE_HIDDEN_TOAST_ID,
+} from '@/lib/note-passage-hidden'
 import DocumentCodingWorkbench from './DocumentCodingWorkbench'
 
 const segment = (
@@ -117,11 +137,14 @@ const CODES = [
   makeCode(8, 2, 'Disruption'),
 ]
 
-function renderWorkbench(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function renderWorkbench(
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  path = '/docs/5',
+) {
   return render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={['/docs/5']}>
+        <MemoryRouter initialEntries={[path]}>
           <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
             <Routes>
               <Route path="/docs/:documentId" element={<DocumentCodingWorkbench />} />
@@ -383,5 +406,505 @@ describe('an apply that REPLACED a value, and its undo (#1028)', () => {
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
     await waitFor(() => expect(applyCode).toHaveBeenLastCalledWith(51, 8))
     expect(removeCode).not.toHaveBeenCalled()
+  })
+})
+
+describe('a document that cannot load says so (#1727)', () => {
+  it('a failed load shows the failure notice and a Retry, never "Loading" forever', async () => {
+    getDetail.mockRejectedValue(Object.assign(new Error('nope'), {
+      response: { status: 404, data: { detail: 'Document not found' } },
+    }))
+    renderWorkbench()
+    expect(await screen.findByText(/The document could not be loaded/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByText(/Loading document/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('Retry that succeeds opens the document (the positive control)', async () => {
+    getDetail.mockRejectedValueOnce(new Error('network down'))
+    renderWorkbench()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findAllByRole('option')).not.toHaveLength(0)
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument()
+  })
+
+  it('?segment= arrives with that passage selected — #1728', async () => {
+    renderWorkbench(undefined, '/docs/5?segment=52')
+    // The selection is the testable half. ⚠️ Under `VirtuosoMockContext` a list
+    // that mounts at `initialTopMostItemIndex` renders NO rows in jsdom, so the
+    // option itself (and the scroll) is checked in the browser, not here.
+    const listbox = await screen.findByRole('listbox')
+    await waitFor(() => expect(listbox).toHaveAttribute('aria-activedescendant', 'segment-52'))
+  })
+
+  it('without ?segment= nothing is selected on arrival (the control)', async () => {
+    renderWorkbench()
+    const listbox = await screen.findByRole('listbox')
+    expect(listbox).not.toHaveAttribute('aria-activedescendant', 'segment-52')
+    expect(screen.getAllByRole('option').every(o => o.getAttribute('aria-selected') !== 'true')).toBe(true)
+  })
+
+  it('while the answer is outstanding it says loading', async () => {
+    getDetail.mockReturnValue(new Promise(() => {}))
+    renderWorkbench()
+    expect(await screen.findByText(/Loading document/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+})
+
+describe('#1747 — `j` never says "all coded" about paragraphs the search hides', () => {
+  async function pressJ() {
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'j' })
+    })
+  }
+
+  it('🔴 a search matching nothing says it hides the uncoded paragraph', async () => {
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'zzz' } })
+    await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('No uncoded segments match the search; 1 is hidden by it.')
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/are coded/))
+  })
+
+  it('POSITIVE CONTROL: with every paragraph coded, it says so', async () => {
+    const coded = DOC.segments[1]
+    getDetail.mockResolvedValue({ ...DOC, segment_count: 1, segments: [coded] })
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('All segments are coded.')
+  })
+})
+
+describe('#1747 review — `j` claims nothing while the document has not answered', () => {
+  it('while loading, no toast at all', async () => {
+    getDetail.mockReturnValue(new Promise(() => {}))
+    renderWorkbench()
+    expect(await screen.findByText(/Loading document/)).toBeInTheDocument()
+    vi.mocked(toast).mockClear()
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'j' }) })
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('a search AND the quote filter are named together', async () => {
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByTitle('Show quoted segments only'))
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'zzz' } })
+    await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    vi.mocked(toast).mockClear()
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'j' }) })
+    expect(toast).toHaveBeenCalledWith('No uncoded segments match the search and filter; 1 is hidden by them.')
+  })
+})
+
+describe('#1760 — the document workbench\'s controls act where they are offered', () => {
+  const memosHeader = () => screen.getAllByRole('button', { name: 'Memos' }).find(b => b.hasAttribute('aria-expanded'))!
+
+  it('CW-6: *Add Memo* on a code opens the collapsed Memos panel, as on the other two workbenches', async () => {
+    renderWorkbench()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[0], { button: 0 })
+    expect(memosHeader()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Options for Disruption' }))
+    fireEvent.click(await screen.findByText('Add Memo'))
+    await waitFor(() => expect(memosHeader()).toHaveAttribute('aria-expanded', 'true'))
+    // …and the form it was asked for is on screen, not waiting unseen.
+    expect(await screen.findByText('New memo for code: Disruption')).toBeInTheDocument()
+  })
+
+  it('CW-11: a search matching nothing says so, and *Clear filters* brings the list back to the search box', async () => {
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'zzz' } })
+    expect(await screen.findByText('No segments match your filters')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2))
+    expect(screen.queryByText('No segments match your filters')).toBeNull()
+    expect(screen.getByPlaceholderText('Search segments...')).toHaveFocus()
+  })
+})
+
+// #1766 — a selection survived a search, so a code chord coded a paragraph the
+// search hid (driven 2026-11-22d: "2 selected" with one on screen, 2.2 coded both).
+describe('#1766 — a selection holds only the segments the search shows', () => {
+  it('the driven route: select, search hides it, Ctrl-select another — the chord codes only the shown one', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[0], { button: 0 })   // segment 51
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'second' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(info).toHaveBeenCalledWith('Deselected 1 hidden segment.', expect.objectContaining({ id: HIDDEN_SELECTION_TOAST_ID }))
+
+    fireEvent.mouseDown(screen.getAllByRole('option')[0], { button: 0, ctrlKey: true })   // segment 52
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })   // numeric_id 2 → Disruption, no scale
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(52, 8))
+    expect(applyCode).toHaveBeenCalledTimes(1)
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('positive control: a selection the search keeps is kept, and nothing is said', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[1], { button: 0 })   // segment 52
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'second' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+})
+
+// The route is not keyed, so the page survives a move to another document, and a
+// link can arrive while it is open (*Go to source* from the layout's search).
+function NavButtons() {
+  const navigate = useNavigate()
+  return (
+    <>
+      <button type="button" onClick={() => navigate('/docs/6')}>go-to-6</button>
+      <button type="button" onClick={() => navigate('/docs/5?segment=51')}>link-to-51</button>
+    </>
+  )
+}
+function renderWithNav() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={['/docs/5']}>
+          <NavButtons />
+          <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+            <Routes>
+              <Route path="/docs/:documentId" element={<DocumentCodingWorkbench />} />
+            </Routes>
+          </VirtuosoMockContext.Provider>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+}
+
+// #1800 — an undo replayed after moving to another document selected the old
+// document's paragraph; a chord then coded it. The merge result's id (99) is not
+// a listed paragraph, so only the UNDO's inverse can select 51.
+describe('#1800 — an undo replayed on another document', () => {
+  async function mergeFirstTwo() {
+    mergeDoc.mockResolvedValue({ merged_segment: { ...DOC.segments[0], id: 99 } })
+    unmergeDoc.mockResolvedValue({ restored_segments: [DOC.segments[0], DOC.segments[1]] })
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[0], { button: 0 })
+    fireEvent.mouseDown(rows[1], { button: 0, shiftKey: true })
+    fireEvent.contextMenu(rows[1])
+    fireEvent.click(await screen.findByText('Merge 2 Segments'))
+    await waitFor(() => expect(mergeDoc).toHaveBeenCalledWith(1, 5, [51, 52]))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+  }
+
+  it('the undo still goes to document 5, selects nothing on 6, and a chord codes nothing', async () => {
+    const SIX = { ...DOC, id: 6, name: 'Other notes', segments: [segment(61, 0, 'Six one.'), segment(62, 1, 'Six two.')] }
+    getDetail.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : DOC))
+    renderWithNav()
+    await mergeFirstTwo()
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeDoc).toHaveBeenCalledWith(1, 5, 99))
+    await new Promise(r => setTimeout(r, 50))
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+    fireEvent.keyDown(window, { key: '2' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('positive control: an undo on the same document selects what it restored', async () => {
+    renderWithNav()
+    await mergeFirstTwo()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeDoc).toHaveBeenCalledWith(1, 5, 99))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+  })
+})
+
+// #1801 — a `?segment=` link that arrived while a search hid its passage did
+// nothing, then fired when the researcher cleared the search later.
+describe('#1801 — a link to a passage the search hides', () => {
+  it('clears the search and selects the passage when it arrives', async () => {
+    renderWithNav()
+    await screen.findAllByRole('option')
+    const search = screen.getByPlaceholderText('Search segments...')
+    fireEvent.change(search, { target: { value: 'second' } })   // hides 51
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    fireEvent.click(screen.getByText('link-to-51'))
+    await waitFor(() => expect(search).toHaveValue(''))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+  })
+
+  it('a link that arrives while a re-read is in flight waits for it, and fires when the re-read shows the passage', async () => {
+    // Session B's review: the cached answer shown during a re-read is not the
+    // answer — spending the link on it lost a passage the re-read was bringing back.
+    // #1845: the server's shape — 51, merged into 99, is ABSENT (`get_document` sends shown
+    // paragraphs only), never present with its marker.
+    const hidden = {
+      ...DOC,
+      segments: [
+        segment(99, 0, 'The merged paragraph.', { is_merge_result: 1 }),
+      ],
+    }
+    let finishReread: (d: DocumentDetailResponse) => void = () => {}
+    getDetail.mockResolvedValueOnce(hidden)
+      .mockImplementationOnce(() => new Promise<DocumentDetailResponse>(r => { finishReread = r }))
+    renderWithNav()
+    const rows = await screen.findAllByRole('option')   // only 99
+    fireEvent.mouseDown(rows[0], { button: 0 })
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })   // coding 99 re-reads the document
+    await waitFor(() => expect(getDetail).toHaveBeenCalledTimes(2))   // the re-read is in flight
+    fireEvent.click(screen.getByText('link-to-51'))
+    await new Promise(r => setTimeout(r, 30))
+    await act(async () => { finishReread(DOC) })
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+  })
+
+  it('a link to a passage a merge hides is spent on arrival, so a later re-read that shows it does not fire it', async () => {
+    // #1845: the server's shape — 51, merged into 99, is absent.
+    const hidden = {
+      ...DOC,
+      segments: [
+        segment(99, 0, 'The merged paragraph.', { is_merge_result: 1 }),
+      ],
+    }
+    getDetail.mockResolvedValueOnce(hidden).mockResolvedValue(DOC)   // the re-read shows 51 again
+    renderWorkbench(undefined, '/docs/5?segment=51')
+    const rows = await screen.findAllByRole('option')   // only 99
+    expect(rows).toHaveLength(1)
+    fireEvent.mouseDown(rows[0], { button: 0 })   // the researcher's own pick
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })   // coding 99 re-reads the document
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(99, 8))
+    await waitFor(() => expect(document.getElementById('segment-52')).not.toBeNull())   // the re-read landed
+    await new Promise(r => setTimeout(r, 50))
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant', 'segment-51')
+  })
+})
+
+describe('#1841 (b) / #1845 — a ?segment= link to a paragraph a merge hid says so', () => {
+  // #1801 made such a link spend itself on arrival; it still said nothing (run 18 measured the
+  // conversation twin). 🔴 #1845: the fixture is what the SERVER sends — `get_document` filters
+  // with `visible_segment_filter()`, so the payload holds the merge RESULT (99) and never the
+  // paragraph merged into it (51). The first build's fixture carried 51 with its `merged_into_id`,
+  // a shape the endpoint never returns, and the door read that marker: green here, silent in the
+  // app (name-sweep run 19). A hidden paragraph is known by its ABSENCE, as the conversation and
+  // observation doors know theirs.
+  const SERVER_SHAPED = {
+    ...DOC,
+    segments: [
+      segment(99, 0, 'The merged paragraph.', { is_merge_result: 1 }),
+      segment(52, 1, 'The second paragraph.'),
+    ],
+  }
+
+  it('a link to a merged-away paragraph (absent, as the server sends it) selects nothing and says why, once', async () => {
+    const info = vi.spyOn(toast, 'info')
+    getDetail.mockResolvedValue(SERVER_SHAPED)
+    renderWorkbench(undefined, '/docs/5?segment=51')
+    await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+    await new Promise(r => setTimeout(r, 50))
+    expect(info.mock.calls.filter(([m]) => m === LINKED_PASSAGE_HIDDEN_MESSAGE)).toHaveLength(1)
+  })
+
+  it('the stated residual: an id the document never held is told the same, as the sibling doors tell theirs', async () => {
+    // Absence cannot tell a merged-away paragraph from one that is not here at all — a merge
+    // RESULT an Unmerge deleted is reachable from the Reconciliation grid's 60 s cache, and is
+    // then told a remedy that cannot work (#1847, by reading; all three doors alike).
+    const info = vi.spyOn(toast, 'info')
+    getDetail.mockResolvedValue(SERVER_SHAPED)
+    renderWorkbench(undefined, '/docs/5?segment=777')
+    await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+  })
+
+  it('a cached document without the paragraph waits for the re-read rather than calling it hidden', async () => {
+    // Absence makes the wait load-bearing: while a re-read is in flight, the cached answer may not
+    // hold a paragraph made since (99), and only the re-read can say. ⚠️ Residual, shared with the
+    // conversation door: under the app's 60 s staleTime a cache younger than that is NOT re-read
+    // on mount, so a paragraph made in another window within the minute would be told it was
+    // merged or split. This workbench's own merge and split invalidate the document.
+    const info = vi.spyOn(toast, 'info')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['document', 1, 5], { ...DOC, segments: [segment(52, 1, 'The second paragraph.')] })
+    let answer: (v: unknown) => void = () => {}
+    getDetail.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    renderWorkbench(qc, '/docs/5?segment=99')
+    await waitFor(() => expect(document.getElementById('segment-52')).not.toBeNull())
+    await new Promise(r => setTimeout(r, 50))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+    await act(async () => { answer(SERVER_SHAPED) })
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-99'))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+  })
+
+  it('CONTROL: a link to a shown paragraph selects it and says nothing', async () => {
+    const info = vi.spyOn(toast, 'info')
+    getDetail.mockResolvedValue(SERVER_SHAPED)
+    renderWorkbench(undefined, '/docs/5?segment=52')
+    const listbox = await screen.findByRole('listbox')
+    await waitFor(() => expect(listbox).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+  })
+})
+
+// #1848 — the door kept the last paragraph id it linked, forever, and it leaves its address in
+// place, so a link to a paragraph linked before selected nothing and said nothing: after moving
+// to another document and back (*Next*, *Previous*, then the paragraph from search), and — the
+// address identical, so the effect did not even re-run — when one search hit is picked twice.
+describe('#1848 — a link to a paragraph linked before lands again', () => {
+  function LinkButtons() {
+    const navigate = useNavigate()
+    return (
+      <>
+        <button type="button" onClick={() => navigate('/docs/5?segment=52')}>link-to-52</button>
+        <button type="button" onClick={() => navigate('/docs/6')}>go-to-6</button>
+        <button type="button" onClick={() => navigate('/docs/5')}>back-to-5</button>
+        <button type="button" onClick={() => navigate(-1)}>history-back</button>
+      </>
+    )
+  }
+  function renderWithLinks() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={['/docs/5']}>
+            <LinkButtons />
+            <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+              <Routes>
+                <Route path="/docs/:documentId" element={<DocumentCodingWorkbench />} />
+              </Routes>
+            </VirtuosoMockContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('the same link again (an identical address), after the researcher picked another paragraph, selects it again', async () => {
+    renderWithLinks()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    fireEvent.mouseDown(document.getElementById('segment-51')!, { button: 0 })   // the researcher's own pick
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+  })
+
+  it('after moving to another document and back, a link to the paragraph linked before selects it', async () => {
+    renderWithLinks()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(getDetail).toHaveBeenCalledWith(1, 6))
+    fireEvent.click(screen.getByText('back-to-5'))
+    await screen.findAllByRole('option')
+    // The move cleared the selection (a source change does), so only the link can select 52.
+    await waitFor(() => expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant'))
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+  })
+
+  it('Back onto a link\'s address, after moving to another document, lands it again', async () => {
+    // The review's find: Back restores the entry's own key, so a spent state keyed on the key alone
+    // left `?segment=52` in the address with nothing selected. Moving away (an address with no link)
+    // resets it, as the conversation door's flag resets.
+    renderWithLinks()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(getDetail).toHaveBeenCalledWith(1, 6))
+    await screen.findAllByRole('option')
+    await waitFor(() => expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant'))
+    fireEvent.click(screen.getByText('history-back'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+  })
+
+  it('CONTROL: a link that has landed is spent — a search that then hides its paragraph is left alone', async () => {
+    // Keyed on the navigation, the same link is never applied twice: the search re-runs the door
+    // (the paragraph leaves the list), and a door that applied the link again would clear the
+    // search to reveal it (#1801's reveal) — undoing what the researcher just typed.
+    renderWithLinks()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByText('link-to-52'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    const search = screen.getByPlaceholderText('Search segments...')
+    fireEvent.change(search, { target: { value: 'first' } })   // hides 52
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    await new Promise(r => setTimeout(r, 50))
+    expect(search).toHaveValue('first')
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+  })
+})
+
+describe('#1819 — a note on a paragraph a merge hid selects nothing, and says so', () => {
+  // The conversation workbench's defect, on the document: the note's jump selected a hidden
+  // paragraph and a code digit then coded it unseen. Paragraph 51 is merged into 99 — and, as the
+  // server sends it (#1845), ABSENT from the payload: the note still names it.
+  const HIDDEN = {
+    ...DOC,
+    segments: [
+      segment(99, 0, 'The merged paragraph.', { is_merge_result: 1 }),
+      segment(52, 1, 'The second paragraph.'),
+    ],
+  }
+  const docNote = (id: number, segmentId: number, content: string) => ({
+    id, segment_id: segmentId, content, sequence_number: id, segment_sequence_order: 0,
+    segment_text_snippet: null, created_at: '2026-09-02T00:00:00+00:00',
+  })
+
+  async function clickNote(content: string) {
+    await screen.findAllByRole('option')
+    const collapsed = screen.queryByRole('button', { name: 'Notes', expanded: false })
+    if (collapsed) fireEvent.click(collapsed)
+    fireEvent.click(await screen.findByText(content))
+  }
+
+  it('🔴 the jump selects nothing, says why, and a code digit afterwards codes nothing', async () => {
+    const info = vi.spyOn(toast, 'info')
+    getDetail.mockResolvedValue(HIDDEN)
+    listNotes.mockResolvedValue([docNote(1, 51, 'On the merged-away paragraph')])
+    renderWorkbench()
+    await clickNote('On the merged-away paragraph')
+    expect(info).toHaveBeenCalledWith(NOTE_PASSAGE_HIDDEN_MESSAGE, { id: NOTE_PASSAGE_HIDDEN_TOAST_ID })
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: a note on a shown paragraph selects it, and the digit codes it', async () => {
+    getDetail.mockResolvedValue(HIDDEN)
+    listNotes.mockResolvedValue([docNote(2, 52, 'On the second paragraph')])
+    renderWorkbench()
+    await clickNote('On the second paragraph')
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-52'))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(52, 8))
   })
 })

@@ -47,7 +47,7 @@ const CLASSIFICATION: Record<string, Row> = {
   'text-column-readonly': D, 'canvas-qual-chart': D, 'canvas-qual-saturation': D,
   'canvas-qual-comparison': D, 'rating-queue': D, 'text-filtered-freq': D,
   'text-crosstab': D, 'text-density': D, 'text-length': D,
-  'joint-display': D, 'joint-display-passages': D, 'joint-display-cases': D,
+  'joint-display': D, 'joint-display-passages': D, 'joint-display-cases': D, 'joint-display-listing': D,
   'metrics': D, 'canvas-chart': D,
   // ── local: a workbench's own active list ──
   'segments': { kind: 'local', hosts: ['pages/CodingWorkbench.tsx'], gap: GAP_ELSEWHERE },

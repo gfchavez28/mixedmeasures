@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .archive_safety import unsupported_compression
+
 logger = logging.getLogger(__name__)
 
 ACT_MERGE = "merge"
@@ -221,10 +223,16 @@ def _read_manifest(path: Path) -> dict | None:
     """The copy's manifest, or None when it cannot be read. Never raises."""
     try:
         with zipfile.ZipFile(path) as zf:
+            # #1797: a copy is this app's own file, but the folder is anyone's to write
+            # into — a member compressed a way this app never writes is not read, and
+            # the read is bounded by the size the manifest declares.
+            if unsupported_compression(zf) is not None:
+                return None
             info = zf.getinfo("manifest.json")
             if info.file_size > _MAX_MANIFEST_BYTES:
                 return None
-            data = json.loads(zf.read(info))
+            with zf.open(info) as fh:
+                data = json.loads(fh.read(info.file_size + 1))
         return data if isinstance(data, dict) else None
     except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError):
         # ValueError covers JSONDecodeError and UnicodeDecodeError; RuntimeError is

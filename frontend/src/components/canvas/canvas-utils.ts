@@ -308,3 +308,25 @@ export function computeNestingDepth(themes: CanvasTheme[]): Map<number, number> 
   }
   return depthMap
 }
+
+// ── A section's content save: why it was sent, and which failure is said ────
+
+/**
+ * Why `ThemeEditor` sent a save. `'closing'` (#1807) is the change still waiting for its 3 s
+ * debounce when the editor unmounted — the Writing view closed, the Spatial view opened, a link
+ * was followed, or the section itself left the canvas (deleted, or replaced by a snapshot
+ * restore). Absent = an ordinary save (the debounce, a blur, the 30 s cap, a self-healing save).
+ */
+export type ThemeSaveCause = 'closing'
+
+/**
+ * Whether a failed content save is said to the researcher. Every failure is, but one: the save an
+ * editor sends as it closes, refused with a 404 — the section left the canvas first, so there is
+ * nothing to save into (the theme route is scoped to its canvas, so an id a snapshot restore
+ * reissued to another canvas is a 404 too). An ORDINARY save's 404 is still said: that section
+ * was removed elsewhere while the researcher was writing in it.
+ */
+export function themeSaveFailureIsSaid(err: unknown, cause?: ThemeSaveCause): boolean {
+  if (cause !== 'closing') return true
+  return (err as { status?: unknown } | null)?.status !== 404
+}

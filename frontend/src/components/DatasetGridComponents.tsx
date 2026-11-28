@@ -42,7 +42,7 @@ import {
 import { Input } from '@/components/ui/input'
 import EditableCell from '@/components/EditableCell'
 import { OutOfDateDot } from '@/components/OutOfDateDot'
-import { TYPE_BADGE_CLASSES, variableDeleteEndpoint } from '@/lib/dataset-constants'
+import { PARTICIPANT_PROFILE_TYPES, TYPE_BADGE_CLASSES, variableDeleteEndpoint } from '@/lib/dataset-constants'
 import { ColumnEditorPopover, type EditorField } from '@/components/ColumnEditorPopover'
 import { formatFocusRow } from '@/components/crosswalk/navigation'
 import { variableViewPath } from '@/lib/dataset-routes'
@@ -632,10 +632,10 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
           Edit in the Variables view
         </ContextMenuItem>
         {/* #353: toggle this column in linked-participant profile panels.
-          * Default true; clicking flips. SKIP and OPEN_TEXT are excluded
-          * from the participant panel regardless of this flag — no point
-          * showing the toggle for them. */}
-        {onToggleParticipantVisibility && column.column_type !== 'open_text' && column.column_type !== 'skip' && (
+          * Default true; clicking flips. Offered only for the types a profile
+          * SHOWS — the one set the server reads (#1762 DW-2: an IDENTIFIER column
+          * was offered it, ticked, and no profile shows one). */}
+        {onToggleParticipantVisibility && PARTICIPANT_PROFILE_TYPES.includes(column.column_type) && (
           <ContextMenuItem
             onClick={() => onToggleParticipantVisibility(column)}
             title="When this column's row is linked to a participant, the value shows in their profile panel."

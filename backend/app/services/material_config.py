@@ -128,6 +128,8 @@ PLAIN_KEYS: frozenset[str] = frozenset({
     "show_proportion", "cooccurrence_preset", "comparison_chart_mode", "timeline_table_mode",
     "comparison_palette", "show_effect_size", "group_by", "content_mode", "show_summary_row",
     "show_row_n", "show_chart_n",
+    # #1758: a co-occurrence chart saved since counts its `code_ids` (a flag, names no row).
+    "cooccurrence_follows_codes",
 })
 
 #: `lib/material-kind.ts::QUALITATIVE_CONFIG_KEYS`, mirrored — ONE discriminator

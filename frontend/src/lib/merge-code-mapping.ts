@@ -40,33 +40,89 @@ export function combinedLabel(localName: string, fileName: string): string {
   return `${localName} / ${fileName}`.slice(0, 255)
 }
 
+export type BulkCodeAction = 'new' | 'collapse' | 'link'
+
 /**
- * Apply a bulk action across all divergent codes. `new` resets every row. `collapse` /
- * `link` act ONLY on rows whose best candidate clears the bar (collapse's bar is stricter),
- * targeting that best candidate; rows below the bar are left untouched.
+ * How a code's best name match reads on its row — ONE vocabulary for the row note and
+ * the bulk buttons (#1763 IW-16). "Exact" was ≥99% on the row while *Collapse exact
+ * matches* acted at ≥95%, so a 96% row said *Close name match* and was collapsed by a
+ * button about EXACT ones. `near-exact` is exactly the collapse bar; `close`, the link bar.
+ */
+export function nameMatchKind(similarity: number): 'exact' | 'near-exact' | 'close' {
+  const pct = namePercent(similarity)
+  if (pct >= 99) return 'exact'
+  return pct >= Math.round(MERGE_COLLAPSE_BAR * 100) ? 'near-exact' : 'close'
+}
+
+/**
+ * A name match as the whole percent the screen prints — FLOORED, so a printed figure
+ * never claims a bar the match does not reach (#1763's review: 0.9474 printed "95%"
+ * under "Close", beside a footnote saying Collapse acts at ≥95%). The tier above is
+ * read from this same number, and it agrees with `bulkCodeTargets`' raw comparison
+ * for the server's 4-decimal similarities. The epsilon keeps 0.95 at 95.
+ */
+export function namePercent(similarity: number): number {
+  return Math.floor(similarity * 100 + 1e-9)
+}
+
+/**
+ * The rows a bulk action would CHANGE — the one predicate `applyBulkCode` acts on and
+ * the buttons ask before they are offered (#1763 IW-15/16). `new` resets every row not
+ * already new. `collapse` / `link` fill in only rows still at `new` whose best candidate
+ * clears the bar (collapse's is stricter) — they never replace a Collapse or Link already
+ * chosen, by hand or by the other button: *Link close matches* used to overwrite an
+ * earlier *Collapse exact matches* in silence, since ≥95% is inside ≥70%.
+ */
+export function bulkCodeTargets(
+  action: BulkCodeAction,
+  previews: MergeCodePreview[],
+  decisions: Record<string, CodeMappingDecision>,
+): MergeCodePreview[] {
+  const isNew = (p: MergeCodePreview) => (decisions[p.uuid]?.action ?? 'new') === 'new'
+  if (action === 'new') return previews.filter(p => !isNew(p))
+  const bar = action === 'collapse' ? MERGE_COLLAPSE_BAR : MERGE_LINK_BAR
+  return previews.filter(p => {
+    const best = bestCandidate(p)
+    return isNew(p) && !!best && best.similarity >= bar
+  })
+}
+
+/**
+ * Apply a bulk action across the divergent codes it targets (`bulkCodeTargets`):
+ * `collapse` / `link` aim each at its best candidate; every other row is left untouched.
  */
 export function applyBulkCode(
-  action: 'new' | 'collapse' | 'link',
+  action: BulkCodeAction,
   previews: MergeCodePreview[],
   decisions: Record<string, CodeMappingDecision>,
   localNameById: Record<number, string>,
 ): Record<string, CodeMappingDecision> {
   const next = { ...decisions }
-  const bar = action === 'collapse' ? MERGE_COLLAPSE_BAR : MERGE_LINK_BAR
-  for (const p of previews) {
-    if (action === 'new') { next[p.uuid] = { action: 'new' }; continue }
+  if (action === 'new') {
+    // Writes EVERY row, so a row with no decision yet gets an explicit one; on the
+    // rows already new that changes nothing, so the rows changed are the targets.
+    for (const p of previews) next[p.uuid] = { action: 'new' }
+    return next
+  }
+  for (const p of bulkCodeTargets(action, previews, decisions)) {
     const best = bestCandidate(p)
-    if (best && best.similarity >= bar) {
-      next[p.uuid] = action === 'collapse'
-        ? { action: 'collapse', target_code_id: best.code_id }
-        : {
-            action: 'link',
-            target_code_id: best.code_id,
-            combined_label: combinedLabel(localNameById[best.code_id] ?? best.name, p.name),
-          }
-    }
+    if (!best) continue // never: a target has a best candidate by construction
+    next[p.uuid] = action === 'collapse'
+      ? { action: 'collapse', target_code_id: best.code_id }
+      : {
+          action: 'link',
+          target_code_id: best.code_id,
+          combined_label: combinedLabel(localNameById[best.code_id] ?? best.name, p.name),
+        }
   }
   return next
+}
+
+/** Why a bulk button cannot act — completes its name (`lib/mode-disabled.ts`). */
+export const BULK_CODE_BLOCKED: Record<BulkCodeAction, string> = {
+  new: 'every code is already set to Add as new',
+  collapse: 'no code still set to Add as new has a near-exact name match',
+  link: 'no code still set to Add as new has a close name match',
 }
 
 /**

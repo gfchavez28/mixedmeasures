@@ -34,7 +34,10 @@ from ..schemas.excerpt import (
 )
 from ..auth import get_current_user
 from ..services.audit import log_action
-from ..services.coding_layers import coder_scope_clause, in_coder_scope, project_scoped_segments
+from ..services.coding_layers import (
+    LAYER_CONSENSUS, LAYER_SCOPE_PATTERN, coder_scope_clause, in_coder_scope, layer_scope_filter,
+    layer_scope_filter_for_targets, project_scoped_segments,
+)
 from ..services.id_set import in_id_set
 from ..services.participant_filter import ANSWER, participant_clause, segment_passage_clause
 from ..services.timestamp import format_timecode
@@ -213,7 +216,10 @@ def _quote_applications(applications, scope: list[int] | None):
     when one is asked), as its two wire fields from ONE pass (#1592): ``applied_code_ids``
     (one per application, as before) and ``applied_code_details`` — who applied each, so
     the card can offer *Remove code* only on the viewer's own (the remove door deletes the
-    caller's application alone). One pass, so the two cannot follow different scopes."""
+    caller's application alone). One pass, so the two cannot follow different scopes.
+
+    ``applications`` arrive already in the board's LAYER (#1758: the loader takes
+    `layer_scope_filter`), so this narrows by coder only."""
     scoped = [ca for ca in applications if in_coder_scope(ca.user_id, scope)]
     return (
         [ca.code_id for ca in scoped],
@@ -705,8 +711,11 @@ def list_quoted_excerpts(
     exclude_facilitator: bool = Query(False),
     participant_ids: str | None = Query(None, description="Comma-separated participant IDs"),
     # #1531 D99 (1.5.9) — appended, BARE default (direct-call tests get real None).
-    # The Quote Board sends the effective coder scope while blind.
+    # The Quote Board sends the effective coder scope: the viewer while blind, else the
+    # page's coder filter (#1758).
     coder_ids: str | None = None,
+    # #1758 — appended LAST. Query() for the pattern; a direct call passes it by keyword.
+    layer_scope: str | None = Query(None, pattern=LAYER_SCOPE_PATTERN, description="Coder layer: 'human' (default — people's coding, optionally narrowed by coder_ids; excludes consensus AND machine), 'consensus' (the derived layer) or 'machine' (imported model output)"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -719,6 +728,13 @@ def list_quoted_excerpts(
     (`models/excerpt.py`), and blind mode is about coding, so a quote only a
     colleague coded lists with no codes.
 
+    #1758: a quote's codes are the LAYER's (`layer_scope_filter` — the human default leaves
+    the consensus layer and a model out, as every other surface's default does; until it the
+    board read every application, and the page's layer picker never reached it), and the
+    page's coder filter reaches the board too, by the same rule as blind mode. Under the
+    consensus layer a coder scope is moot (one synthetic coder — `code_analysis._coder_filter`'s
+    rule), so it is dropped there rather than emptying every card.
+
     #1539 (1.6.0): ``def``, not ``async def`` — its body awaits nothing, and once the
     preceding-turn read stopped refusing at ~995 quotes the whole board runs to
     completion on the selection: 6.7 s for 20,045 quotes and 19.9 s for 60,000 on the
@@ -730,7 +746,14 @@ def list_quoted_excerpts(
     if source == "comments":
         source = "text"
 
-    scope = parse_int_list(coder_ids)
+    # A direct call that omits it receives the Query() sentinel, not None (backend/tests/the internal design notes).
+    layer = layer_scope if isinstance(layer_scope, str) else None
+    scope = None if layer == LAYER_CONSENSUS else parse_int_list(coder_ids)
+    # One clause for a quote's codes, used by the chips' loader AND the code filter's EXISTS,
+    # so a code filter finds exactly what the chips show. Both are read per TARGET, so the
+    # clause is spelled for it (#1808: the consensus arm planned from the install-wide partial
+    # index otherwise — every consensus row on the install, once per 500 quotes).
+    in_layer = layer_scope_filter_for_targets(layer)
     parsed_code_ids = parse_int_list(code_ids)
     parsed_conversation_ids = parse_int_list(conversation_ids)
     parsed_document_ids = parse_int_list(document_ids)
@@ -764,7 +787,7 @@ def list_quoted_excerpts(
                 contains_eager(Excerpt.segment).contains_eager(Segment.document),
                 contains_eager(Excerpt.segment).contains_eager(Segment.observation),
                 contains_eager(Excerpt.segment).contains_eager(Segment.speaker).joinedload(Speaker.participant),
-                contains_eager(Excerpt.segment).selectinload(Segment.code_applications),
+                contains_eager(Excerpt.segment).selectinload(Segment.code_applications.and_(in_layer)),
                 joinedload(Excerpt.note),
             )
         )
@@ -795,6 +818,7 @@ def list_quoted_excerpts(
                     and_(
                         CodeApplication.segment_id == Segment.id,
                         CodeApplication.code_id.in_(parsed_code_ids),
+                        in_layer,
                         *([coder_scope_clause(scope)] if scope else []),
                     )
                 )
@@ -955,7 +979,7 @@ def list_quoted_excerpts(
             .options(
                 contains_eager(Excerpt.dataset_value).joinedload(DatasetValue.column).joinedload(DatasetColumn.dataset),
                 contains_eager(Excerpt.dataset_value).joinedload(DatasetValue.row).joinedload(DatasetRow.participant),
-                contains_eager(Excerpt.dataset_value).selectinload(DatasetValue.code_applications),
+                contains_eager(Excerpt.dataset_value).selectinload(DatasetValue.code_applications.and_(in_layer)),
                 joinedload(Excerpt.note),
             )
         )
@@ -972,6 +996,7 @@ def list_quoted_excerpts(
                     and_(
                         CodeApplication.dataset_value_id == DatasetValue.id,
                         CodeApplication.code_id.in_(parsed_code_ids),
+                        in_layer,
                         *([coder_scope_clause(scope)] if scope else []),
                     )
                 )

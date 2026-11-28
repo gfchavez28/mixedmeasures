@@ -100,6 +100,7 @@ export default function QualComparisonBar({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every code; rows are sized for one label each
             dataKey="label"
             width={yAxisWidth}
             tick={{ fontSize: 11, fill: chartTheme.text }}

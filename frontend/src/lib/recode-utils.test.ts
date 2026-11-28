@@ -10,12 +10,29 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { mappingNumericValues, reverseOffset, reflectReverseValue, recodeMappingPayload } from './recode-utils'
+import { flipBlockedReason, mappingNumericValues, reverseOffset, reflectReverseValue, recodeMappingPayload } from './recode-utils'
 import { stripComments } from './strip-comments'
 
 // The #600 repro: a real 1..5 scale plus a recognized-N/A label carrying the
 // SPSS-convention sentinel. Raw min+max = 100; over the real scale points, 6.
 const POISON_MAP = { Never: 1, Always: 5, 'Prefer not to say': 99 }
+
+describe('#1762 (DW-7) — Flip Values needs two different values to reflect', () => {
+  it('a constant mapping cannot flip (max + min − v = v)', () => {
+    expect(flipBlockedReason({ Yes: 1 }, [])).not.toBeNull()
+    expect(flipBlockedReason({ Yes: 1, Also: 1 }, [])).not.toBeNull()
+  })
+
+  it('excluded responses count for neither end', () => {
+    expect(flipBlockedReason({ Low: 1, High: 5 }, ['High'])).not.toBeNull()
+    expect(flipBlockedReason({ Low: 1, High: 5 }, ['Low', 'High'])).not.toBeNull()
+  })
+
+  it('positive: two different values flip, ZERO included (a real end, never falsy)', () => {
+    expect(flipBlockedReason({ Low: 0, High: 4 }, [])).toBeNull()
+    expect(flipBlockedReason({ Low: 1, Mid: 1, High: 5, Refused: 99 }, ['Refused'])).toBeNull()
+  })
+})
 
 describe('mappingNumericValues', () => {
   it('collects the numeric subset, skipping non-numeric values per value', () => {

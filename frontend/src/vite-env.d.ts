@@ -8,9 +8,10 @@ declare global {
   const __APP_VERSION__: string
   const __APP_RELEASE_DATE__: string
 
-  // Mirrors the state object emitted by electron/updater.js (#29). `available`
-  // is declared there but never emitted (update-available goes straight to
-  // downloading because downloads are automatic); kept for completeness.
+  // Mirrors the state object emitted by electron/updater.js (#29). `available` is
+  // emitted only by a NOTIFY-ONLY install (#1446, a Linux AppImage): it checks and
+  // never downloads, so a new version stays `available`. On macOS and Windows an
+  // update goes straight to `downloading`.
   interface MMDesktopUpdateState {
     status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error' | 'unsupported'
     version: string | null
@@ -18,6 +19,9 @@ declare global {
     message: string | null
     autoCheck: boolean
     supported: boolean
+    // #1446: true on a Linux AppImage — say "download it", never offer a restart.
+    // Optional so a state without it (an older shell) reads as an installing one.
+    notifyOnly?: boolean
   }
 
   interface Window {

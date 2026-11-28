@@ -105,7 +105,29 @@ export function analyzeSelection(
   const movableCodes = codes.filter(c => !c.isUniversal).map(c => c.id)
   const movableCategories = categories.map(c => c.id)
   const targetCategory = categories.length === 1 && codes.length > 0 && movableCodes.length > 0 ? categories[0] : null
-  const canMove = movableCodes.length > 0 || movableCategories.length > 0
+  // #1765 (AL-32) — *Move to…* enters a targeting mode whose only targets are CATEGORIES, so
+  // it is offered only when one exists that something selected would move into: a category
+  // outside the selection, and — for codes alone — one other than where every selected code
+  // already sits. With no categories it opened "Click a category to move 1 code" over a tree
+  // with nothing to click. A direct move (a category selected with codes) names its target.
+  // A selected CATEGORY moves into a category that is neither where it already sits (its
+  // parent: the move did nothing and toasted "Moved") nor inside it (its own descendant: the
+  // server refuses, 422) — the review's finding; the codes' rule applied to categories.
+  const selectedCategoryIds = new Set(movableCategories)
+  const descendantsOf = (cat: CodebookCategoryNode, into: Set<number>): Set<number> => {
+    for (const child of cat.children) { into.add(child.id); descendantsOf(child, into) }
+    return into
+  }
+  const categoryMoves = movableCategories.map(id => {
+    const cat = catMap.get(id)!
+    return { parentId: cat.parent_id, inside: descendantsOf(cat, new Set()) }
+  })
+  const hasMoveTarget = [...catMap.keys()].some(catId =>
+    !selectedCategoryIds.has(catId)
+    && (codes.some(c => !c.isUniversal && c.categoryId !== catId)
+      || categoryMoves.some(m => m.parentId !== catId && !m.inside.has(catId))))
+  const canMove = targetCategory != null
+    || ((movableCodes.length > 0 || movableCategories.length > 0) && hasMoveTarget)
   const canMerge = movableCodes.length >= 2
   const canMergeCategories = categories.length >= 2
   const canGroupInto = (codes.filter(c => !c.isUniversal).length + categories.length) >= 2
@@ -171,6 +193,20 @@ export function collectCategoryCodeIds(
   }
   walk(treeData.tree)
   return ids
+}
+
+/**
+ * #1765 (AL-33) — the codes *Hide all codes in {category}* would hide: its descendant codes
+ * not hidden ALREADY. The one answer for the menu (offered only when this is non-empty) and the
+ * handler (which hides these, counts these in its toast, and undoes only these — an Undo over
+ * every descendant un-hid codes the researcher had hidden before).
+ */
+export function codesToHideInCategory(
+  categoryId: number,
+  treeData: CodebookTreeResponse,
+  hiddenCodeIds: ReadonlySet<number>,
+): number[] {
+  return collectDescendantCodeNumericIds(categoryId, treeData).filter(id => !hiddenCodeIds.has(id))
 }
 
 /** Collect numeric IDs of ALL descendant codes in a category (recursive through subcategories) */

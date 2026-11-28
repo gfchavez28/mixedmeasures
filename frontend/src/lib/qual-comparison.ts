@@ -88,6 +88,52 @@ export function cooccurrenceFilterParams(
 }
 
 /**
+ * #1758 (AL-4) — which codes the co-occurrence matrix counts: the codes ticked in the Lens, or
+ * every code when none is ticked (the Relationships tab's rule — the comparison beside it reads
+ * an empty selection the same way). Until #1758 the matrix took no code list at all: it kept
+ * all 32 codes with one ticked, and its empty state named a selection it never read.
+ * ONE rule for the page's figure, its CSV and a Canvas embed saved since (`cooccurrence_follows_codes`).
+ */
+export function cooccurrenceCodeIds(selected: ReadonlySet<number> | readonly number[]): string | undefined {
+  const ids = Array.from(selected)
+  return ids.length > 0 ? ids.join(',') : undefined
+}
+
+/** #1758 — one ticked code is not a matrix: the figure waits for a second (a pair is its unit). */
+export function cooccurrenceNeedsAnotherCode(selectedCount: number): boolean {
+  return selectedCount === 1
+}
+
+/**
+ * #1842 (a) — why the Exports list's *Comparison CSV* is off: the file is the comparison, and a
+ * comparison needs a variable to compare by. It was natively disabled with no reason, beside
+ * *Co-occurrence CSV*, which says why (run 7's rule: siblings where one says why and one does not).
+ */
+export const COMPARISON_NEEDS_COMPARE_BY =
+  'Choose a variable under Compare By (Relationships › Comparisons) to export this.'
+
+/** #1758 — the empty states, in the Lens's words. */
+export const COOCCURRENCE_ONE_CODE_TICKED =
+  'One code is ticked in the Lens. Tick at least one more to see which codes are applied together.'
+export const COOCCURRENCE_TOO_FEW_CODES =
+  'Co-occurrence needs at least 2 active codes in the codebook.'
+/** #1758 (review) — a saved co-occurrence holding one code (the Canvas has no Lens to tick). */
+export const COOCCURRENCE_EMBED_ONE_CODE =
+  'This co-occurrence chart counts one code. It needs at least two.'
+
+/**
+ * #1758 (review) — how many of the ticked codes the figures can count: the ACTIVE codes among
+ * them. A stale id (a code deleted since a link or a saved analysis was made) or an inactive one
+ * is not counted by the server (`_get_ordered_codes` keeps active codes), so a raw `size` read
+ * {A, a deleted code} as two and drew a one-code matrix.
+ */
+export function activeTickedCount(
+  selected: ReadonlySet<number>, codes: readonly { id: number; is_active: boolean }[],
+): number {
+  return codes.filter(c => c.is_active && selected.has(c.id)).length
+}
+
+/**
  * #1544 — the saturation curve walks what the page selected, by the rule above: nothing
  * selected → no list (every conversation, document and clip); anything selected → exactly
  * the selection's passage sources, an unselected kind as `''` (none of it). ONE builder for
@@ -122,6 +168,29 @@ export const SATURATION_NO_PASSAGE =
 /** #1544 — questions selected beside passages: the curve still draws, and says what it leaves out. */
 export const SATURATION_ANSWERS_NOTE = 'Survey answers are not part of this curve.'
 
+/**
+ * #1758 (AL-3) — the saturation curve counts EVERY code: it measures when new codes stop
+ * appearing, so it takes no code list (the route has none). Until #1758 the page nonetheless
+ * refused to draw it until a code was ticked, and ticking any number changed nothing ("4
+ * unique codes found" with 1 code or 32). It now draws once sources are chosen, and says so
+ * while the Lens holds fewer codes than it offers — the participant filter's precedent
+ * (`participant-filter.ts::FILTER_NOT_APPLIED.saturation`). A curve over some codes only would
+ * be a different claim (one theme's saturation): a method decision, not taken here.
+ */
+export function saturationCodesNote(
+  chartType: string, tickedCount: number, offeredCount: number, categoryMode: boolean,
+): string | null {
+  if (chartType !== 'saturation' || tickedCount === 0 || tickedCount >= offeredCount) return null
+  return categoryMode
+    ? 'The saturation curve counts every category. The codes ticked in the Lens do not narrow it.'
+    : 'The saturation curve counts every code. The codes ticked in the Lens do not narrow it.'
+}
+
+/** #1758 (AL-3) — does this Descriptives chart need a ticked code to draw? Saturation does not. */
+export function chartNeedsCodeSelection(chartType: string): boolean {
+  return chartType !== 'saturation'
+}
+
 /** The analysis sidebar's *Conversations / Text / All* mode — which kinds it OFFERS. */
 export type QualSourceMode = 'all' | 'conversations' | 'text'
 
@@ -130,6 +199,26 @@ function kindsTheModeLeavesOut(mode: QualSourceMode): ComparisonSources {
   if (mode === 'text') return { conversation_ids: [], document_ids: [], observation_ids: [] }
   if (mode === 'conversations') return { text_column_ids: [] }
   return {}
+}
+
+/**
+ * #1767 (F-5) — the sources the sidebar LISTS under its mode: the same rule as
+ * `kindsTheModeLeavesOut`, applied to the lists themselves. The Sources panel
+ * renders these and the Descriptives empty state's *Select all sources* selects
+ * exactly these, so the button and the panel's own *Select all sources* row
+ * cannot choose different sets.
+ */
+export function sourcesTheModeOffers<C, T, D, O>(
+  mode: QualSourceMode,
+  lists: { conversations: C[]; textColumns: T[]; documents: D[]; observations: O[] },
+): { conversations: C[]; textColumns: T[]; documents: D[]; observations: O[] } {
+  const leftOut = kindsTheModeLeavesOut(mode)
+  return {
+    conversations: leftOut.conversation_ids ? [] : lists.conversations,
+    textColumns: leftOut.text_column_ids ? [] : lists.textColumns,
+    documents: leftOut.document_ids ? [] : lists.documents,
+    observations: leftOut.observation_ids ? [] : lists.observations,
+  }
 }
 
 /**

@@ -43,6 +43,20 @@ export const ALL_FILTERS: FilterCategory[] = [...SOURCE_FILTERS, ...ANNOTATION_F
 export const DEFAULT_FILTERS: FilterCategory[] = [...ALL_FILTERS]
 
 /**
+ * #1764 OT-7 — the kinds *Quoted only* narrows: passages (a conversation turn, a document
+ * paragraph, an observation clip — all `segments` on the wire) and survey answers. Codes,
+ * notes, memos and canvases have no "quoted", so with only those ticked it acts on nothing.
+ */
+export const QUOTABLE_FILTERS: ReadonlySet<FilterCategory> = new Set<FilterCategory>([
+  'conversations', 'documents', 'observations', 'text',
+])
+
+/** #1764 OT-9 — said beside the filters while only one is ticked (it cannot be unticked). */
+export const LAST_FILTER_HINT = 'At least one kind stays ticked.'
+/** #1764 OT-7 — said while *Quoted only* has nothing to act on. */
+export const QUOTED_ONLY_IDLE_HINT = 'Quoted only narrows passages and survey answers — tick one of those kinds.'
+
+/**
  * Map UI filter selections → backend `SearchEntityType[]` for the API request.
  *
  * Every category is also a backend type, plus one implication: the three

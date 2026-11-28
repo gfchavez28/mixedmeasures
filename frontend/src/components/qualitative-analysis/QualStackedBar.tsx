@@ -141,6 +141,7 @@ export default function QualStackedBar({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every code; rows are sized for one label each
             dataKey="label"
             width={yAxisWidth}
             tick={{ fontSize: labelFontSize ?? 11, fill: chartTheme.text }}

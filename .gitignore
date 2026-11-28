@@ -12,6 +12,8 @@
 *.csv
 !backend/tests/reference_data/*.csv
 *.mmproject
+# The worked example ships inside the app (#1771).
+!frontend/public/examples/ferncrest-example.mmproject
 *.mmbackup
 
 # Python

@@ -33,11 +33,12 @@ describe('search hit routing (#569)', () => {
       expect(path).toBe('/projects/7/conversations/9?segment=42')
     })
 
-    it('routes a document hit to the DOCUMENT id — the #569 overload is gone', () => {
+    it('routes a document hit to the DOCUMENT id, at the passage — #569, #1728', () => {
       // Pre-#569 this id arrived in `conversation_id`. A reader that still went
       // looking for it would now find nothing, which is the point of the retirement.
+      // #1728: the document workbench reads `?segment=`, so the hit carries it.
       const hit = { id: 42, source_kind: 'document', source_id: 5 }
-      expect(segmentHitPath(PID, hit)).toBe('/projects/7/documents/5')
+      expect(segmentHitPath(PID, hit)).toBe('/projects/7/documents/5?segment=42')
       expect(segmentHitPath(PID, hit)).not.toContain('conversations')
     })
 

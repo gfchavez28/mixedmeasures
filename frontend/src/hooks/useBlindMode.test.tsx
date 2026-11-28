@@ -12,7 +12,9 @@ vi.mock('@/lib/api', () => ({
   codeAnalysisApi: { revealBlindMode: vi.fn().mockResolvedValue({ logged: true }) },
 }))
 
-import { useBlindMode, readRevealed } from './useBlindMode'
+import {
+  useBlindMode, readRevealed, revealColleaguesWork, forgetBlindReveals, forgetEveryBlindReveal,
+} from './useBlindMode'
 import { useAuth } from '@/lib/auth-context'
 import { useCoders } from '@/hooks/useCoders'
 import { codeAnalysisApi } from '@/lib/api'
@@ -78,6 +80,8 @@ beforeEach(() => {
       setItem: (k: string, v: string) => { store[k] = String(v) },
       removeItem: (k: string) => { delete store[k] },
       clear: () => { store = {} },
+      get length() { return Object.keys(store).length },
+      key: (i: number) => Object.keys(store)[i] ?? null,
     },
   })
   vi.clearAllMocks()
@@ -246,6 +250,76 @@ describe('useBlindMode', () => {
       act(() => dialog.result.current.toggleReveal('export'))
       expect(page.result.current.blind).toBe(false)
     })
+  })
+})
+
+/**
+ * #1771 (decided 2026-11-23b) — the worked example's door reveals with no instance mounted: its
+ * coding is two fictional coders', and blind mode would withhold all of it from the opener. It is
+ * the ONE spelling of a reveal, which the toggle's reveal arm calls too.
+ */
+describe('revealColleaguesWork — a reveal made outside an instance', () => {
+  it('stores the flag, logs the reveal once, and an instance mounted later starts revealed', () => {
+    setRoster(true, 1)
+    revealColleaguesWork(99, 1, 'example_project')
+    expect(localStorage.getItem('mm-blind-revealed-99-1')).toBe('1')
+    expect(codeAnalysisApi.revealBlindMode).toHaveBeenCalledTimes(1)
+    expect(codeAnalysisApi.revealBlindMode).toHaveBeenCalledWith(99, { surface: 'example_project' })
+    const { result } = renderHook(() => useBlindMode(99))
+    expect(result.current.blind).toBe(false)
+    expect(result.current.withholding).toBe(false)
+  })
+
+  it('an instance already mounted hears it; another coder and another project do not', () => {
+    setRoster(true, 1)
+    const here = renderHook(() => useBlindMode(99))
+    const other = renderHook(() => useBlindMode(100))
+    // Another coder's reveal of THIS project first: coder 1's instance stays blind.
+    act(() => revealColleaguesWork(99, 2, 'example_project'))
+    expect(localStorage.getItem('mm-blind-revealed-99-2')).toBe('1')
+    expect(here.result.current.blind).toBe(true)
+    act(() => revealColleaguesWork(99, 1, 'example_project'))
+    expect(here.result.current.blind).toBe(false)
+    expect(other.result.current.blind).toBe(true)
+  })
+})
+
+/**
+ * #1771's review — project ids are reused, so a deleted project's reveals must go with it, or the
+ * next project given the id opens revealed with no reveal logged for it.
+ */
+describe('forgetBlindReveals — a deleted project', () => {
+  it("removes every coder's reveal of that id and nothing else, and a mounted instance re-blinds", () => {
+    setRoster(true, 1)
+    for (const k of ['mm-blind-revealed-9-1', 'mm-blind-revealed-9-2', 'mm-blind-revealed-9-anon',
+      'mm-blind-revealed-90-1', 'mm-blind-revealed-19-1', 'mm-theme']) localStorage.setItem(k, '1')
+    const mounted = renderHook(() => useBlindMode(9))
+    expect(mounted.result.current.blind).toBe(false)
+    act(() => forgetBlindReveals(9))
+    expect(Object.keys(store).sort()).toEqual(['mm-blind-revealed-19-1', 'mm-blind-revealed-90-1', 'mm-theme'])
+    expect(mounted.result.current.blind).toBe(true)
+    expect(codeAnalysisApi.revealBlindMode).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * #1813 (b) — a restore replaces the whole database, whose projects and coders reuse these ids,
+ * so EVERY project's reveals go (driven 2026-11-26f: a kept reveal of project 1 opened a restored
+ * colleague-coded project 1 revealed, with no reveal in its audit trail).
+ */
+describe('forgetEveryBlindReveal — a restore', () => {
+  it("removes every project's and every coder's reveal and nothing else, and mounted instances re-blind", () => {
+    setRoster(true, 1)
+    for (const k of ['mm-blind-revealed-1-1', 'mm-blind-revealed-9-2', 'mm-blind-revealed-90-anon',
+      'mm-theme', 'mm-zoom', 'blind-revealed-1-1']) localStorage.setItem(k, '1')
+    const one = renderHook(() => useBlindMode(1))
+    const ninety = renderHook(() => useBlindMode(90))
+    expect(one.result.current.blind).toBe(false)
+    act(() => forgetEveryBlindReveal())
+    expect(Object.keys(store).sort()).toEqual(['blind-revealed-1-1', 'mm-theme', 'mm-zoom'])
+    expect(one.result.current.blind).toBe(true)
+    expect(ninety.result.current.blind).toBe(true)
+    expect(codeAnalysisApi.revealBlindMode).not.toHaveBeenCalled()
   })
 })
 

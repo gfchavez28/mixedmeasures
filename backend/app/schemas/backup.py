@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from .common import UTCTimestamp
+
 
 class ProjectBackupSummary(BaseModel):
     name: str
@@ -42,6 +44,16 @@ class BackupManifest(BaseModel):
     project_summaries_unavailable: bool = False
 
 
+class BackupCheckFailure(BaseModel):
+    """The last backup refused because the database failed its check (#1738).
+
+    Both fields are null when the folder's record exists and cannot be read — a
+    failure was recorded, and the screen says so without a time rather than say
+    nothing (`services.backup.read_check_failure`)."""
+    failed_at: UTCTimestamp | None
+    backup_type: str | None
+
+
 class BackupStatus(BaseModel):
     last_backup_at: str | None
     backup_count: int
@@ -61,6 +73,11 @@ class BackupStatus(BaseModel):
     # caller did not pass the settings (a direct service call).
     auto_backup_interval_hours: int | None = None
     auto_backup_max_count: int | None = None
+    # #1738: set while the folder records a backup refused by its check, until one
+    # passes or a restore replaces the database. The one channel for a refusal
+    # nobody watched — an automatic or on-quit backup logs, and a log is out of a
+    # desktop researcher's reach. Settings and the TopRail badge both read it.
+    last_check_failure: BackupCheckFailure | None = None
 
 
 class BackupInfo(BaseModel):

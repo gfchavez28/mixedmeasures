@@ -104,7 +104,7 @@ describe('#1455 — every visible group is drawn over the same categories', () =
 
   it('hidden labels and the reversed scale apply to the union', () => {
     expect(labels(section(r2(), { hiddenLabels: ['3'] }))).toEqual([['4', '6'], ['4', '6']])
-    expect(labels(section(r2(), { reverseScale: true }))).toEqual([['6', '4', '3'], ['6', '4', '3']])
+    expect(labels(section(r2(), { categoryOrder: 'reversed' }))).toEqual([['6', '4', '3'], ['6', '4', '3']])
   })
 
   it('the missing-group bucket is not a visible group and adds no category', () => {

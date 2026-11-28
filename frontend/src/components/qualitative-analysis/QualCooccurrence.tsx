@@ -49,22 +49,11 @@ export default function QualCooccurrence({
   }), [filterParams, cooccurrenceLevel])
 
   const cooccurrenceQuery = useQuery({
-    // #454 rule: the key carries EVERY param the fn sends. document_ids was
-    // missing (a pre-existing violation found wiring observation_ids — a doc
-    // filter change could serve a stale matrix); both ride the key now.
-    queryKey: [
-      'code-cooccurrence', projectId,
-      filterParams.exclude_facilitator,
-      filterParams.conversation_ids,
-      filterParams.participant_ids,
-      filterParams.source,
-      cooccurrenceLevel,
-      filterParams.text_column_ids,
-      filterParams.document_ids,
-      filterParams.observation_ids,
-      filterParams.coder_ids,
-      filterParams.layer_scope,
-    ],
+    // #454 rule: the key carries EVERY param the fn sends — so the key IS the request
+    // (saturation's shape, #1544 D178). It was a hand list, and each new param missed it:
+    // document_ids once, and #1758's code_ids, found by driving — ticking codes in the Lens
+    // served the cached all-codes matrix and sent no request.
+    queryKey: ['code-cooccurrence', projectId, params],
     queryFn: () => codeAnalysisApi.cooccurrence(projectId, params),
     enabled: !!projectId,
   })

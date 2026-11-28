@@ -123,6 +123,13 @@ export default function GroupComparisonTable({
   } else if (firstTest?.test_type === 'one_way_anova') {
     testTypeLabel = 'One-way ANOVA'
   }
+  // #1782 (F-10): the effect size's basis, said where the test is named — the
+  // header above its column is the bare symbol, and Welch pools nothing, so "d"
+  // under it reads as the unpooled kind.
+  const effectBasis = firstTest ? displayedEffect(firstTest) : null
+  if (testTypeLabel && effectBasis?.basis) {
+    testTypeLabel = `${testTypeLabel} — ${effectBasis.symbol} on the ${effectBasis.basis}`
+  }
 
   // Sub-column count per group
   const groupSubCols = nonparametric ? 2 : 3
@@ -135,9 +142,14 @@ export default function GroupComparisonTable({
 
   return (
     <div>
+      {/* #1768 (CB-11): the test's name heads the table; in the footer it sat below
+          the fold whenever the rows ran long. */}
+      {testTypeLabel && (
+        <p className="mb-1.5 text-xs text-mm-text-muted" data-testid="comparison-test-name">{testTypeLabel}</p>
+      )}
       <ScrollableTable>
         <table className="border-collapse text-[13px] w-full" aria-label="Group comparison statistics">
-          <caption className="sr-only">Group comparison: per-group n, mean, and standard deviation with the significance test and effect size for each variable.</caption>
+          <caption className="sr-only">Group comparison: for each variable, the significance test and effect size, then each group's statistics.</caption>
           <thead>
             {/* Header row 1: group names */}
             <tr>
@@ -148,17 +160,10 @@ export default function GroupComparisonTable({
               >
                 Variable
               </th>
-              {groups.map(g => (
-                <th
-                  key={g}
-                  scope="colgroup"
-                  className="px-2 py-1.5 text-center font-medium text-mm-text border-b border-mm-border-subtle bg-mm-surface"
-                  colSpan={groupSubCols}
-                >
-                  {g}
-                </th>
-              ))}
-              {/* r3-9: "Difference" only over the columns that hold Δ — a rank
+              {/* #1768 (CB-11): the test's block comes FIRST, beside the variable —
+                  after the groups it sat 3 columns per group to the right, so with
+                  nine groups no statistic, p or effect size was on the first screen.
+                  r3-9: "Difference" only over the columns that hold Δ — a rank
                   test's two-group columns are U, p and r, not a difference. The
                   predicate is the one the cells below and the export ask. */}
               {hasDifferenceColumn(groups, nonparametric) ? (
@@ -178,12 +183,19 @@ export default function GroupComparisonTable({
                   Test
                 </th>
               )}
-            </tr>
-            {/* Header row 2: sub-columns */}
-            <tr>
               {groups.map(g => (
-                <GroupSubHeaders key={g} nonparametric={nonparametric} />
+                <th
+                  key={g}
+                  scope="colgroup"
+                  className="px-2 py-1.5 text-center font-medium text-mm-text border-b border-mm-border-subtle bg-mm-surface"
+                  colSpan={groupSubCols}
+                >
+                  {g}
+                </th>
               ))}
+            </tr>
+            {/* Header row 2: sub-columns — the test's three, then each group's */}
+            <tr>
               {/* #746: the effect-size header comes from the SAME resolver the
                   cells use, so it names the statistic actually printed below it. */}
               {nonparametric ? (
@@ -207,6 +219,9 @@ export default function GroupComparisonTable({
                   <SubHeader label={effectHeader} />
                 </>
               )}
+              {groups.map(g => (
+                <GroupSubHeaders key={g} nonparametric={nonparametric} />
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -228,13 +243,7 @@ export default function GroupComparisonTable({
                       <div className="truncate max-w-[200px]">{row.label}</div>
                     </th>
 
-                    {/* Per-group stats */}
-                    {groups.map(g => {
-                      const stat = row.group_stats.find(s => s.group === g)
-                      return <GroupStatCells key={g} stat={stat} nonparametric={nonparametric} />
-                    })}
-
-                    {/* Test results */}
+                    {/* Test results — first, beside the variable (#1768) */}
                     {nonparametric ? (
                       <NonParametricTestCells row={row} sigLevels={sigLevels} />
                     ) : isTwoGroup ? (
@@ -242,6 +251,12 @@ export default function GroupComparisonTable({
                     ) : (
                       <MultiGroupTestCells row={row} sigLevels={sigLevels} />
                     )}
+
+                    {/* Per-group stats */}
+                    {groups.map(g => {
+                      const stat = row.group_stats.find(s => s.group === g)
+                      return <GroupStatCells key={g} stat={stat} nonparametric={nonparametric} />
+                    })}
                   </tr>
 
                   {/* Post-hoc expandable row */}
@@ -274,12 +289,6 @@ export default function GroupComparisonTable({
         {sigLevels.show_05 && <span>* p &lt; .05</span>}
         {sigLevels.show_01 && <span>** p &lt; .01</span>}
         {sigLevels.show_001 && <span>*** p &lt; .001</span>}
-        {testTypeLabel && (
-          <>
-            <span className="text-mm-text-faint">|</span>
-            <span>{testTypeLabel}</span>
-          </>
-        )}
         <span className="text-mm-text-faint">|</span>
         <span>Hover cells for details</span>
       </div>

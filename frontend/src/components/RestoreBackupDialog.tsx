@@ -14,6 +14,7 @@ import {
 } from '@/lib/backup-history'
 import { holdPageForRestoreOutcome } from '@/lib/restore-outcome-hold'
 import { useKeepInViewWhen } from '@/hooks/useKeepInViewWhen'
+import { forgetEveryBlindReveal } from '@/hooks/useBlindMode'
 import LongWaitStatus from '@/components/LongWaitStatus'
 import { DIALOG_FITS_VIEWPORT } from '@/components/ConfirmDialog'
 import { Button } from '@/components/ui/button'
@@ -206,6 +207,10 @@ export default function RestoreBackupDialog({
   const handleConfirm = () => {
     // The refusal behind the button's `aria-disabled` (#754).
     if (restore.isPending || !source) return
+    // #1813 (b): the restored database reissues these project and coder ids to ITS projects
+    // and people, so no stored "colleagues revealed" flag may outlive the swap. Forgotten
+    // BEFORE the request: whatever the outcome, and if the window closes mid-restore.
+    forgetEveryBlindReveal()
     restore.mutate({
       source,
       videoExcluded: preview?.manifest.video_excluded ?? false,

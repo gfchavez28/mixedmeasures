@@ -6,6 +6,8 @@ const assert = require('node:assert/strict')
 const http = require('node:http')
 const path = require('node:path')
 const net = require('node:net')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
 const {
   freePort,
   resolveAppPort,
@@ -13,7 +15,33 @@ const {
   buildSpawnEnv,
   waitForHealth,
   stopBackend,
+  healthProof,
+  foreignPortMessage,
+  HEALTH_PROOF_PREFIX,
 } = require('./backend-process')
+
+const TOKEN = 'launch-token-' + 'x'.repeat(51)
+
+/**
+ * A stand-in on a loopback port. `answer(req, challenge)` returns `[status, body]`; every
+ * request it receives is kept, so a test can say what was SENT to it.
+ */
+async function standIn(answer) {
+  const seen = []
+  const server = http.createServer((req, res) => {
+    seen.push({ url: req.url, headers: req.headers })
+    const challenge = new URL(req.url, 'http://x').searchParams.get('challenge')
+    const [status, body] = answer(req, challenge, seen.length)
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json')
+    res.end(typeof body === 'string' ? body : JSON.stringify(body))
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return { port: server.address().port, seen, close: () => new Promise((r) => server.close(r)) }
+}
+
+/** What our engine answers (backend/app/main.py::health_check, #1743). */
+const realEngine = (req, challenge) => [200, { proof: healthProof(TOKEN, challenge), status: 'healthy', database: 'ok' }]
 
 test('freePort returns a usable loopback port', async () => {
   const p = await freePort()
@@ -105,24 +133,174 @@ test('buildSpawnEnv omits the loopback token when absent', () => {
   assert.equal(env.MM_LOOPBACK_TOKEN, undefined)
 })
 
-test('waitForHealth resolves once a server returns 200', async () => {
+test('waitForHealth resolves once OUR engine answers 200 with its proof (#1743)', async () => {
+  const s = await standIn(realEngine)
+  try {
+    await waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 50 })
+  } finally {
+    await s.close()
+  }
+})
+
+test('waitForHealth keeps waiting through a 503, then takes the proof', async () => {
+  const s = await standIn((req, challenge, n) => (n < 3 ? [503, { status: 'degraded' }] : realEngine(req, challenge)))
+  try {
+    await waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 20 })
+    assert.equal(s.seen.length, 3)
+  } finally {
+    await s.close()
+  }
+})
+
+// #1743 — the case the report traced: another program listening on the saved port in the
+// gap before the engine binds it. It used to be taken for the engine on its first 200.
+test('a program on our port that answers 200 WITHOUT the proof is refused at once, and is sent no token', async () => {
+  const s = await standIn(() => [200, { status: 'healthy', database: 'ok' }])
+  try {
+    const started = Date.now()
+    await assert.rejects(
+      () => waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 50 }),
+      (err) => err.code === 'MM_FOREIGN_PORT' && err.message === foreignPortMessage(s.port),
+    )
+    assert.ok(Date.now() - started < 2_000, 'it waited for the deadline instead of saying so')
+    assert.equal(s.seen.length, 1)
+    for (const { url, headers } of s.seen) {
+      assert.equal(headers['x-mm-loopback-token'], undefined, 'the token was sent to the stand-in')
+      assert.ok(!url.includes(TOKEN) && !JSON.stringify(headers).includes(TOKEN), 'the token travelled')
+      assert.match(url, /^\/health\?challenge=[0-9a-f]{32}$/)
+    }
+  } finally {
+    await s.close()
+  }
+})
+
+test('a wrong proof, a replayed proof, a proof for another token or a non-JSON 200 is refused', async () => {
+  const replay = healthProof(TOKEN, '00'.repeat(16))
+  const answers = [
+    () => [200, { proof: 'f'.repeat(64) }],
+    () => [200, { proof: replay }],                                       // not THIS challenge
+    (req, challenge) => [200, { proof: healthProof('another-launch', challenge) }],
+    (req, challenge) => [200, { proof: healthProof(TOKEN, challenge).toUpperCase() }],
+    () => [200, 'ok'],
+    () => [200, { proof: 42 }],
+  ]
+  for (const answer of answers) {
+    const s = await standIn(answer)
+    try {
+      await assert.rejects(
+        () => waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 50 }),
+        (err) => err.code === 'MM_FOREIGN_PORT',
+      )
+    } finally {
+      await s.close()
+    }
+  }
+})
+
+test('each probe sends a FRESH challenge, so an answer cannot be recorded and replayed', async () => {
+  const s = await standIn((req, challenge, n) => (n < 4 ? [503, {}] : realEngine(req, challenge)))
+  try {
+    await waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 10 })
+    const challenges = s.seen.map(({ url }) => new URL(url, 'http://x').searchParams.get('challenge'))
+    assert.equal(new Set(challenges).size, challenges.length)
+  } finally {
+    await s.close()
+  }
+})
+
+test('an oversized 200 is not our engine either, and is not read to the end', async () => {
+  const s = await standIn(() => [200, JSON.stringify({ pad: 'x'.repeat(200 * 1024) })])
+  try {
+    await assert.rejects(
+      () => waitForHealth(s.port, { token: TOKEN, timeoutMs: 5_000, intervalMs: 50 }),
+      (err) => err.code === 'MM_FOREIGN_PORT',
+    )
+  } finally {
+    await s.close()
+  }
+})
+
+// The review's case: `req.setTimeout` is an idle timer, so a server dripping one byte at a
+// time held an attempt open past every deadline (12 s against 4 s, measured).
+test('a 200 whose body drips in is refused within one attempt\'s budget', async () => {
+  const timers = []
   const server = http.createServer((req, res) => {
-    if (req.url === '/health') { res.statusCode = 200; res.end('ok') }
-    else { res.statusCode = 404; res.end() }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.write('{')
+    timers.push(setInterval(() => res.write(' '), 50))
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
-  const port = server.address().port
   try {
-    await waitForHealth(port, { timeoutMs: 5_000, intervalMs: 50 })
+    const started = Date.now()
+    await assert.rejects(
+      () => waitForHealth(server.address().port, { token: TOKEN, timeoutMs: 10_000, intervalMs: 20, attemptMs: 300 }),
+      (err) => err.code === 'MM_FOREIGN_PORT',
+    )
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`)
   } finally {
-    server.close()
+    timers.forEach(clearInterval)
+    server.closeAllConnections()
+    await new Promise((r) => server.close(r))
   }
+})
+
+test('a server that never answers is retried, and the startup deadline still ends the wait', async () => {
+  const server = http.createServer(() => {}) // accepts, never responds
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  try {
+    const started = Date.now()
+    await assert.rejects(
+      () => waitForHealth(server.address().port, { token: TOKEN, timeoutMs: 700, intervalMs: 20, attemptMs: 200 }),
+      /did not become healthy within 700ms/,
+    )
+    assert.ok(Date.now() - started < 3_000, `took ${Date.now() - started} ms`)
+  } finally {
+    server.closeAllConnections()
+    await new Promise((r) => server.close(r))
+  }
+})
+
+test('waitForHealth refuses to run without the launch token (it could not tell who answered)', async () => {
+  const s = await standIn(realEngine)
+  try {
+    for (const token of [undefined, '', null, 42]) {
+      await assert.rejects(() => waitForHealth(s.port, { token, timeoutMs: 1_000, intervalMs: 50 }), TypeError)
+    }
+    assert.equal(s.seen.length, 0, 'it probed without a token')
+  } finally {
+    await s.close()
+  }
+})
+
+// The vector was computed by `openssl`, independently of both halves; the engine's test
+// (backend/tests/test_health_proof_1743.py) pins the Python half to the same value.
+test('the proof matches the openssl vector the engine is pinned to', () => {
+  assert.equal(HEALTH_PROOF_PREFIX, 'mm-health-proof:')
+  assert.equal(
+    healthProof('0123456789abcdef'.repeat(4), '00112233445566778899aabbccddeeff'),
+    'abc14843129e26d8a0cc954ebc14fe24778905a63f5b660ad051e407a49a7d55',
+  )
+})
+
+test('main.js hands this launch\'s token to the startup probe', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8')
+  assert.match(src, /const loopbackToken = randomBytes\(32\)\.toString\('hex'\)/)
+  assert.match(src, /waitForHealth\(port, \{ token: loopbackToken,/)
+})
+
+test('the crash dialog says what happened and what to do, in plain words', () => {
+  const text = foreignPortMessage(51234)
+  assert.match(text, /^Another program on this computer answered/)
+  assert.match(text, /port 51234/)
+  assert.match(text, /sent it no data/)
+  assert.match(text, /start Mixed Measures again/)
+  assert.ok(!/\n/.test(text))
 })
 
 test('waitForHealth bails fast when the process has exited', async () => {
   const p = await freePort() // nothing listening here
   await assert.rejects(
-    () => waitForHealth(p, { timeoutMs: 5_000, intervalMs: 50, isExited: () => true }),
+    () => waitForHealth(p, { token: TOKEN, timeoutMs: 5_000, intervalMs: 50, isExited: () => true }),
     /exited before it became healthy/,
   )
 })
@@ -130,7 +308,7 @@ test('waitForHealth bails fast when the process has exited', async () => {
 test('waitForHealth times out when never healthy', async () => {
   const p = await freePort()
   await assert.rejects(
-    () => waitForHealth(p, { timeoutMs: 250, intervalMs: 50 }),
+    () => waitForHealth(p, { token: TOKEN, timeoutMs: 250, intervalMs: 50 }),
     /did not become healthy/,
   )
 })

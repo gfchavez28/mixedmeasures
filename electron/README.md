@@ -191,10 +191,14 @@ An update installs through the normal quit path (`quitAndInstall()` calls
 hard-kills the backend and therefore writes no shutdown backup, the renderer takes
 a fresh backup before requesting an install.
 
-A read-only AppImage (installed to `/opt`, or an immutable distro) cannot replace
-itself; that install reports itself as unsupported and points at the release page
-instead of failing. Being offline is a normal state and is never surfaced as an
-error.
+**A Linux AppImage is notify-only (#1446, 2026-11-22):** it checks for a new version
+and says so, with a link to the release page, but never downloads or replaces itself.
+electron-updater verifies an AppImage only against a SHA-512 from the same feed, then
+deletes the running file and runs the new one, so the install rested on TLS alone;
+macOS and Windows check each update's code signature. `updater.js::updateMode` decides
+it (`install` · `notify` · `none`). Linux not started from its AppImage, and a dev run,
+report themselves as unsupported and point at the release page. Being offline is a
+normal state and is never surfaced as an error.
 
 ## Building and running a dev shell
 

@@ -15,7 +15,20 @@ export interface NotesPanelHandle {
   focus: () => void
   focusLastItem: () => void
   focusNote: (noteId: number) => void
-  createForExcerpt: (excerptId: number, segmentId: number) => void
+}
+
+/**
+ * #1820 — "write a note for this quote", handed to the panel as STATE.
+ *
+ * It was a ref call (`createForExcerpt`) made in the same pass that un-collapsed the panel —
+ * and a collapsed `CollapsiblePanel` does not mount its children, so the ref was null, the
+ * call reached nothing, and the note typed next was saved with neither quote nor passage.
+ * A prop is read when the panel MOUNTS as well as when it changes, so the request survives the
+ * panel opening. The panel takes it once and says so (`onExcerptNoteRequestTaken`).
+ */
+export interface ExcerptNoteRequest {
+  excerptId: number
+  segmentId: number
 }
 
 interface NotesPanelProps {
@@ -23,6 +36,10 @@ interface NotesPanelProps {
   conversationId: number
   selectedSegmentId: number | null
   onJumpToSegment: (segmentId: number) => void
+  /** #1820 — a quote waiting for its note (REQUIRED: `null` when none), taken on mount or change. */
+  excerptNoteRequest: ExcerptNoteRequest | null
+  /** Called once the request is taken, so the owner clears it (a stable callback). */
+  onExcerptNoteRequestTaken: () => void
   // Keyboard navigation props (Item 56, 57)
   isFocused?: boolean
   onFocusChange?: (focused: boolean) => void
@@ -36,6 +53,8 @@ const NotesPanel = forwardRef<NotesPanelHandle, NotesPanelProps>(function NotesP
   conversationId,
   selectedSegmentId,
   onJumpToSegment,
+  excerptNoteRequest,
+  onExcerptNoteRequestTaken,
   isFocused = false,
   onFocusChange,
   onNavigateToTranscript,
@@ -120,12 +139,18 @@ const NotesPanel = forwardRef<NotesPanelHandle, NotesPanelProps>(function NotesP
         }
       }
     },
-    createForExcerpt: (excerptId: number, segmentId: number) => {
-      setPendingExcerptId(excerptId)
-      setPendingExcerptSegmentId(segmentId)
-      inputRef.current?.focus()
-    },
   }), [filteredNotes, notes, searchQuery])
+
+  // 🔴 #1820 — a quote waiting for its note, read on MOUNT as well as on change (the panel may
+  // have been collapsed, and so unmounted, when it was asked). Taken once.
+  useEffect(() => {
+    if (!excerptNoteRequest) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a request handed over as state, taken once
+    setPendingExcerptId(excerptNoteRequest.excerptId)
+    setPendingExcerptSegmentId(excerptNoteRequest.segmentId)
+    inputRef.current?.focus()
+    onExcerptNoteRequestTaken()
+  }, [excerptNoteRequest, onExcerptNoteRequestTaken])
 
   const createNoteMutation = useMutation({
     mutationFn: (data: { content: string; excerpt_id?: number; segment_id?: number }) =>

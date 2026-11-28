@@ -34,6 +34,15 @@ export function isSupportedDatasetFile(filename: string): boolean {
 }
 
 /**
+ * True for a CSV — the one dataset format a chosen ENCODING reads (#1763 IW-14).
+ * The server ignores it for `.xlsx` and `.sav` (`routers/dataset.py::_upload_to_csv_text`),
+ * which record their own.
+ */
+export function isCsvDatasetFile(filename: string): boolean {
+  return /\.csv$/.test(filename.toLowerCase())
+}
+
+/**
  * The per-file limit a dataset upload meets — the shared import limit, declared in
  * `lib/upload-limits.ts` (#1007), which mirrors backend `MAX_UPLOAD_SIZE`. Kept
  * under this name because the timeout below derives its cap from it.

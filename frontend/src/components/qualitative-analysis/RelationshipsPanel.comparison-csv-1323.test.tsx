@@ -48,7 +48,8 @@ function exportWith(qaOver: Record<string, unknown>, ratingsFollowCoderIds = fal
       />
     </MemoryRouter>,
   )
-  fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+  // #1758 (AL-16): named for its file.
+  fireEvent.click(screen.getByRole('button', { name: 'Comparison CSV' }))
   expect(csv).toHaveBeenCalledTimes(1)
   return csv.mock.calls[0][1] as Record<string, string>
 }

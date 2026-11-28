@@ -11,31 +11,31 @@ sequential**: the assessment numbers show *which* schools improved, the teacher
 focus groups and principal interviews explain *why*, and the two strands come
 together on the integration Canvas.
 
-It exercises the full workflow: importing survey/assessment data, recoding and
-computing scales, running group comparisons, coding interviews and documents
-against a shared codebook, linking participants across sources, and writing up
-findings with live excerpts and results on the Canvas.
+It exercises the full workflow: importing assessment and observation data,
+recoding and computing variables, running group comparisons, coding interviews
+and documents against a shared codebook (with one rated code, and a second coder
+on two focus groups so agreement can be checked), linking participants across
+sources, and writing up findings on the Canvas with quotes and a joint display
+that sets the two strands side by side.
 
-> Everything in the data — names, schools, the district, people, and the
-> "Trailhead Math" curriculum — is invented for teaching purposes. Do not treat
-> any figure as a real finding.
+> Everything in the data — names, schools, the district, people, the two coders,
+> and the "Trailhead Math" curriculum — is invented for teaching purposes. Do not
+> treat any figure as a real finding.
 
-## Get the files
+## Open it
 
-The sample data set is attached to the v1.0.0 release (it's data, not code, so it
-lives with the installers rather than in the source tree):
+The finished project ships with the app. With no projects yet, the project list
+offers **Open the example project**. Its coding is by two fictional coders, and
+it is shown to you when the project opens.
 
-- **`ferncrest-example.mmproject`** — the finished project. Open it directly in
-  Mixed Measures to explore a completed study.
-- **`ferncrest-example-raw.zip`** — the raw source files (four datasets, eight
-  principal interviews, four teacher focus groups, two program documents) if you'd
-  rather build the project yourself by following the walkthrough.
+## Build it yourself
 
-Download both from the [v1.0.0 release](https://github.com/gfchavez28/mixedmeasures/releases/tag/v1.0.0).
+The raw source files — three datasets plus an earlier fidelity round to append,
+eight principal interviews, four teacher focus groups, two program documents and
+a teacher roster — are a release download (`ferncrest-example-raw.zip`), kept
+out of the source tree because they are data, not code.
 
-## Walk through it
-
-[`ferncrest-walkthrough.md`](ferncrest-walkthrough.md) rebuilds the study from the
-raw files, start to finish — about an hour or two at an unhurried pace. Building it
-yourself is the fastest way to learn how the pieces fit together; opening the
-finished `.mmproject` and taking it apart is the quicker tour.
+[`ferncrest-walkthrough.md`](ferncrest-walkthrough.md) rebuilds the study from
+those files, start to finish — about an hour or two at an unhurried pace.
+Building it yourself is the fastest way to learn how the pieces fit together;
+opening the finished project and taking it apart is the quicker tour.

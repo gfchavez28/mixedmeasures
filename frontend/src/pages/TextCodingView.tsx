@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
-import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData, type InfiniteData } from '@tanstack/react-query'
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   BookOpen, Shuffle, Eye, EyeOff, Quote, Search, Download, BarChart3, Undo2, Redo2,
   ChevronLeft, ChevronRight, Check, Pencil, SkipForward,
@@ -21,7 +21,9 @@ import {
   type TextCodingViewConfig, type TextCodingColumn, type Code, type TextCodingListResponse,
 } from '@/lib/api'
 import { invalidateTextEmptinessReaders } from '@/lib/text-coding-cache'
+import { textNoteDeleteEntry } from '@/lib/text-note-delete-entry'
 import { useListLoad } from '@/hooks/useListLoad'
+import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
 import { LoadState, LoadingNotice } from '@/components/LoadStatus'
 import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
@@ -48,7 +50,7 @@ import CoderFilterPopover from '@/components/CoderFilterPopover'
 import BlindModeToggle from '@/components/BlindModeToggle'
 import CoderCountBadge from '@/components/CoderCountBadge'
 import { useBlindMode } from '@/hooks/useBlindMode'
-import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
+import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import TextCodePanel from '@/components/TextCodePanel'
 import TextNotesPanel from '@/components/TextNotesPanel'
 import CollapsiblePanel, { PANEL_EXPANDED, PANEL_RAIL_SCROLL } from '@/components/CollapsiblePanel'
@@ -60,6 +62,19 @@ import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import FloatingCreateCode, { type FloatingCoords } from '@/components/FloatingCreateCode'
 import FloatingCreateNote from '@/components/FloatingCreateNote'
 import { coordsFromElement, selectionPrefill } from '@/lib/floating-utils'
+import { nothingUncodedMessage } from '@/lib/jump-uncoded'
+import { cn } from '@/lib/utils'
+
+/** #1760 CW-16 — why a context toggle cannot add its column here (the remedy is
+ *  on another screen, so the reason names it). */
+const NO_DEMOGRAPHICS_REASON = 'this dataset has no demographic variables — set one in its Variables view'
+const NO_OTHER_TEXTS_REASON = 'this dataset has no other text question'
+
+/** #1755 — By Record fetches the next page this many records before the end. */
+const RECORD_LOAD_AHEAD = 3
+/** #1755 — how many pages the *By Record* switch reads to find a selected
+ * text's record before it settles for the first one (and says so). */
+const RECORD_SEEK_PAGES = 5
 
 type ViewMode = 'by_text' | 'by_record'
 type ActiveTab = 'coding' | 'analysis'
@@ -203,6 +218,21 @@ export default function TextCodingView() {
   // ── Comments query ────────────────────────────────────────────────────
 
   const columnIdsStr = focalColumnIds.join(',')
+  /** #1755 — By Text pages ONE column: the one on screen. Paged across every
+   * focal column (column-major), the loaded rows were the first column's, so
+   * *Next column* landed on a column with nothing loaded and read "No texts
+   * found. Try adjusting your filters." above "Showing 200 of 520". Resolved
+   * here rather than read from `activeColumnId`, which the sync effect below
+   * sets a render late — the first request would ask for every column. */
+  const queryColumnId = viewMode === 'by_text'
+    ? (activeColumnId !== null && focalColumnIds.includes(activeColumnId) ? activeColumnId : focalColumnIds[0] ?? null)
+    : null
+  const textsColumnIdsStr = queryColumnId !== null ? String(queryColumnId) : columnIdsStr
+  /** #1755 — By Record pages whole RECORDS, so a card never shows half a record. */
+  const groupByRecord = viewMode === 'by_record'
+  /** #1747/#1755 — whether a search or filter narrows the texts, for the two
+   * sentences that must not blame (or ignore) one. */
+  const textsNarrowed = searchText !== '' || quotedOnly || (datasetFilterIds?.length ?? 0) > 0
 
   /** #844 — the texts arrive one PAGE at a time.
    *
@@ -216,9 +246,10 @@ export default function TextCodingView() {
    * would silently take its "not quoted" branch and duplicate the excerpt.
    */
   const commentsQuery = useInfiniteQuery({
-    queryKey: ['text-data', projectId, columnIdsStr, datasetFilterIds, hideEmpty, searchText, randomSeed, quotedOnly],
+    queryKey: ['text-data', projectId, textsColumnIdsStr, groupByRecord, datasetFilterIds, hideEmpty, searchText, randomSeed, quotedOnly],
     queryFn: ({ pageParam }) => textCodingApi.list(projectId, {
-      column_ids: columnIdsStr,
+      column_ids: textsColumnIdsStr,
+      ...(groupByRecord ? { group_by_record: true } : {}),
       dataset_ids: datasetFilterIds?.join(','),
       hide_empty: hideEmpty,
       search: searchText || undefined,
@@ -233,7 +264,13 @@ export default function TextCodingView() {
     getNextPageParam: (last, all) =>
       last.has_more ? all.reduce((n, p) => n + p.texts.length, 0) : undefined,
     enabled: focalColumnIds.length > 0,
-    placeholderData: keepPreviousData,
+    // #1038 (i): the previous answer is held across a FILTER change only. A new
+    // column or mode is a different list (#1755); its last rows shown under the
+    // new one would be the "as if current" claim `list-load-state.md` §1 forbids.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === textsColumnIdsStr && previousQuery?.queryKey[3] === groupByRecord
+        ? previous
+        : undefined,
   })
   const { data: commentsData, fetchNextPage, hasNextPage, isFetchingNextPage } = commentsQuery
   /** #961 — read ONLY once a column is selected (the query is disabled before,
@@ -262,6 +299,21 @@ export default function TextCodingView() {
   /** Totals for the WHOLE selection — identical on every page, so page 0 is
    * as good as any. Never `comments.length`, which is what is LOADED. */
   const totalTexts = commentsData?.pages[0]?.total_texts ?? 0
+  /** #1755 — the selection's RECORD count, for By Record's "N of M". */
+  const totalRecords = commentsData?.pages[0]?.total_rows ?? 0
+
+  /** #1755 — a selection names texts in the LOADED list, and a new column or
+   * mode is a new list: carried across, it would name rows that the handlers'
+   * `comments.find(...)` cannot see (a bulk quote then takes its "not quoted"
+   * branch and duplicates the excerpt — the hazard #844 recorded). */
+  // Adjusted while rendering (React's "state that resets when an input
+  // changes"), so no render ever pairs the new list with the old selection.
+  const textsListKey = `${textsColumnIdsStr}|${groupByRecord}`
+  const [selectionListKey, setSelectionListKey] = useState(textsListKey)
+  if (selectionListKey !== textsListKey) {
+    setSelectionListKey(textsListKey)
+    setSelectedValueIds([])
+  }
 
   // ── Column banner state ─────────────────────────────────────────────
 
@@ -303,39 +355,199 @@ export default function TextCodingView() {
   const activeColumn = activeColumnId ? columnLookup.get(activeColumnId) ?? null : null
   const activeColumnIndex = activeColumnId ? focalColumnIds.indexOf(activeColumnId) : -1
 
+  /** #1760 CW-16 — By Text's *Demographics* and *Other texts* add a column that
+   * is empty on every row when the coded column's dataset has nothing of that
+   * kind; they now say so and add nothing. `null` = not known yet (the toggle
+   * acts as before). Other texts reads the project's text-column list, the same
+   * TEXT_TYPES the record context uses; demographics needs the dataset's
+   * columns (the Variables view's cache key). */
+  const activeDatasetId = activeColumn?.dataset_id ?? null
+  const datasetColumnsQuery = useQuery({
+    queryKey: ['dataset-columns', projectId, activeDatasetId],
+    queryFn: () => datasetsApi.listColumns(projectId, activeDatasetId!) as Promise<{ column_type: string }[]>,
+    enabled: viewMode === 'by_text' && activeDatasetId !== null,
+  })
+  const hasDemographics: boolean | null = datasetColumnsQuery.data
+    ? datasetColumnsQuery.data.some(c => c.column_type === 'demographic')
+    : null
+  const hasOtherTexts: boolean | null = activeColumn && columnsLoad.status === 'ready'
+    ? textColumns.some(c => c.dataset_id === activeColumn.dataset_id && c.column_id !== activeColumn.column_id)
+    : null
+  /** What the grid shows: the researcher's saved choice, less a kind this dataset lacks. */
+  const shownContext = useMemo(() => ({
+    ...contextVisible,
+    demographics: contextVisible.demographics && hasDemographics !== false,
+    otherComments: contextVisible.otherComments && hasOtherTexts !== false,
+  }), [contextVisible, hasDemographics, hasOtherTexts])
+
   const filteredComments = useMemo(() => {
     if (viewMode !== 'by_text' || !activeColumnId) return comments
     return comments.filter(c => c.column_id === activeColumnId)
   }, [comments, activeColumnId, viewMode])
 
+  /** #1755 review — a column not yet loaded shows a loading line in the grid's
+   * place, so a `[`/`]` pressed from the grid drops focus to `<body>`. Set when
+   * the switch began in the grid; the effect below lands it back once the
+   * column answers — only if focus is still lost, never stealing it. */
+  const landGridAfterSwitch = useRef(false)
   const goToColumn = useCallback((delta: number) => {
     const newIdx = activeColumnIndex + delta
     if (newIdx >= 0 && newIdx < focalColumnIds.length) {
+      landGridAfterSwitch.current = !!document.activeElement?.closest('[role="grid"]')
       setActiveColumnId(focalColumnIds[newIdx])
       setSelectedValueIds([])
     }
   }, [activeColumnIndex, focalColumnIds])
+  useEffect(() => {
+    if (!landGridAfterSwitch.current || viewMode !== 'by_text' || textsLoad.status !== 'ready') return
+    landGridAfterSwitch.current = false
+    const focused = document.activeElement
+    if (focused === null || focused === document.body) byTextRef.current?.focusGrid()
+  }, [textsLoad.status, queryColumnId, viewMode])
 
   // ── Record navigation (By Record mode) ─────────────────────
 
+  /** #1755 — the records loaded WHOLE. By Record's pages are record-grouped
+   * (`group_by_record`), so only the LAST record of what is loaded can be cut
+   * by a page boundary; while more is to come it is left out, or its card would
+   * show part of the record as all of it. */
+  const hasMoreTexts = !!hasNextPage
   const records = useMemo(() => {
     const seen = new Map<number, (typeof comments)[0]>()
     for (const c of comments) {
       if (!seen.has(c.dataset_row_id)) seen.set(c.dataset_row_id, c)
     }
-    return Array.from(seen.values())
-  }, [comments])
+    const all = Array.from(seen.values())
+    return viewMode === 'by_record' && hasMoreTexts ? all.slice(0, -1) : all
+  }, [comments, viewMode, hasMoreTexts])
+  /** The texts of those whole records — By Record's panel and its `j` walk. */
+  const recordModeComments = useMemo(() => {
+    if (viewMode !== 'by_record' || !hasMoreTexts) return comments
+    const whole = new Set(records.map(r => r.dataset_row_id))
+    return comments.filter(c => whole.has(c.dataset_row_id))
+  }, [comments, records, viewMode, hasMoreTexts])
 
-  const currentRecordId = selectedRecordId ?? records[0]?.dataset_row_id ?? null
+  /** #1755 — the list a chosen record belongs to: the focal columns and every
+   * filter. A record chosen in one list is not a position in another. */
+  const textsFiltersKey = JSON.stringify([columnIdsStr, datasetFilterIds, hideEmpty, searchText, randomSeed, quotedOnly])
+  /** #1755 — the *By Record* switch from a selected text: find that text's
+   * record, then select the text in it. Bounded (`RECORD_SEEK_PAGES`) and tied
+   * to the list it was asked in, so a far-down record or a filter change never
+   * pages through the whole selection. */
+  const [seek, setSeek] = useState<{ rowId: number; valueId: number; key: string } | null>(null)
+  /** #1755 — *Next record* pressed on the last loaded record: FROM which record,
+   * so a later Previous, pick or jump is never overridden when the page lands. */
+  const [advanceFrom, setAdvanceFrom] = useState<number | null>(null)
+
+  // Adjusted while rendering, as above: a filter, search or shuffle change
+  // starts the list at its first record — unless the switch just asked this
+  // list to find one.
+  const [recordListKey, setRecordListKey] = useState(textsFiltersKey)
+  if (recordListKey !== textsFiltersKey) {
+    setRecordListKey(textsFiltersKey)
+    if (!(seek && seek.key === textsFiltersKey)) setSelectedRecordId(null)
+    setAdvanceFrom(null)
+  }
+
+  const selectedRecordLoaded = selectedRecordId !== null && records.some(r => r.dataset_row_id === selectedRecordId)
+  const currentRecordId = selectedRecordLoaded ? selectedRecordId : records[0]?.dataset_row_id ?? null
   const currentRecordIndex = records.findIndex(r => r.dataset_row_id === currentRecordId)
+
+  /** #1766 — the texts a selection may hold: By Text's loaded column, or the
+   * texts of the one record By Record shows. A filter, search or shuffle change
+   * used to keep the selection, so a chord applied to texts the new list did not
+   * show, and `captureApply` read their missing details as "not held" — its undo
+   * stripped coding they already had. A text not in the list is dropped.
+   * ⚠️ No "wait for the new list" gate: while a filter change loads, the list
+   * is the HELD previous answer, which holds everything selected from it, so
+   * nothing drops early — a gate on `updatingFilter` was mutation-tested and
+   * changed nothing (#941). A FAILED load is an empty list, and the selection
+   * goes with it: a chord must not act on texts no list shows. */
+  const selectableTextIds = useMemo(() => {
+    const shown = viewMode === 'by_record'
+      ? recordModeComments.filter(c => c.dataset_row_id === currentRecordId)
+      : filteredComments
+    return new Set(shown.map(c => c.dataset_value_id))
+  }, [viewMode, recordModeComments, filteredComments, currentRecordId])
+  useDropHiddenSelection({
+    shownIds: selectableTextIds,
+    selectedIds: selectedValueIds,
+    onSelectionChange: setSelectedValueIds,
+    units: { one: 'text', many: 'texts' },
+  })
+  const loadedPages = commentsData?.pages.length ?? 0
+  const seekActive = viewMode === 'by_record' && seek !== null && seek.key === textsFiltersKey
+  const seekFound = seekActive && seek !== null && records.some(r => r.dataset_row_id === seek.rowId)
+  const seekingRecord = seekActive && !seekFound && hasMoreTexts && loadedPages < RECORD_SEEK_PAGES
+  const nextPageFailed = commentsQuery.isFetchNextPageError
+  const fetchingTexts = commentsQuery.isFetching
+  const seekGaveUp = seekActive && !seekFound && !seekingRecord && !fetchingTexts && textsLoad.status === 'ready'
+
+  // The record arrived: open it and select the text the switch came from.
+  if (seekFound && seek) {
+    setSeek(null)
+    setSelectedRecordId(seek.rowId)
+    setSelectedValueIds([seek.valueId])
+  }
+
+  // The record a pending *Next* waited for arrived. (Every move a person makes
+  // cancels it through `chooseRecord`, and a list change through the reset
+  // above — so a comparison with the current record here would be redundant,
+  // and a mutant removing it survived; #941.)
+  if (advanceFrom !== null) {
+    if (viewMode !== 'by_record' || !hasNextPage && currentRecordIndex + 1 >= records.length) {
+      setAdvanceFrom(null)
+    } else if (currentRecordIndex + 1 < records.length) {
+      setAdvanceFrom(null)
+      setSelectedRecordId(records[currentRecordIndex + 1].dataset_row_id)
+      setSelectedValueIds([])
+    }
+  }
+
+  /** Every record move a person makes ends a seek and a pending *Next*. */
+  const chooseRecord = useCallback((rowId: number) => {
+    setSeek(null)
+    setAdvanceFrom(null)
+    setSelectedRecordId(rowId)
+    setSelectedValueIds([])
+  }, [])
 
   const goToRecord = useCallback((delta: number) => {
     const newIdx = currentRecordIndex + delta
     if (newIdx >= 0 && newIdx < records.length) {
-      setSelectedRecordId(records[newIdx].dataset_row_id)
-      setSelectedValueIds([])
+      chooseRecord(records[newIdx].dataset_row_id)
+      return
     }
-  }, [currentRecordIndex, records])
+    // #1755: the next record is beyond what is loaded — load it, then move.
+    // `cancelRefetch: false`: a re-read in flight (an apply's) is never
+    // discarded for a next page; the effect below asks once it settles.
+    if (delta > 0 && hasNextPage && currentRecordId !== null) {
+      setSeek(null)
+      setAdvanceFrom(currentRecordId)
+      if (!fetchingTexts) void fetchNextPage({ cancelRefetch: false })
+    }
+  }, [currentRecordIndex, records, hasNextPage, currentRecordId, fetchingTexts, fetchNextPage, chooseRecord])
+
+  // #1755 — By Record loads ahead: within a few records of the end, while
+  // seeking, and for a pending *Next*. Never while the list is being read
+  // (`fetchNextPage` would cancel an apply's re-read — the review's blocking
+  // finding), and a FAILED page is retried only by a press, never here.
+  useEffect(() => {
+    if (viewMode !== 'by_record' || !hasNextPage || fetchingTexts || updatingFilter || nextPageFailed) return
+    if (advanceFrom !== null || seekingRecord || currentRecordIndex >= records.length - RECORD_LOAD_AHEAD) {
+      void fetchNextPage({ cancelRefetch: false })
+    }
+  }, [viewMode, hasNextPage, fetchingTexts, updatingFilter, nextPageFailed, advanceFrom,
+      seekingRecord, currentRecordIndex, records.length, fetchNextPage])
+
+  /** What the record navigator says about loading, when it says anything. */
+  const recordNavStatus = nextPageFailed
+    ? (currentRecordIndex === records.length - 1
+        ? 'More records could not be loaded. Next tries again.'
+        : 'More records could not be loaded.')
+    : seekGaveUp
+      ? 'The selected text’s record is not among those loaded; showing the first record.'
+      : (advanceFrom !== null || seekingRecord) && fetchingTexts ? 'Loading more records…' : ''
 
   // ── Column name editing ─────────────────────────────────────────────
 
@@ -631,9 +843,13 @@ export default function TextCodingView() {
 
   // ── Code toggle handler ───────────────────────────────────────────────
 
-  const handleCodeToggle = useCallback(async (codeId: number) => {
-    if (selectedValueIds.length === 0) return
-    const targets = selectedValueIds
+  /** `only` names the texts to act on when the caller is not the selection —
+   *  a row menu acts on ITS row (#1760 CW-9: it set the selection and then read
+   *  the old one from this closure, so it coded the whole multi-selection and,
+   *  with any text there lacking the code, never removed it beside its ✓). */
+  const handleCodeToggle = useCallback(async (codeId: number, only?: number[]) => {
+    const targets = only ?? selectedValueIds
+    if (targets.length === 0) return
     const code = codeMap.get(codeId)
 
     // Check if the ACTIVE coder already applied the code to all selected (INV-6/#446):
@@ -830,13 +1046,13 @@ export default function TextCodingView() {
           // success, for two independent reasons either of which was fatal:
           //
           //  1. `getQueryData` is EXACT-match (the #800 rule). This query's real key
-          //     is 8 elements — ['text-data', projectId, columnIdsStr, datasetFilterIds,
-          //     hideEmpty, searchText, randomSeed, quotedOnly] — so a 2-element key
-          //     matched nothing and returned undefined every time.
+          //     was 8 elements then (9 since #1755 added the mode) — so a 2-element
+          //     key matched nothing and returned undefined every time.
           //  2. It then read `.comments`; the response field is `texts`.
           //
           // Fixed with the PREFIX-matching pair, which also means the undo does not
-          // have to restate an 8-element key it cannot keep in step. `refetchQueries`
+          // have to restate a long key it cannot keep in step (#1755 proved it: the
+          // key grew and this walk needed no change). `refetchQueries`
           // is awaited first because `redo` only INVALIDATED — without the await the
           // cache still holds the pre-quote rows, where every `excerpt_id` is null,
           // and the undo silently no-ops exactly as before.
@@ -860,8 +1076,13 @@ export default function TextCodingView() {
             }
           }
           for (const dvId of valueIds) {
+            // #1755 review: each column and mode is its own cache now, and an
+            // inactive one is collected after five minutes — so a text whose quote
+            // is not in any cache is asked for its whole quote by the server
+            // (`whole-passage` returns the existing one), never skipped in silence.
             const excerptId = excerptIdByValueId.get(dvId)
-            if (excerptId != null) await excerptsApi.delete(projectId, excerptId)
+              ?? (await excerptsApi.wholePassage(projectId, { dataset_value_id: dvId })).id
+            await excerptsApi.delete(projectId, excerptId)
           }
           queryClient.invalidateQueries({ queryKey: ['text-data', projectId] })
           queryClient.invalidateQueries({ queryKey: ['excerpts-quoted', projectId] })
@@ -875,39 +1096,50 @@ export default function TextCodingView() {
 
   // ── Note deletion with undo ─────────────────────────────────────────
 
-  const handleDeleteNote = useCallback(async (noteId: number, noteContent: string, datasetValueId: number) => {
-    await history.execute({
-      type: 'text_note_delete',
-      description: 'Delete note',
-      redo: async () => {
-        await textCodingApi.deleteNote(projectId, noteId)
-        queryClient.invalidateQueries({ queryKey: ['text-notes'] })
-        queryClient.invalidateQueries({ queryKey: ['text-data', projectId] })
-      },
-      undo: async () => {
-        await textCodingApi.createNote(projectId, {
-          dataset_value_id: datasetValueId,
-          content: noteContent,
-        })
-        queryClient.invalidateQueries({ queryKey: ['text-notes'] })
-        queryClient.invalidateQueries({ queryKey: ['text-data', projectId] })
-      },
-    })
+  // #1803 — the inverse restores the SAME note (`lib/text-note-delete-entry.ts`).
+  const handleDeleteNote = useCallback(async (noteId: number) => {
+    await history.execute(textNoteDeleteEntry(projectId, noteId, () => {
+      queryClient.invalidateQueries({ queryKey: ['text-notes'] })
+      queryClient.invalidateQueries({ queryKey: ['text-data', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['all-notes', projectId] })
+    }))
   }, [projectId, history, queryClient])
 
   // ── Jump to next uncoded ─────────────────────────────────────────────
 
   const handleJumpToNextUncoded = useCallback(() => {
-    const searchPool = viewMode === 'by_text' ? filteredComments : comments
+    // #1747: with no column, nothing loaded, or the previous filter's rows held,
+    // there is no walk to report on — and "All texts are coded" was said here.
+    if (focalColumnIds.length === 0) {
+      // A saved selection not restored yet is not "choose one" (#961).
+      toast(configAnswered ? 'Select a text column first.' : 'Your column selection is still loading.')
+      return
+    }
+    if (textsLoad.status !== 'ready') {
+      toast(textsLoad.status === 'failed' ? 'The texts could not be loaded.' : 'The texts are still loading.')
+      return
+    }
+    if (updatingFilter) { toast('Still updating for the new filter.'); return }
+    // By Record walks the records loaded WHOLE (#1755), so a jump lands on a card it can show.
+    const searchPool = viewMode === 'by_text' ? filteredComments : recordModeComments
+    // With nothing selected, By Record walks on from the record on screen, not
+    // from the first record (the navigator clears the selection on every move).
     const currentIdx = selectedValueIds.length > 0
       ? searchPool.findIndex(c => c.dataset_value_id === selectedValueIds[selectedValueIds.length - 1])
-      : -1
+      : viewMode === 'by_record'
+        ? Math.max(searchPool.findIndex(c => c.dataset_row_id === currentRecordId), 0) - 1
+        : -1
     // Search forward, wrapping around. Coder-aware (Track J · J1 item 3c): a comment
     // coded only by a hidden coder counts as uncoded-for-me; also uses the
     // non-universal definition (was bare applied_code_ids.length).
     for (let offset = 1; offset <= searchPool.length; offset++) {
-      const idx = (currentIdx + offset) % searchPool.length
+      const idx = (currentIdx + offset + searchPool.length) % searchPool.length
       if (!isSegmentCodedVisible(searchPool[idx].applied_code_details, effectiveHidden, machineCoderIds)) {
+        // #1755: By Record shows ONE record's card, so the jump opens the record
+        // it landed in (ending a seek or a pending *Next*) — without it the
+        // selection moved to a card not on screen and the next chord coded it
+        // (#825's class, the record view's door).
+        if (viewMode === 'by_record') chooseRecord(searchPool[idx].dataset_row_id)
         setSelectedValueIds([searchPool[idx].dataset_value_id])
         // #825: SCROLL, or the selection advances invisibly and the next chord
         // codes a record the researcher never saw (reproduced: `Curriculum
@@ -920,8 +1152,19 @@ export default function TextCodingView() {
         return
       }
     }
-    toast('All texts are coded')
-  }, [viewMode, filteredComments, comments, selectedValueIds, effectiveHidden, machineCoderIds])
+    // #1747: the claim is never wider than the walk — the loaded part of a
+    // paged list, the part a filter shows, the one column on screen.
+    const columnLabel = activeColumn?.column_name || activeColumn?.column_text
+    toast(nothingUncodedMessage({
+      units: { one: 'text', many: 'texts' },
+      narrowedBy: textsNarrowed ? 'filter' : null,
+      hiddenUncoded: null,
+      unloaded: hasNextPage ? { loaded: searchPool.length, total: totalTexts } : null,
+      where: viewMode === 'by_text' && focalColumnIds.length > 1 && columnLabel ? `in “${columnLabel}”` : null,
+    }))
+  }, [viewMode, filteredComments, recordModeComments, selectedValueIds, effectiveHidden, machineCoderIds,
+      focalColumnIds.length, textsLoad.status, updatingFilter, textsNarrowed,
+      activeColumn, hasNextPage, totalTexts, configAnswered, currentRecordId, chooseRecord])
 
   // ── Keyboard shortcuts ────────────────────────────────────────────────
 
@@ -1149,9 +1392,14 @@ export default function TextCodingView() {
               aria-selected={viewMode === 'by_record'}
               className={`px-3 py-1 text-xs rounded transition-colors ${viewMode === 'by_record' ? 'bg-mm-surface shadow-xs font-medium' : 'text-muted-foreground'}`}
               onClick={() => {
-                if (selectedValueIds.length > 0) {
+                if (viewMode === 'by_text' && selectedValueIds.length > 0) {
                   const c = comments.find(cm => cm.dataset_value_id === selectedValueIds[0])
-                  if (c) setSelectedRecordId(c.dataset_row_id)
+                  // #1755: By Record's list is a different query — find the record
+                  // there (bounded), then select this text in it.
+                  if (c) {
+                    setSelectedRecordId(c.dataset_row_id)
+                    setSeek({ rowId: c.dataset_row_id, valueId: c.dataset_value_id, key: textsFiltersKey })
+                  }
                 }
                 setViewMode('by_record')
               }}
@@ -1237,7 +1485,7 @@ export default function TextCodingView() {
 
             <Select
               value={currentRecordId !== null ? String(currentRecordId) : undefined}
-              onValueChange={v => { setSelectedRecordId(Number(v)); setSelectedValueIds([]) }}
+              onValueChange={v => chooseRecord(Number(v))}
             >
               <SelectTrigger className="h-8 w-48 text-sm overflow-hidden" aria-label="Select record">
                 <span className="truncate block text-left">
@@ -1259,7 +1507,8 @@ export default function TextCodingView() {
               variant="ghost"
               size="sm"
               onClick={() => goToRecord(1)}
-              disabled={currentRecordIndex >= records.length - 1}
+              // #1755: the last LOADED record is not the last record while more can load.
+              disabled={currentRecordIndex >= records.length - 1 && !hasNextPage}
               aria-label="Next record"
               title="Next record"
               className="h-8 w-8 p-0"
@@ -1267,8 +1516,13 @@ export default function TextCodingView() {
               <ChevronRight className="w-4 h-4" />
             </Button>
 
+            {/* #1755: the count is the selection's records, never the loaded ones —
+                and none is stated while the previous filter's answer is held. */}
             <span className="text-xs text-muted-foreground font-mono tabular-nums shrink-0">
-              {currentRecordIndex + 1} of {records.length}
+              {updatingFilter ? 'Updating…' : `${currentRecordIndex + 1} of ${totalRecords}`}
+            </span>
+            <span aria-live="polite" className="text-xs text-muted-foreground shrink-0">
+              {recordNavStatus}
             </span>
           </div>
         )}
@@ -1436,31 +1690,50 @@ export default function TextCodingView() {
           {viewMode === 'by_text' && (
             <>
               <div className="flex items-center gap-1 ml-2">
+                {/* #1760 CW-16: offered where the dataset has none, each said
+                    why and added an empty column — the mode arm now, since
+                    the researcher can change it (a variable's type, another
+                    text question). */}
                 <Button
                   variant="ghost"
                   size="sm"
-                  className={`text-xs gap-1 ${contextVisible.demographics ? 'bg-[hsl(var(--mm-ctx-demo))] text-[hsl(var(--mm-ctx-demo-text))]' : ''}`}
-                  onClick={() => setContextVisible(p => ({ ...p, demographics: !p.demographics }))}
-                  aria-pressed={contextVisible.demographics}
-                  title={contextVisible.demographics
-                    ? "Hide the record's demographic columns"
-                    : "Show each record's demographic columns alongside its response"}
+                  className={cn('text-xs gap-1', shownContext.demographics && 'bg-[hsl(var(--mm-ctx-demo))] text-[hsl(var(--mm-ctx-demo-text))]', MODE_DISABLED_CLASS)}
+                  aria-pressed={shownContext.demographics}
+                  // A blocked arm's reason is already in its name; as the
+                  // button's title it would be read again as the description
+                  // (#1261), so it rides the label's own hover instead.
+                  title={hasDemographics === false
+                    ? undefined
+                    : shownContext.demographics
+                      ? "Hide the record's demographic columns"
+                      : "Show each record's demographic columns alongside its response"}
+                  {...modeDisabledProps({
+                    label: 'Demographics',
+                    blockedReason: hasDemographics === false ? NO_DEMOGRAPHICS_REASON : null,
+                    onActivate: () => setContextVisible(p => ({ ...p, demographics: !p.demographics })),
+                  })}
                 >
-                  {contextVisible.demographics ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  Demographics
+                  {shownContext.demographics ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span title={hasDemographics === false ? NO_DEMOGRAPHICS_REASON : undefined}>Demographics</span>
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
-                  className={`text-xs gap-1 ${contextVisible.otherComments ? 'bg-[hsl(var(--mm-ctx-comments))] text-[hsl(var(--mm-ctx-comments-text))]' : ''}`}
-                  onClick={() => setContextVisible(p => ({ ...p, otherComments: !p.otherComments }))}
-                  aria-pressed={contextVisible.otherComments}
-                  title={contextVisible.otherComments
-                    ? "Hide the record's other open-text answers"
-                    : "Show the record's other open-text answers (text columns besides the one you're coding)"}
+                  className={cn('text-xs gap-1', shownContext.otherComments && 'bg-[hsl(var(--mm-ctx-comments))] text-[hsl(var(--mm-ctx-comments-text))]', MODE_DISABLED_CLASS)}
+                  aria-pressed={shownContext.otherComments}
+                  title={hasOtherTexts === false
+                    ? undefined
+                    : shownContext.otherComments
+                      ? "Hide the record's other open-text answers"
+                      : "Show the record's other open-text answers (text columns besides the one you're coding)"}
+                  {...modeDisabledProps({
+                    label: 'Other texts',
+                    blockedReason: hasOtherTexts === false ? NO_OTHER_TEXTS_REASON : null,
+                    onActivate: () => setContextVisible(p => ({ ...p, otherComments: !p.otherComments })),
+                  })}
                 >
-                  {contextVisible.otherComments ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  Other texts
+                  {shownContext.otherComments ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span title={hasOtherTexts === false ? NO_OTHER_TEXTS_REASON : undefined}>Other texts</span>
                 </Button>
                 <Button
                   variant="ghost"
@@ -1714,7 +1987,7 @@ export default function TextCodingView() {
                       onQuoteToggle={handleQuoteToggle}
                       onContextCodeApply={(dvId, codeId) => {
                         setSelectedValueIds([dvId])
-                        handleCodeToggle(codeId)
+                        handleCodeToggle(codeId, [dvId])
                       }}
                       onContextCreateCode={(coords) => {
                         setCreateCodeDialog({ position: coords, valueIds: [...selectedValueIds], initialName: selectionPrefill() })
@@ -1724,7 +1997,7 @@ export default function TextCodingView() {
                       }}
                       onRateCode={openRatingFor}
                       ratableCodesFor={ratableCodesForValue}
-                      contextVisible={contextVisible}
+                      contextVisible={shownContext}
                       focalColumnIds={activeColumnId ? [activeColumnId] : focalColumnIds}
                       projectId={projectId}
                       codes={codes}
@@ -1734,10 +2007,14 @@ export default function TextCodingView() {
                       showArchived={chipShowArchived}
                       searchText={searchText}
                       onClearSearch={() => { setSearchInput(''); setSearchText('') }}
-                      totalRowCount={activeColumnId || updatingFilter ? undefined : totalTexts}
+                      narrowed={textsNarrowed}
+                      // #1755: the page IS the column on screen now, so its total is this table's.
+                      totalRowCount={updatingFilter ? undefined : totalTexts}
                       // Not while the previous filter's rows are held: their next page
                       // belongs to a selection that is no longer asked for (#1038 i).
-                      onEndReached={() => { if (hasNextPage && !updatingFilter) void fetchNextPage() }}
+                      // `cancelRefetch: false` (#1755 review): an apply's re-read in
+                      // flight is never cancelled for a next page.
+                      onEndReached={() => { if (hasNextPage && !updatingFilter) void fetchNextPage({ cancelRefetch: false }) }}
                     />
                   </div>
                   <TextPagingStatus
@@ -1745,7 +2022,7 @@ export default function TextCodingView() {
                     total={totalTexts}
                     hasMore={!!hasNextPage}
                     isLoadingMore={isFetchingNextPage}
-                    onLoadMore={() => void fetchNextPage()}
+                    onLoadMore={() => void fetchNextPage({ cancelRefetch: false })}
                     loadFailed={commentsQuery.isFetchNextPageError}
                     updating={updatingFilter}
                   />
@@ -1753,22 +2030,34 @@ export default function TextCodingView() {
               ) : (
                 <ByRecordPanel
                   projectId={projectId}
-                  comments={comments}
-                  textsLoad={textsLoad}
+                  // #1755: the records loaded whole, and the one the navigator names.
+                  comments={recordModeComments}
+                  // A first page holding less than one whole record is still loading,
+                  // never "No records found."
+                  textsLoad={records.length === 0 && hasMoreTexts && textsLoad.status === 'ready'
+                    ? { ...textsLoad, status: 'loading' }
+                    : textsLoad}
                   retryLandingRef={codingTabRef}
                   focalColumnIds={focalColumnIds}
-                  selectedRecordId={selectedRecordId}
+                  selectedRecordId={currentRecordId}
                   codes={codes}
                   hiddenCoderIds={effectiveHidden}
                   activeCoderId={self}
                   extraCoders={coderCoverage.extraCoders}
                   showArchived={chipShowArchived}
                   selectedValueIds={selectedValueIds}
-                  onSelectComment={(dvId) => setSelectedValueIds([dvId])}
+                  onSelectComment={(dvId) => {
+                    // A text chosen on the card shown pins its record: a seek or a
+                    // pending *Next* landing later must not move the view off it.
+                    setSeek(null)
+                    setAdvanceFrom(null)
+                    if (currentRecordId !== null) setSelectedRecordId(currentRecordId)
+                    setSelectedValueIds([dvId])
+                  }}
                   onQuoteToggle={handleQuoteToggle}
                   onContextCodeApply={(dvId, codeId) => {
                     setSelectedValueIds([dvId])
-                    handleCodeToggle(codeId)
+                    handleCodeToggle(codeId, [dvId])
                   }}
                   onContextCreateCode={(coords) => {
                     setCreateCodeDialog({ position: coords, valueIds: [...selectedValueIds], initialName: selectionPrefill() })
@@ -1830,7 +2119,7 @@ export default function TextCodingView() {
                     categories={categories}
                     projectId={projectId}
                     appliedCodeIds={appliedCodeIds}
-                    onToggleCode={handleCodeToggle}
+                    onToggleCode={(codeId) => handleCodeToggle(codeId)}
                     onCreateCode={(name) => createCodeMutation.mutate(name)}
                     selectedCount={selectedValueIds.length}
                     codeSets={

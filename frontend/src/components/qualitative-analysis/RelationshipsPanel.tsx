@@ -20,7 +20,10 @@ import {
 } from '@/lib/api'
 import { HEATMAP_LABELS, PALETTE_LABELS, COLOR_PALETTES } from '@/lib/chart-data'
 import { comparisonScopeSentence } from '@/lib/comparison-basis'
-import { comparisonSourceParams, comparisonSources, type QualCsvParams } from '@/lib/qual-comparison'
+import {
+  COOCCURRENCE_ONE_CODE_TICKED, COOCCURRENCE_TOO_FEW_CODES, activeTickedCount, comparisonSourceParams,
+  comparisonSources, cooccurrenceNeedsAnotherCode, type QualCsvParams,
+} from '@/lib/qual-comparison'
 import type { QualRelView, QualComparisonChartMode } from '@/lib/qual-analysis-types'
 import type { QualitativeAnalysisState, QualitativeAnalysisActions } from '@/hooks/useQualitativeAnalysis'
 import { Button } from '@/components/ui/button'
@@ -268,6 +271,8 @@ export function RelationshipsSidebar({ qa, demoFilters, setSrAnnouncement }: Rel
                       className="h-7 text-xs"
                     />
                   </div>
+                  {/* #1757 AL-13: only the Bar Chart is drawn in a palette. */}
+                  {qa.comparisonChartMode === 'bar' && (
                   <OptionRow icon={Palette} label="Color Palette">
                     <Select
                       value={qa.comparisonPalette}
@@ -283,6 +288,7 @@ export function RelationshipsSidebar({ qa, demoFilters, setSrAnnouncement }: Rel
                       </SelectContent>
                     </Select>
                   </OptionRow>
+                  )}
                 </AccordionSection>
                 <AccordionSection
                   name="annotations"
@@ -298,6 +304,8 @@ export function RelationshipsSidebar({ qa, demoFilters, setSrAnnouncement }: Rel
                     />
                     Chart N
                   </label>
+                  {/* #1757 AL-14: only the Table shows the effect size. */}
+                  {qa.comparisonChartMode === 'table' && (
                   <label className="flex items-center gap-2 text-xs text-mm-text-secondary cursor-pointer">
                     <Checkbox
                       checked={qa.showEffectSize}
@@ -305,6 +313,7 @@ export function RelationshipsSidebar({ qa, demoFilters, setSrAnnouncement }: Rel
                     />
                     Effect Size
                   </label>
+                  )}
                 </AccordionSection>
               </OptionsAccordion>
             )}
@@ -386,11 +395,17 @@ export function RelationshipsContent(props: RelationshipsContentProps) {
 
   return (
     <div>
-      {/* Co-occurrence sub-view */}
+      {/* Co-occurrence sub-view. #1758 (AL-4): the matrix counts the Lens's ticked codes (none
+          ticked = every code), so each empty state names what it rests on — the codebook, or
+          the ticks — where one sentence named a selection the matrix never read. */}
       {qa.relView === 'cooccurrence' && (
         codes.filter(c => c.is_active).length < 2 ? (
           <div className="text-center py-16 text-mm-text-muted">
-            <p>Select at least 2 codes to view co-occurrence patterns.</p>
+            <p>{COOCCURRENCE_TOO_FEW_CODES}</p>
+          </div>
+        ) : cooccurrenceNeedsAnotherCode(activeTickedCount(qa.selectedCodeIds, codes)) ? (
+          <div className="text-center py-16 text-mm-text-muted">
+            <p>{COOCCURRENCE_ONE_CODE_TICKED}</p>
           </div>
         ) : (
           <div className="rounded-lg border overflow-hidden">
@@ -439,9 +454,10 @@ export function RelationshipsContent(props: RelationshipsContentProps) {
             </p>
             {qa.groupBy && comparisonData && (
               <div className="flex items-center justify-end mb-4">
+                {/* #1758 (AL-16): named for its file, beside the header's *Frequencies CSV*. */}
                 <Button variant="outline" size="sm" onClick={handleComparisonExport} className="h-7 text-xs">
                   <Download className="w-3 h-3 mr-1" />
-                  Export CSV
+                  Comparison CSV
                 </Button>
               </div>
             )}

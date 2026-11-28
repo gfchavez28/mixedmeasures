@@ -5,6 +5,7 @@
 const net = require('node:net')
 const http = require('node:http')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { backendSpawnFailureMessage } = require('./fatal-error')
 
 // Single source for the on-disk DB filename: buildSpawnEnv points the backend
@@ -141,9 +142,10 @@ function buildSpawnEnv({ port, userData, baseEnv = {}, encryptionKeyHex = null, 
 }
 
 /**
- * Poll http://127.0.0.1:<port>/health until it returns 200, bailing early if
- * the backend process has already exited (so a crash-on-startup surfaces as a
- * fast, clear failure instead of hanging until the timeout).
+ * Poll http://127.0.0.1:<port>/health until OUR engine answers 200 with its proof of the
+ * launch token (#1743, `waitForHealth` below), bailing early if the backend process has
+ * already exited (so a crash-on-startup surfaces as a fast, clear failure instead of
+ * hanging until the timeout). A 200 without the proof ends the wait at once.
  *
  * The lifespan runs Alembic migrations before uvicorn serves /health. Outside an
  * update the budget is `timeoutMs` (a cold first launch on a slow disk takes several
@@ -194,8 +196,52 @@ function createStartupDeadline({
   }
 }
 
-function waitForHealth(port, { timeoutMs = 60_000, intervalMs = 300, isExited = () => false, deadline = null } = {}) {
-  const url = `http://127.0.0.1:${port}/health`
+/**
+ * #1743 — the engine PROVES it holds this launch's token before the window opens.
+ *
+ * `resolveAppPort` checks the saved port is free and lets it go; the engine binds it only
+ * after its whole startup (seconds; up to 30 minutes in an update). Another program that
+ * listened there in that gap used to pass this probe — any 200 — and was then shown in the
+ * app window, with the per-launch token on every request to it. Now each probe sends a fresh
+ * random challenge, and only an answer carrying HMAC-SHA256(token, HEALTH_PROOF_PREFIX +
+ * challenge) counts: a program without the token cannot compute it, and the token itself is
+ * never sent. Hand-mirrored in `backend/app/main.py`; both halves are pinned to one fixed
+ * vector computed by `openssl` (`backend-process.test.js`, `test_health_proof_1743.py`).
+ */
+const HEALTH_PROOF_PREFIX = 'mm-health-proof:'
+
+function healthProof(token, challenge) {
+  return crypto.createHmac('sha256', token).update(HEALTH_PROOF_PREFIX + challenge).digest('hex')
+}
+
+function proofMatches(expected, supplied) {
+  if (typeof supplied !== 'string') return false
+  const a = Buffer.from(expected, 'utf8')
+  const b = Buffer.from(supplied, 'utf8')
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+/** The crash dialog's words when something other than our engine answered (#1743). */
+function foreignPortMessage(port) {
+  return `Another program on this computer answered at the address Mixed Measures uses `
+    + `(port ${port}), so Mixed Measures did not open its window there and sent it no data. `
+    + 'Quit, then start Mixed Measures again: it will choose a different port.'
+}
+
+/** A health answer is read only this far: ours is a few hundred bytes. */
+const MAX_HEALTH_BODY_BYTES = 64 * 1024
+/**
+ * One probe's whole budget (#1743, the review). `req.setTimeout` is an IDLE timer, so a
+ * server dripping a byte at a time held one attempt open past every deadline, which is
+ * checked only between attempts. Our engine answers /health in one write, in milliseconds.
+ */
+const HEALTH_ATTEMPT_MS = 5_000
+
+function waitForHealth(port, { token, timeoutMs = 60_000, intervalMs = 300, attemptMs = HEALTH_ATTEMPT_MS, isExited = () => false, deadline = null } = {}) {
+  // #1743: no token, no way to tell our engine from anything else on the port — refuse.
+  if (typeof token !== 'string' || token.length === 0) {
+    return Promise.reject(new TypeError('waitForHealth needs this launch\'s loopback token (#1743)'))
+  }
   const clock = deadline || createStartupDeadline({ startupMs: timeoutMs })
   return new Promise((resolve, reject) => {
     const attempt = () => {
@@ -208,12 +254,61 @@ function waitForHealth(port, { timeoutMs = 60_000, intervalMs = 300, isExited = 
           { phase: clock.phase() },
         ))
       }
-      const req = http.get(url, (res) => {
-        res.resume() // drain
-        if (res.statusCode === 200) resolve()
-        else setTimeout(attempt, intervalMs)
+      // One outcome per attempt: a destroyed request can report through both `req` and
+      // `res`, and two retries would start two polling loops.
+      let finished = false
+      let answered200 = false
+      let budget = null
+      const settle = () => {
+        if (finished) return false
+        finished = true
+        clearTimeout(budget)
+        return true
+      }
+      const retry = () => {
+        if (settle()) setTimeout(attempt, intervalMs)
+      }
+      // A 200 without the proof is something else holding our port. Our engine cannot bind
+      // it while that program does, so waiting longer cannot help: say so now.
+      const foreign = () => {
+        if (settle()) reject(Object.assign(new Error(foreignPortMessage(port)), { code: 'MM_FOREIGN_PORT' }))
+      }
+      const challenge = crypto.randomBytes(16).toString('hex')
+      const req = http.get(`http://127.0.0.1:${port}/health?challenge=${challenge}`, (res) => {
+        res.on('error', retry)
+        answered200 = res.statusCode === 200
+        if (res.statusCode !== 200) {
+          res.resume() // drain; not ready yet (503 while degraded)
+          retry()
+          return
+        }
+        const chunks = []
+        let size = 0
+        res.on('data', (chunk) => {
+          size += chunk.length
+          if (size <= MAX_HEALTH_BODY_BYTES) return chunks.push(chunk)
+          foreign()
+          req.destroy()
+        })
+        res.on('end', () => {
+          let proof = null
+          try {
+            proof = JSON.parse(Buffer.concat(chunks).toString('utf8')).proof
+          } catch {
+            // not JSON: not our engine
+          }
+          if (!proofMatches(healthProof(token, challenge), proof)) return foreign()
+          if (settle()) resolve()
+        })
       })
-      req.on('error', () => setTimeout(attempt, intervalMs))
+      // Past its budget, an attempt that got a 200 and no complete body is not our engine;
+      // one that got no answer yet is retried (and the deadline is checked again).
+      budget = setTimeout(() => {
+        if (answered200) foreign()
+        else retry()
+        req.destroy()
+      }, attemptMs)
+      req.on('error', retry)
       req.setTimeout(2_000, () => req.destroy())
     }
     attempt()
@@ -325,6 +420,9 @@ function splashHtmlFor(html, phase) {
 
 module.exports = {
   DB_FILE_NAME,
+  HEALTH_PROOF_PREFIX,
+  healthProof,
+  foreignPortMessage,
   STARTUP_TIMEOUT_MS,
   MIGRATION_TIMEOUT_MS,
   SPLASH_UPDATING_TEXT,

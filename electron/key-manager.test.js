@@ -369,3 +369,75 @@ test('resolveKey: missing dbFilePath is a wiring error, not a silent skip', () =
     /requires dbFilePath/,
   )
 })
+
+// --- No text promises a recovery-key import the app cannot make (#1120, 2026-11-21) --
+//
+// The import was decided for 1.5.8 (2026-10-12) and no release carried it, while two
+// startup errors, the recovery file and SECURITY.md promised it. This is the guard the
+// 10-12 review described (its F12): while `importRecoveryKey` has no caller in
+// main.js, no researcher-facing text may tell them to import or restore their key.
+
+const realFs = require('node:fs')
+const MAIN_JS = realFs.readFileSync(path.join(__dirname, 'main.js'), 'utf8')
+const SECURITY_MD = realFs.readFileSync(path.join(__dirname, '..', 'SECURITY.md'), 'utf8')
+const KEY_DECRYPT_BROKEN = { seed: { [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY) }, safeStorage: makeSafeStorage({ failDecrypt: true }) }
+
+/** The clauses that tell a researcher to import or restore their key without saying
+ * the app cannot. Split on every clause mark, because the old wording hid its
+ * promise after a dash ("cannot open the existing data — restore using …"). */
+function importPromises(text) {
+  return text
+    .replace(/\s+/g, ' ')
+    .split(/[.;:—]\s*/)
+    .filter((clause) => /recovery[- ]key|this key/i.test(clause))
+    .filter((clause) => /\b(import|restore)\b/i.test(clause) || /covers keychain loss/i.test(clause))
+    .filter((clause) => !/\bcannot\b/i.test(clause))
+}
+
+test('#1120: the guard reads the real main.js, and the import still has no caller there', () => {
+  assert.match(MAIN_JS, /registerPrimaryInstance/, 'not the shell entry point')
+  assert.match(MAIN_JS, /saveRecoveryKeyToFile/, 'the EXPORT is wired, so the scan can see a call')
+  assert.doesNotMatch(
+    MAIN_JS, /\bimportRecoveryKey\s*\(/,
+    'An import is wired now: the "cannot import it yet" sentences below are false. Reword them '
+      + '(key-manager.js, SECURITY.md) and retire this guard in the same change.',
+  )
+})
+
+test('#1120: no key error, the recovery file or SECURITY.md promises an import', () => {
+  const texts = {
+    KEY_DECRYPT_FAILED: keyErrorMessage(KEY_DECRYPT_BROKEN),
+    KEY_FILE_MISSING_FOR_ENCRYPTED_DB: keyErrorMessage(KEY_MISSING),
+    KEY_MALFORMED: keyErrorMessage(KEY_DAMAGED),
+    KEYRING_UNAVAILABLE_WITH_EXISTING_KEY: keyErrorMessage(KEYRING_DOWN),
+    'the recovery file': recoveryKeyFileContents(FIXED_KEY),
+    'SECURITY.md': SECURITY_MD,
+  }
+  for (const [where, text] of Object.entries(texts)) {
+    assert.deepEqual(importPromises(text), [], where)
+  }
+  // Each surface that names the key says what is true instead.
+  assert.match(texts.KEY_DECRYPT_FAILED, /cannot import it yet\. For help, email contact@mixedmeasures\.com/)
+  assert.match(texts.KEY_FILE_MISSING_FOR_ENCRYPTED_DB, /cannot import it yet\. For help, email/)
+  assert.match(texts['the recovery file'], /cannot import this key yet/)
+  assert.match(texts['SECURITY.md'].replace(/\s+/g, ' '), /cannot import it yet/)
+})
+
+test('#1120: the guard fires on every sentence it replaced (falsifier)', () => {
+  const replaced = [
+    'The stored encryption key could not be decrypted (the system keyring may have changed). Restore from your recovery key to open your data.',
+    'A newly generated key cannot open the existing data — restore using your recovery key. To start fresh instead…',
+    'To recover: reinstall Mixed Measures and import this key when prompted.',
+    'full-archive encryption is planned for a future release. A one-time recovery-key export covers keychain loss.',
+  ]
+  for (const sentence of replaced) {
+    assert.notDeepEqual(importPromises(sentence), [], sentence)
+  }
+})
+
+test('#1120: the decrypt-failed error now says the data is unchanged', () => {
+  const msg = keyErrorMessage(KEY_DECRYPT_BROKEN)
+  assert.match(msg, /^The stored encryption key could not be decrypted/)
+  assert.match(msg, /still on this computer, unchanged/)
+  assert.ok(msg.length <= MAX_FATAL_CHARS, `${msg.length} chars`)
+})

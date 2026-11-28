@@ -49,6 +49,15 @@ export type DisplayDialogRequest =
       scope: DisplayCoderScope | null
       noViewer: boolean
     }
+  /** Joint display slice 2 (r6-3, D316): the guided flow, over the display as it was when opened —
+   *  it then mirrors every write it makes (`GuidedFlow`'s `write`). */
+  | {
+      kind: 'guided'; displayKey: string; display: JointDisplay
+      /** The view's own compute scope (D175; null = no viewer while blind, D361) and its settle. */
+      scope: DisplayCoderScope | null; scopeReady: boolean
+      /** For the meta-inference's byline (D170: a colleague's reads "A colleague" while blind). */
+      self: number | null; withholding: boolean; coderName: (id: number) => string | null
+    }
 
 export const DialogsContext = createContext<((request: DisplayDialogRequest) => void) | null>(null)
 
@@ -95,6 +104,47 @@ export function useKeptState<T>(key: string, initial: () => T): [T, (next: T | (
 export function forgetKept(key: string) {
   values.delete(key)
   emit(key)
+}
+
+/** Set a kept value from outside a component (the guided flow's *Open the Report view*). */
+export function setKept<T>(key: string, value: T) {
+  values.set(key, value)
+  emit(key)
+}
+
+// ── D176.3: Compact | Report, per viewer — in the browser, never in the document ─────
+// Moved here from `JointDisplayView` (joint display slice 2, r6-8) so the guided flow's Write-up
+// switches the view through the SAME key and store the view's own switch writes.
+
+export type DisplayView = 'compact' | 'report'
+
+const viewStorageKey = (displayKey: string) => `mm-joint-display-view:${displayKey}`
+
+export function storedView(displayKey: string): DisplayView {
+  try {
+    return displayKey && localStorage.getItem(viewStorageKey(displayKey)) === 'report' ? 'report' : 'compact'
+  } catch {
+    return 'compact'
+  }
+}
+
+export function storeView(displayKey: string, view: DisplayView) {
+  try {
+    if (!displayKey) return
+    if (view === 'report') localStorage.setItem(viewStorageKey(displayKey), 'report')
+    else localStorage.removeItem(viewStorageKey(displayKey))
+  } catch { /* a blocked store keeps the choice for the page's life only */ }
+}
+
+/** The kept-state key of a display's view — the node view's `useKeptState` and `setKept` share it.
+ *  #1699 (D379): a Canvas Compare mount passes its SCOPED key (`compare-left:<displayKey>`). */
+export const viewKeptKey = (stateKey: string) => `jd-view:${stateKey}`
+
+/** Show a display's view, as its own switch would on the editable canvas (r6-8) — the guided
+ *  flow opens only there, so the key is unscoped and the choice is remembered. */
+export function showDisplayView(displayKey: string, view: DisplayView) {
+  setKept(viewKeptKey(displayKey), view)
+  storeView(displayKey, view)
 }
 
 // ── Writing back to the LIVE node view ───────────────────────────────────────────────

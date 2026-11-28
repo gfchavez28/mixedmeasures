@@ -4,7 +4,7 @@
  *
  * It was a server file (`GET …/export/code-frequencies`, now deleted) built on a different
  * payload from the table's, so it wrote zeros from the Text source and counted outside the
- * selection. Now the doors — the analysis page's header *Export CSV*, its *Exports › Frequencies
+ * selection. Now the doors — the analysis page's header *Frequencies CSV* (*Export CSV* until #1758), its *Exports › Frequencies
  * CSV*, and the Export dialog's *Code Frequencies (CSV)* — fetch `POST …/source-frequencies` with
  * the request `lib/qual-comparison.ts::codeFrequenciesFileRequest` builds, and the file is
  * `qual-summary-columns.ts::codeSummaryCsv` over the answer: the table's rows.

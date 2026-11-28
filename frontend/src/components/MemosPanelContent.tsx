@@ -62,6 +62,14 @@ const CREATABLE_ENTITY_TYPES: { value: string; label: string }[] = [
   { value: 'analysis', label: 'Analysis' },
 ]
 
+/** Whether a memo is inside the page's one focus (`MemosNotesPage`), shared with the Notes pane. */
+function memoMatchesFocus(memo: Memo, focusedType?: string | null, focusedEntityId?: number | null): boolean {
+  if (!focusedType) return true
+  return focusedEntityId != null
+    ? memo.entity_type === focusedType && memo.entity_id === focusedEntityId
+    : memo.entity_type === focusedType
+}
+
 interface MemosPanelContentProps {
   projectId: number
   headerExtra?: React.ReactNode
@@ -559,6 +567,9 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
             // announced neither before #933.
             const groupFocusId = group.entityType === 'project' ? null : group.entityId
             const isGroupFocused = focusedType === group.entityType && focusedEntityId === groupFocusId
+            // #1761 LP-9 / LP-10 — the HEADER dims too. Groups start collapsed, so a
+            // focus that dimmed only the cards changed nothing on screen but the pill.
+            const groupInFocus = group.memos.some(memo => memoMatchesFocus(memo, focusedType, focusedEntityId))
 
             return (
               <div key={group.key}>
@@ -571,7 +582,10 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
                     `button "Project 1 memo"` containing `button "Project"`).
                     The whole row stays the disclosure, which is the common act; the
                     focus toggle is an explicit control beside it. */}
-                <div className="group/memogroup w-full flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-mm-text hover:bg-mm-surface-hover transition-colors">
+                <div
+                  className="group/memogroup w-full flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-mm-text hover:bg-mm-surface-hover transition-colors"
+                  style={getUnfocusedStyle(groupInFocus)}
+                >
                   <button
                     className="flex items-center gap-2 flex-1 min-w-0 text-left"
                     onClick={() => toggleGroup(group.key)}
@@ -603,8 +617,10 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
                          mark is small, the target must not be. */
                       className="flex-shrink-0 w-6 h-6 inline-flex items-center justify-center rounded text-mm-text-muted hover:text-mm-text hover:bg-mm-bg opacity-0 group-hover/memogroup:opacity-100 focus-visible:opacity-100 aria-pressed:opacity-100 aria-pressed:text-mm-blue-text focus-visible:ring-2 focus-visible:ring-ring outline-none"
                       aria-pressed={isGroupFocused}
-                      aria-label={`Show only memos on ${groupLabel}`}
-                      title={`Show only memos on "${groupLabel}"`}
+                      // #1761 LP-9: it DIMS the rest, it never hid anything — "Focus",
+                      // the page's own word (the pill reads "Focused: …").
+                      aria-label={`Focus on memos about ${groupLabel}`}
+                      title={`Focus on memos about "${groupLabel}"`}
                       onClick={() => onFocus(
                         group.entityType,
                         group.entityType === 'project' ? null : group.entityId,
@@ -625,11 +641,7 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
                       const isEditing = editingMemoId === memo.id
                       const colors = ENTITY_TYPE_COLORS[memo.entity_type] ?? ENTITY_TYPE_COLORS.project
 
-                      const isFocusMatch = !focusedType || (
-                        focusedEntityId != null
-                          ? (memo.entity_type === focusedType && memo.entity_id === focusedEntityId)
-                          : memo.entity_type === focusedType
-                      )
+                      const isFocusMatch = memoMatchesFocus(memo, focusedType, focusedEntityId)
 
                       return (
                         <div
@@ -652,7 +664,7 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
                             <button
                               type="button"
                               aria-pressed={focusedType === memo.entity_type && focusedEntityId == null}
-                              aria-label={`Show only ${ENTITY_TYPE_LABELS[memo.entity_type] ?? memo.entity_type} memos`}
+                              aria-label={`Focus on ${ENTITY_TYPE_LABELS[memo.entity_type] ?? memo.entity_type} memos`}
                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${colors.bg} ${colors.text} hover:ring-1 hover:ring-current/30 focus-visible:ring-2 focus-visible:ring-ring outline-none transition-shadow cursor-pointer`}
                               onClick={() => {
                                 onFocus(
@@ -662,7 +674,7 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
                                   entityTypeHexColor(memo.entity_type),
                                 )
                               }}
-                              title={`Show only ${ENTITY_TYPE_LABELS[memo.entity_type]} memos`}
+                              title={`Focus on ${ENTITY_TYPE_LABELS[memo.entity_type]} memos`}
                             >
                               {ENTITY_TYPE_LABELS[memo.entity_type] ?? memo.entity_type}
                             </button>

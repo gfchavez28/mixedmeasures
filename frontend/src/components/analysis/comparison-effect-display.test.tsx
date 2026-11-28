@@ -115,6 +115,7 @@ describe('#746 — the header names the statistic printed under it', () => {
       test_type: 'independent_t_test',
       effect_size: -0.6971,
       effect_size_type: 'cohens_d',
+      effect_size_basis: 'pooled_sd',   // #1782: what the service sends with every d
       effect_size_label: 'medium',
       omega_squared: null,
       omega_squared_label: null,
@@ -125,7 +126,7 @@ describe('#746 — the header names the statistic printed under it', () => {
     expect(headers).toContain('d')
     expect(headers).not.toContain('ω²')
     // …and the tooltip called it η², a number that cannot be negative.
-    expect(screen.getByTitle(/Cohen's d = -0\.697/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Cohen's d \(pooled SD\) = -0\.697/)).toBeInTheDocument()
     expect(screen.queryByTitle(/η² = -0\.697/)).toBeNull()
   })
 

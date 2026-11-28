@@ -58,12 +58,14 @@ def backfill_media_durations(db: Session) -> dict[str, int]:
             .all()
         )
         for row in rows:
-            if not row.media_format:
+            # #1723: a format we never store has no path (the builder refuses it), so it
+            # counts as unreadable — this runs at every startup, on every row.
+            path = media_storage.original_media_path(
+                row.project_id, kind, row.id, row.media_format,
+            )
+            if path is None:
                 unreadable += 1
                 continue
-            path = media_storage.media_owner_dir(
-                row.project_id, kind, row.id
-            ) / f"original.{row.media_format}"
             # A row whose file is gone is a normal state, not an error (#551):
             # media-excluded backups and manual cleanups both produce it.
             if not path.exists():

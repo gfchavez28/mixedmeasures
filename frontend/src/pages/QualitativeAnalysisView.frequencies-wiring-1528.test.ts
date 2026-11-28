@@ -18,7 +18,7 @@ import { sourceFiles, SOURCE_SCAN_TIMEOUT_MS } from '@/test-support/source-tree'
 const SRC = stripComments(readFileSync(join(__dirname, 'QualitativeAnalysisView.tsx'), 'utf8'))
 
 describe('the Frequencies CSV doors (D87)', () => {
-  it('both doors — the header Export CSV and Exports › Frequencies CSV — call the one handler', () => {
+  it('both doors — the header’s Frequencies CSV (*Export CSV* until #1758) and Exports › Frequencies CSV — call the one handler', () => {
     expect(SRC.match(/onClick=\{handleFrequenciesExport\}/g)?.length).toBe(2)
     expect(SRC).not.toMatch(/exportApi\.codeFrequencies/)
   })

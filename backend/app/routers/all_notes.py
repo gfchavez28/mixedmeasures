@@ -90,6 +90,7 @@ async def get_all_notes(
             segment_id=note.segment_id,
             segment_text=segment_text,
             created_at=note.created_at,
+            is_archived=note.is_archived,
         )
 
         if note.segment_id is None:
@@ -169,6 +170,7 @@ async def get_all_notes(
             dataset_value_id=dv.id,
             source_text=source_text,
             created_at=note.created_at,
+            is_archived=note.is_archived,
         )
 
         rid = row.id
@@ -243,6 +245,7 @@ async def get_all_notes(
             segment_id=note.segment_id,
             segment_text=segment_text,
             created_at=note.created_at,
+            is_archived=note.is_archived,
         ))
 
     documents_result = [AllNotesDocument(**d) for d in doc_map.values()]
@@ -300,6 +303,7 @@ async def get_all_notes(
             segment_id=note.segment_id,
             segment_text=clip_label,
             created_at=note.created_at,
+            is_archived=note.is_archived,
         ))
 
     observations_result = [AllNotesObservation(**o) for o in obs_map.values()]

@@ -2,7 +2,10 @@
 export { default as api } from './client'
 export { default } from './client'
 export { setCsrfToken, ApiError } from './client'
-export { extractApiError, serverDetailMessage, isServerRefusal, isRequestTimeout, retryUnanswered } from './error-utils'
+export {
+  extractApiError, serverDetailMessage, isServerRefusal, isRequestTimeout, retryUnanswered,
+  isUnanswered, writtenReason, saveFailureMessage, SAVE_FAILED_SENTENCE, NO_ANSWER_SENTENCE,
+} from './error-utils'
 
 // Downloads — the canonical blob→anchor helpers. Exported here because they
 // were not reachable from the barrel, and six components hand-rolled their own
@@ -151,6 +154,8 @@ export type {
   AppendPreviewRow,
   DatasetAppendPreviewResponse,
   DatasetAppendResponse,
+  AppendColumnNames,
+  DerivedNotFilled,
   ParticipantLinkReport,
   ProjectColumnInfo,
   ProjectColumnListResponse,

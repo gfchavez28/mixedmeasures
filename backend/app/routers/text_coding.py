@@ -37,7 +37,7 @@ from ..services.coding_layers import (
     build_effective_code_map, layer_scope_filter, narrow_to_coders, non_consensus_filter,
 )
 from ..services.id_set import in_id_set
-from ..services.text_analysis import substantive_text_clause
+from ..services.text_analysis import substantive_text_clause, treat_as_empty_for_project
 from .helpers import (
     _get_project_or_404, coder_scope_filename_suffix, parse_int_list, sanitize_csv_filename,
     TEXT_TYPES,
@@ -114,7 +114,17 @@ def _get_text_value_or_404(
 
 
 def _get_config(db: Session, project_id: int) -> TextCodingConfig:
-    """Get or create TextCodingConfig for project."""
+    """Get or create TextCodingConfig for project — the WRITE path only (`update_config`).
+
+    🔴 **A read must never call this (#1726, filed as #1591 b).** The INSERT takes SQLite's write lock,
+    and a read that flushed it held that lock for its whole request without
+    committing. A first visit fires several of these reads at once, so the others
+    waited on the lock for up to the 5 s busy timeout and then failed: 11–12 of 30
+    fresh projects got a 500 on `GET …/config` ("database is locked", and
+    `UNIQUE constraint failed` when two inserts raced). Reads take `_read_config`
+    or `treat_as_empty_for_project`; `test_text_coding_reads_1591.py` holds every
+    GET handler in this router to that.
+    """
     config = db.query(TextCodingConfig).filter(
         TextCodingConfig.project_id == project_id
     ).first()
@@ -123,6 +133,28 @@ def _get_config(db: Session, project_id: int) -> TextCodingConfig:
         db.add(config)
         db.flush()
     return config
+
+
+def _read_config(db: Session, project_id: int) -> TextCodingConfig:
+    """The stored config, or an UNSAVED one holding what an insert would store (#1726).
+
+    Never added to the session, so a read writes nothing; the row is created by
+    the first PATCH. ⚠️ A bare `TextCodingConfig(project_id=…)` is NOT the
+    default: a column's `default=` applies only at INSERT, so `hide_empty` would
+    read None (False) where a new row stores 1. The defaults are taken from the
+    table's own scalar column defaults, so this cannot drift from the model.
+    """
+    config = db.query(TextCodingConfig).filter(
+        TextCodingConfig.project_id == project_id
+    ).first()
+    if config is not None:
+        return config
+    defaults = {
+        column.key: column.default.arg
+        for column in TextCodingConfig.__table__.columns
+        if column.default is not None and column.default.is_scalar
+    }
+    return TextCodingConfig(project_id=project_id, **defaults)
 
 
 def _get_treat_as_empty(config: TextCodingConfig) -> list[str]:
@@ -152,8 +184,18 @@ TEXT_PAGE_SIZE = 200
 MAX_TEXT_PAGE_SIZE = 1_000
 
 
-def _text_order_clauses(sort_by: str):
+def _text_order_clauses(sort_by: str, group_by_record: bool = False):
     """THE ordering for a page of texts — with a DETERMINISTIC final tiebreak.
+
+    🔴 **`group_by_record` (#1755) keeps each record's texts CONTIGUOUS**, which
+    By Record needs: it derives its records from the texts loaded so far, and
+    column-major pages held one question's answers for 200 records. The record
+    is decided by `(identifier, DatasetRow.id)` — the row id because identifiers
+    repeat (two datasets, or none at all: every identifier-less row coalesces to
+    `''`), and an identifier alone would interleave those records' texts. Within
+    a record the texts run in column order. `column_*` sorts become `record_asc`
+    (they name a column-major order this mode does not have); `record_desc`
+    reverses the records and keeps each one's columns in order.
 
     ⚠️ **The tiebreak is load-bearing, and it is new with paging.** Before #844
     the whole result set was materialised and sorted in Python, so rows that
@@ -169,7 +211,12 @@ def _text_order_clauses(sort_by: str):
     """
     ident = func.coalesce(DatasetRow.row_identifier, "")
     seq = DatasetColumn.sequence_order
-    if sort_by == "record_asc":
+    if group_by_record:
+        if sort_by == "record_desc":
+            keys = (ident.desc(), DatasetRow.id.desc(), seq.asc())
+        else:
+            keys = (ident.asc(), DatasetRow.id.asc(), seq.asc())
+    elif sort_by == "record_asc":
         keys = (ident.asc(), seq.asc())
     elif sort_by == "record_desc":
         keys = (ident.desc(), seq.desc())
@@ -197,6 +244,10 @@ def list_texts(
     offset: Annotated[int, Query(ge=0)] = 0,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    # #1755: By Record's pages hold whole records (`_text_order_clauses`). A bare
+    # default, appended LAST — a `Query(False)` default is a truthy sentinel in
+    # the direct-call tests, and a mid-signature insert shifts their arguments.
+    group_by_record: bool = False,
 ):
     """One PAGE of codeable texts, plus whole-selection totals (#844).
 
@@ -217,8 +268,7 @@ def list_texts(
         raise HTTPException(status_code=400, detail="column_ids is required")
     parsed_dataset_ids = parse_int_list(dataset_ids)
 
-    config = _get_config(db, project_id)
-    treat_as_empty = _get_treat_as_empty(config)
+    treat_as_empty = treat_as_empty_for_project(db, project_id)
 
     # ── The selection, expressed ONCE ───────────────────────────────────────
     # Both of these are correlated EXISTS clauses rather than joins, and that is
@@ -348,10 +398,23 @@ def list_texts(
         # alone are ordered in Python and the page is then fetched by id —
         # 75,699 ints is ~600 KB and no text, against the 37.8 MB the old
         # whole-population fetch cost.
-        all_ids = [r[0] for r in scoped(db.query(DatasetValue.id)).all()]
-        all_ids.sort(key=lambda i: (
-            hashlib.blake2b(f"{random_seed}:{i}".encode(), digest_size=8).digest(), i
-        ))
+        def shuffle_key(i: int):
+            return hashlib.blake2b(f"{random_seed}:{i}".encode(), digest_size=8).digest(), i
+
+        if group_by_record:
+            # #1755: the SAME shuffle, regrouped — each record's texts together,
+            # records in the order the shuffle first reaches them, a record's
+            # texts in the shuffle's own order. So By Record walks the records
+            # in exactly the order it always showed them once fully loaded.
+            pairs = scoped(db.query(DatasetValue.id, DatasetValue.row_id)).all()
+            pairs.sort(key=lambda p: shuffle_key(p[0]))
+            by_record: dict[int, list[int]] = {}
+            for value_id, row_id in pairs:
+                by_record.setdefault(row_id, []).append(value_id)
+            all_ids = [value_id for ids in by_record.values() for value_id in ids]
+        else:
+            all_ids = [r[0] for r in scoped(db.query(DatasetValue.id)).all()]
+            all_ids.sort(key=shuffle_key)
         page_ids = all_ids[offset:offset + limit]
         rows = (
             scoped(db.query(*selected)).filter(DatasetValue.id.in_(page_ids)).all()
@@ -362,7 +425,7 @@ def list_texts(
     else:
         rows = (
             scoped(db.query(*selected))
-            .order_by(*_text_order_clauses(sort_by))
+            .order_by(*_text_order_clauses(sort_by, group_by_record))
             .limit(limit)
             .offset(offset)
             .all()
@@ -506,8 +569,7 @@ def list_records(
         raise HTTPException(status_code=400, detail="column_ids is required")
     parsed_dataset_ids = parse_int_list(dataset_ids)
 
-    config = _get_config(db, project_id)
-    treat_as_empty = _get_treat_as_empty(config)
+    treat_as_empty = treat_as_empty_for_project(db, project_id)
 
     # Get all texts for these columns
     query = (
@@ -791,8 +853,7 @@ async def text_columns(
         total_counts = {c[0]: dataset_row_counts.get(c.ds_id, 0) for c in cols}
 
         # Non-empty rows (also exclude treat_as_empty values)
-        config = _get_config(db, project_id)
-        treat_as_empty = _get_treat_as_empty(config)
+        treat_as_empty = treat_as_empty_for_project(db, project_id)
         # #840 — the shared SQL expression of `is_empty_text`, not a local
         # `!= val` chain. The chain was untrimmed, so it kept " N/A " while the
         # Python rule dropped it: two implementations of one predicate that had
@@ -1450,8 +1511,7 @@ async def get_config_endpoint(
     db: Session = Depends(get_db),
 ):
     _get_project_or_404(db, project_id, user.id)
-    config = _get_config(db, project_id)
-    db.commit()
+    config = _read_config(db, project_id)
 
     return TextCodingConfigResponse(
         view_mode=config.view_mode or "by_text",
@@ -1527,8 +1587,7 @@ def coding_progress(
     project = _get_project_or_404(db, project_id, user.id)
     parsed_column_ids = parse_int_list(column_ids)
 
-    config = _get_config(db, project_id)
-    treat_as_empty = _get_treat_as_empty(config)
+    treat_as_empty = treat_as_empty_for_project(db, project_id)
 
     # Get all text columns
     col_query = (
@@ -1663,8 +1722,6 @@ def coding_progress(
             coded_records=len(coded_records_for_coder),
         ))
 
-    db.commit()
-
     return CodingProgressResponse(
         by_column=by_column,
         overall_texts={"coded": overall_coded, "total": overall_total},
@@ -1696,7 +1753,7 @@ def export_coded_texts(
     parsed_column_ids = parse_int_list(column_ids)
     scope = parse_int_list(coder_ids)
 
-    config = _get_config(db, project_id)
+    config = _read_config(db, project_id)  # the stored seed rides the file
     treat_as_empty = _get_treat_as_empty(config)
 
     # Excerpt-based quoting (migrated from TextCodingConfig JSON)

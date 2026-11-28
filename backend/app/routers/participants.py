@@ -18,7 +18,7 @@ from ..models.dataset import (
     DatasetColumn,
     DatasetValue,
     Dataset,
-    ColumnType,
+    PARTICIPANT_PROFILE_TYPES,
 )
 from ..schemas.participant import (
     ParticipantCreate,
@@ -46,7 +46,12 @@ from ..services.canvas_embed_scrub import (
     check_canvas_copies,
     scrub_misfit_cases,
 )
-from ..services.backup import DatabaseBusyError, create_backup
+from ..services.backup import (
+    DatabaseBusyError,
+    DatabaseDamagedError,
+    create_backup,
+    damaged_database_way_back,
+)
 from ..config import get_documents_dir, get_media_dir, get_backup_dir, get_settings
 from ..auth import get_current_user
 from ..services.audit import log_action
@@ -166,24 +171,16 @@ def _build_linked_demographics(
         return []
 
     # #353: include any non-text column the researcher hasn't opted out of.
-    # OPEN_TEXT (verbatim comments) and SKIP (ignored at import) are still
-    # excluded — they'd clutter the panel.
-    NON_TEXT_INCLUDED_TYPES = [
-        ColumnType.ORDINAL,
-        ColumnType.NOMINAL,
-        ColumnType.BINARY,
-        ColumnType.MULTI_SELECT,
-        ColumnType.NUMERIC,
-        ColumnType.PERCENTAGE,
-        ColumnType.DEMOGRAPHIC,
-    ]
+    # OPEN_TEXT (verbatim comments), SKIP (ignored at import) and IDENTIFIER (the
+    # link itself) stay out. The set is `models/dataset.py::PARTICIPANT_PROFILE_TYPES`,
+    # which the Data view's *Show in participant profile* offering reads too (#1762 DW-2).
     surfaced_cols = (
         db.query(DatasetColumn)
         .filter(
             DatasetColumn.dataset_id.in_(
                 [dr.dataset_id for dr in participant.dataset_rows]
             ),
-            DatasetColumn.column_type.in_(NON_TEXT_INCLUDED_TYPES),
+            DatasetColumn.column_type.in_(sorted(PARTICIPANT_PROFILE_TYPES)),
             DatasetColumn.show_in_participant_profile == True,  # noqa: E712 -- SQLAlchemy column comparison
         )
         .all()
@@ -963,6 +960,17 @@ def withdraw_participant(
                 f"another program kept the database locked for the {exc.waited_seconds:.0f} "
                 "seconds it waited. Nothing was changed. If another program has the "
                 "Mixed Measures database open, close it, then try again."
+            ),
+        )
+    except DatabaseDamagedError:
+        # #1738: the copy failed its check, so it would not restore — a withdrawal
+        # with no recovery point is the outcome this block exists to prevent.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Could not take a backup before removing this participant, because the "
+                "database failed its integrity check. Nothing was changed. "
+                f"{damaged_database_way_back(get_backup_dir())}"
             ),
         )
     except Exception as exc:  # noqa: BLE001 - reported to the caller verbatim

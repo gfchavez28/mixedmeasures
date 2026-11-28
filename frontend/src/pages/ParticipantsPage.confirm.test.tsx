@@ -140,7 +140,7 @@ describe('#1152 — the withdrawal confirm reads the report for THIS opening', (
   it('says it is checking, refuses, asks the server again — then lists the new document', async () => {
     await cacheThenLinkADocumentElsewhere()
     const release = holdNextReport()
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog')
 
     // The cached "nothing linked" report is NOT shown as this opening's answer.
@@ -160,7 +160,7 @@ describe('#1152 — the withdrawal confirm reads the report for THIS opening', (
   it('re-opened, it asks again: its own answer from the last opening is not kept (`gcTime: 0`)', async () => {
     renderPage()
     await screen.findByText('Jonas Berg')
-    const withdrawButton = screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" })
+    const withdrawButton = screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' })
     fireEvent.click(withdrawButton)
     let dialog = await screen.findByRole('alertdialog')
     await within(dialog).findByText('This will be removed')
@@ -179,7 +179,7 @@ describe('#1152 — the withdrawal confirm reads the report for THIS opening', (
   it('while it is open, coming back to the window asks again (`staleTime: 0`)', async () => {
     renderPage()
     await screen.findByText('Jonas Berg')
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog')
     await within(dialog).findByText('This will be removed')
     const asked = withdrawalReport.mock.calls.length
@@ -198,7 +198,7 @@ describe('#1152 — the withdrawal confirm reads the report for THIS opening', (
     await cacheThenLinkADocumentElsewhere()
     // Both tries fail (the app's `retry: 1`).
     withdrawalReport.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }))
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog')
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('What would be removed could not be checked.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Back up and remove' }))
@@ -256,7 +256,7 @@ describe('#1139 — the withdrawal names the person, and so does its toast', () 
     })
     renderPage()
     await screen.findByText('Jonas Berg')
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Remove Jonas Berg’s data? (J-03)' })
     const confirm = within(dialog).getByRole('button', { name: 'Back up and remove' })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
@@ -274,7 +274,7 @@ describe('#1139 — the withdrawal names the person, and so does its toast', () 
     })
     renderPage()
     await screen.findByText('Jonas Berg')
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Remove Jonas Berg’s data? (J-03)' })
     const confirm = within(dialog).getByRole('button', { name: 'Back up and remove' })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
@@ -304,7 +304,7 @@ describe('#1606 (D234, D235) — where their data still is that the withdrawal d
     })
     renderPage()
     await screen.findByText('Jonas Berg')
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Remove Jonas Berg’s data? (J-03)' })
     const other = await within(dialog).findByText(
       'Another project here holds a participant with this ID: “Wave 2” (a copy of this project). '

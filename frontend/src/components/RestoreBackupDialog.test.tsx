@@ -243,6 +243,22 @@ describe('RestoreBackupDialog', () => {
     )
   })
 
+  it('#1813 (b): every stored reveal is forgotten BEFORE the restore is sent, and stays forgotten on a refusal', async () => {
+    for (const k of ['mm-blind-revealed-1-1', 'mm-blind-revealed-4-2', 'mm-theme']) localStorage.setItem(k, '1')
+    const keysWhenSent: string[][] = []
+    restoreLocal.mockImplementation(() => {
+      keysWhenSent.push(Object.keys(localStorage).sort())
+      return Promise.reject(restoreFailure(400, NOT_STARTED_DETAIL, { 'x-mm-restore-outcome': 'not-started' }))
+    })
+    renderDialog()
+    expect(localStorage.getItem('mm-blind-revealed-1-1')).toBe('1')
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    await screen.findByText(NOT_STARTED_DETAIL)
+    expect(keysWhenSent).toEqual([['mm-theme']])
+    expect(Object.keys(localStorage).sort()).toEqual(['mm-theme'])
+    localStorage.removeItem('mm-theme')
+  })
+
   it('#1139: it is held within the window in every state, and scrolls inside', async () => {
     restoreLocal.mockResolvedValue(RESULT)
     renderDialog()

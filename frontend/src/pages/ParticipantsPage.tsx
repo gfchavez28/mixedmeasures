@@ -42,6 +42,7 @@ import { forgetCachedProjectPages } from '@/lib/project-cache'
 import { useMainContentLanding } from '@/hooks/useMainContentLanding'
 import { LoadFailedNotice, LoadState } from '@/components/LoadStatus'
 import { toast } from 'sonner'
+import { reportsItsOwnFailure } from '@/lib/query-client'
 import { DatasetRecordPicker } from '@/components/DatasetRecordPicker'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { Button } from '@/components/ui/button'
@@ -61,6 +62,7 @@ import {
   bulkDeleteRefusals,
   unlinkedRecordsNote,
   unplacedCanvasQuotesNote,
+  withdrawalFailureMessage,
 } from '@/lib/withdrawal-copy'
 import WithdrawParticipantDialog from '@/components/WithdrawParticipantDialog'
 import { NoticeDetails } from '@/components/NoticeDetails'
@@ -156,6 +158,12 @@ const DETAIL_PANEL =
   + '@min-[960px]/participants:max-h-[70vh] @min-[960px]/participants:overflow-y-auto'
 /** The id the open row's `aria-controls` names. */
 const DETAIL_PANEL_ID = 'participant-detail-panel'
+
+/** #1769 (F-6) — the row's Withdraw button: a word and its own colour, so it never
+ *  reads as the grey Delete icon beside it. Literal strings, for Tailwind; the word
+ *  collapses to `sr-only` below a 40rem container (jsdom computes no layout). */
+const WITHDRAW_BUTTON = 'h-8 gap-1 px-2 text-mm-orange-text hover:text-destructive'
+const WITHDRAW_LABEL = '@max-[40rem]/participants:sr-only'
 
 /** #1606 — the withdrawal's done toast, capped to the window so a tall note scrolls
  *  inside it instead of growing past the top edge (the toaster is bottom-anchored with
@@ -267,6 +275,8 @@ export default function ParticipantsPage() {
       setDuplicateConfirmed(false)
       setIsAddingParticipant(false)
     },
+    // The form shows the reason under the field (`isError` below) — #1776.
+    onError: reportsItsOwnFailure,
   })
 
   const updateParticipantMutation = useMutation({
@@ -401,8 +411,10 @@ export default function ParticipantsPage() {
       setSelectedParticipantId((open) => (open === participantId ? null : open))
     },
     onError: (err: unknown) => {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      toast.error(detail || 'Could not remove this participant. Nothing was changed.')
+      // #1738: a backup refused by its check leaves a record the status carries, and
+      // the badge would otherwise wait for its five-minute poll to say it.
+      queryClient.invalidateQueries({ queryKey: ['backup-status'] })
+      toast.error(withdrawalFailureMessage(err))
     },
     // #1474 — on SETTLED, `mm-file-doors.md` §1b's reason: the request has no client
     // timeout (#1025), but a connection that drops AFTER the server committed (the
@@ -534,7 +546,8 @@ export default function ParticipantsPage() {
    * #1090 — the filter row.
    *
    * - The two filter buttons render only when there is something to filter BY
-   *   (an orphan exists) or the orphan filter is ON. Rendered whenever something
+   *   (an orphan exists, and so does someone linked — #1761 LP-5) or the orphan
+   *   filter is ON. Rendered whenever something
    *   was selected, a lone *All (N)* read as part of the selection bar, and
    *   pressing it — the filter already in force — cleared the selection.
    * - The filter stays on screen while it is ON, even at zero: deleting every
@@ -547,13 +560,19 @@ export default function ParticipantsPage() {
    *   the selection) and *All* once no orphan is left (the buttons go) — so each
    *   hands focus to the control that stays: select-all, and the search box.
    */
-  const filterAvailable = orphanCount > 0 || showOrphansOnly
+  // #1761 LP-5: the filter NARROWS only while some participant is linked and some
+  // is not. With everyone unlinked, *No linked sources (N)* showed the same rows as
+  // *All (N)* — only the pressed state moved. It still stays while ON (above).
+  const filterNarrows = orphanCount > 0 && orphanCount < participants.length
+  const filterAvailable = filterNarrows || showOrphansOnly
   const selectAllRef = useRef<HTMLButtonElement>(null)
   const chooseFilter = (orphansOnly: boolean) => {
     if (orphansOnly === showOrphansOnly) return
     setShowOrphansOnly(orphansOnly)
     setShownLimit(PARTICIPANT_LIST_LIMIT)
-    if (!orphansOnly && orphanCount === 0) searchRef.current?.focus()
+    // Leaving the filter removes its buttons whenever it no longer narrows — no
+    // orphan left, or (LP-5) nobody linked — so focus goes to the search box.
+    if (!orphansOnly && !filterNarrows) searchRef.current?.focus()
   }
   const clearSelection = () => {
     setSelectedIds(new Set())
@@ -1204,8 +1223,16 @@ function ParticipantRow({
                 record and leaves everything else (right for tidying an orphan,
                 wrong for a withdrawal request); this removes their data.
               */}
-              <Button size="icon" variant="ghost" className="h-8 w-8 text-mm-text-faint hover:text-destructive" onClick={onWithdraw} aria-label={`Remove ${rawName}'s data (withdrawal request)`} title="Remove this participant's data (withdrawal request)">
+              {/* #1769 (F-6): it carries a WORD and its own colour, because beside Delete
+                  it was the same grey icon — only the glyph and a hover tooltip told the
+                  irreversible act from the tidy-up. The word collapses with `sr-only`
+                  (never `hidden`) where the table is narrow; the colour stays. */}
+              {/* …and its NAME starts with that word (WCAG 2.5.3 label-in-name — the review's
+                  catch: "Remove X's data (withdrawal request)" no longer held the visible
+                  "Withdraw", so a voice command for it matched nothing). */}
+              <Button size="sm" variant="ghost" className={WITHDRAW_BUTTON} onClick={onWithdraw} aria-label={`Withdraw ${rawName} — remove their data`} title="Remove this participant's data (withdrawal request)">
                 <UserMinus className="w-4 h-4" aria-hidden />
+                <span className={WITHDRAW_LABEL}>Withdraw</span>
               </Button>
               {/* #1648: "…record only" stopped being exact when a delete also took the person
                   off a joint display's lists of cases that don't fit (D314); what stays true, and

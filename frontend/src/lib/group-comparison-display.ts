@@ -40,6 +40,29 @@ interface EffectSizeName {
   symbol: string
   /** What a cell's tooltip calls it. */
   name: string
+  /**
+   * How it was computed, where the symbol alone does not say (#1782, F-10) — the words
+   * for the wire's `effect_size_basis`, never inferred from the type: Cohen's d has more
+   * than one denominator in use, and the t beside it is Welch's, which pools nothing.
+   */
+  basis?: string
+}
+
+/** #1782 — the wire's `effect_size_basis` values (`comparisons.EFFECT_SIZE_BASIS_*`,
+ *  held equal by `backend/tests/test_effect_size_basis_1782.py`). Named `EFFECT_BASIS_*`,
+ *  not `EFFECT_SIZE_*`: the #1424 contract reads every `EFFECT_SIZE_*` here as a TYPE. */
+export const EFFECT_BASIS_POOLED_SD = 'pooled_sd'
+export type EffectBasis = typeof EFFECT_BASIS_POOLED_SD
+
+const EFFECT_BASES = {
+  [EFFECT_BASIS_POOLED_SD]: 'pooled SD',
+} satisfies Record<EffectBasis, string>
+
+/** The words for a stated basis — none for an absent or unknown one (a newer server's). */
+function basisWords(basis: string | null | undefined): string | undefined {
+  return basis != null && Object.prototype.hasOwnProperty.call(EFFECT_BASES, basis)
+    ? EFFECT_BASES[basis as EffectBasis]
+    : undefined
 }
 
 const EFFECT_SIZE_NAMES = {
@@ -90,8 +113,12 @@ export function displayedEffect(test: TestResult): DisplayedEffect {
       ciLower: null, ciUpper: null, omegaOverride: true,
     }
   }
+  const named = effectSizeName(test.effect_size_type)
+  // #1782: the basis the server STATED, in the tooltip's name too ("Cohen's d (pooled SD)").
+  const basis = basisWords(test.effect_size_basis)
   return {
-    ...effectSizeName(test.effect_size_type),
+    ...named,
+    ...(basis ? { basis, name: `${named.name} (${basis})` } : {}),
     value: test.effect_size,
     label: test.effect_size_label,
     ciLower: test.effect_size_ci_lower,
@@ -100,13 +127,14 @@ export function displayedEffect(test: TestResult): DisplayedEffect {
   }
 }
 
-/** The strip's effect: `d = 1.89 [0.72, 3.06] (large)`, `ω² = 0.82 (large)`. */
+/** The strip's effect: `d (pooled SD) = 1.89 [0.72, 3.06] (large)`, `ω² = 0.82 (large)`. */
 export function effectSizeText(test: TestResult): string {
   const es = displayedEffect(test)
   const ci = es.ciLower != null && es.ciUpper != null
     ? ` [${es.ciLower.toFixed(2)}, ${es.ciUpper.toFixed(2)}]`
     : ''
-  return `${es.symbol} = ${es.value.toFixed(2)}${ci}${es.label ? ` (${es.label})` : ''}`
+  const basis = es.basis ? ` (${es.basis})` : ''
+  return `${es.symbol}${basis} = ${es.value.toFixed(2)}${ci}${es.label ? ` (${es.label})` : ''}`
 }
 
 /**
@@ -115,12 +143,15 @@ export function effectSizeText(test: TestResult): string {
  * group count: the sidebar runs ANOVA over two groups and the t-test over three.
  */
 export function testStatisticLabel(test: TestResult): string {
+  // #1735: `df` is optional on the wire (Mann–Whitney has none); a symbol whose
+  // test SHOULD carry one but arrived without it prints bare, never "(undefined)".
+  const df = test.df
   switch (test.test_type) {
     case 'mann_whitney_u': return 'U'
-    case 'kruskal_wallis': return `H(${test.df.toFixed(0)})`
+    case 'kruskal_wallis': return df == null ? 'H' : `H(${df.toFixed(0)})`
     case 'one_way_anova':
-      return `F(${test.df.toFixed(0)}${test.df2 != null ? ', ' + test.df2.toFixed(0) : ''})`
-    case 'independent_t_test': return `t(${test.df.toFixed(1)})`
+      return df == null ? 'F' : `F(${df.toFixed(0)}${test.df2 != null ? ', ' + test.df2.toFixed(0) : ''})`
+    case 'independent_t_test': return df == null ? 't' : `t(${df.toFixed(1)})`
     default: return 'Statistic'
   }
 }

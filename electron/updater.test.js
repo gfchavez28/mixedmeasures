@@ -16,8 +16,7 @@ const { test } = require('node:test')
 
 const {
   STATUS,
-  appImageIsUpdatable,
-  canAutoUpdate,
+  updateMode,
   readAutoCheck,
   writeAutoCheck,
   createUpdaterController,
@@ -52,63 +51,82 @@ function controller(overrides = {}) {
   return { ctl, au, states }
 }
 
-// ── D9: AppImage writability ────────────────────────────────────────────────
+// ── #1446 / D9: which update each installation gets ─────────────────────────
+//
+// The AppImage writability checks (#554d) went with #1446: a Linux AppImage no longer
+// replaces itself, so whether it COULD is no longer asked. Their history is in git.
 
-test('appImageIsUpdatable is false when APPIMAGE is unset (not an AppImage run)', () => {
-  assert.equal(appImageIsUpdatable({ env: {}, fs }), false)
+test('updateMode: dev runs get none, mac/win install, a Linux AppImage is notify-only (#1446)', () => {
+  const appImage = { APPIMAGE: '/home/u/Apps/MixedMeasures.AppImage' }
+  assert.equal(updateMode({ isPackaged: false, platform: 'darwin', env: {} }), 'none')
+  assert.equal(updateMode({ isPackaged: false, platform: 'linux', env: appImage }), 'none')
+  assert.equal(updateMode({ isPackaged: true, platform: 'darwin', env: {} }), 'install')
+  assert.equal(updateMode({ isPackaged: true, platform: 'win32', env: {} }), 'install')
+  assert.equal(updateMode({ isPackaged: true, platform: 'linux', env: appImage }), 'notify')
+  // not run from an AppImage (no APPIMAGE): nothing of ours to report on — D9's unsupported
+  assert.equal(updateMode({ isPackaged: true, platform: 'linux', env: {} }), 'none')
+  assert.equal(updateMode({ isPackaged: true, platform: 'freebsd', env: appImage }), 'none')
 })
 
-test('appImageIsUpdatable reflects real write access', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-appimage-'))
-  const file = path.join(dir, 'app.AppImage')
-  fs.writeFileSync(file, 'x')
-
-  assert.equal(appImageIsUpdatable({ env: { APPIMAGE: file }, fs }), true)
-
-  fs.chmodSync(file, 0o444) // read-only, as an /opt install would be
-  const readOnly = appImageIsUpdatable({ env: { APPIMAGE: file }, fs })
-  fs.chmodSync(file, 0o644)
-  fs.rmSync(dir, { recursive: true, force: true })
-
-  // root ignores the permission bits, so only assert when the check is meaningful.
-  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-    assert.equal(readOnly, false)
-  }
+test('a notify-only install checks, says a version is available, and never downloads (#1446)', async () => {
+  const { ctl, au, states } = controller({
+    notifyOnly: true,
+    autoUpdater: fakeAutoUpdater({
+      checkImpl: (au) => {
+        au.emit('checking-for-update')
+        au.emit('update-available', { version: '9.9.9' })
+      },
+    }),
+  })
+  // electron-updater's own default for autoDownload is TRUE: it must be set false, not left unset.
+  assert.equal(au.autoDownload, false)
+  assert.equal(au.autoInstallOnAppQuit, false)
+  await ctl.check({ manual: true })
+  assert.deepEqual(states.map((s) => s.status), [STATUS.CHECKING, STATUS.AVAILABLE])
+  assert.equal(ctl.getState().version, '9.9.9')
+  assert.equal(ctl.getState().notifyOnly, true)
+  assert.equal(ctl.getState().supported, true)
 })
 
-// #554d — electron-updater's AppImageUpdater.doInstall does `unlinkSync(appImage)`
-// then `mv -f new dest`: BOTH are operations on the containing DIRECTORY (POSIX
-// unlink needs write+exec on the parent and ignores the file's own mode). The old
-// gate checked W_OK on the FILE only, so a user-owned AppImage in a root-owned dir
-// reported supported:true, downloaded the update in full, and then threw EACCES at
-// unlinkSync on every single quit — forever, and invisibly, because D7 swallows it.
-test('appImageIsUpdatable is false when the DIRECTORY is not writable (#554d)', () => {
-  if (typeof process.getuid !== 'function' || process.getuid() === 0) return // root ignores modes
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-appimage-dir-'))
-  const file = path.join(dir, 'app.AppImage')
-  fs.writeFileSync(file, 'x')
-  fs.chmodSync(file, 0o644) // the FILE is writable — the old gate said "go"
-
-  fs.chmodSync(dir, 0o555) // ...but the directory is read-only, as an /opt install is
-  let updatable
-  try {
-    updatable = appImageIsUpdatable({ env: { APPIMAGE: file }, fs })
-  } finally {
-    fs.chmodSync(dir, 0o755)
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-
-  assert.equal(updatable, false, 'a writable file in an unwritable dir cannot be replaced')
+test('a notify-only install wires no download or install handler, and install() refuses (#1446)', async () => {
+  const { ctl, au } = controller({ notifyOnly: true })
+  assert.equal(au.listenerCount('download-progress'), 0)
+  assert.equal(au.listenerCount('update-downloaded'), 0)
+  // Even an event that should never come cannot stage an install.
+  au.emit('update-downloaded', { version: '9.9.9' })
+  assert.notEqual(ctl.getState().status, STATUS.DOWNLOADED)
+  assert.equal(ctl.install(), false)
+  assert.equal(au.calls.quitAndInstall, 0)
 })
 
-test('canAutoUpdate: dev runs never update, mac/win do, linux depends on the AppImage', () => {
-  const env = {}
-  assert.equal(canAutoUpdate({ isPackaged: false, platform: 'darwin', env, fs }), false)
-  assert.equal(canAutoUpdate({ isPackaged: true, platform: 'darwin', env, fs }), true)
-  assert.equal(canAutoUpdate({ isPackaged: true, platform: 'win32', env, fs }), true)
-  // linux without a writable AppImage degrades rather than erroring
-  assert.equal(canAutoUpdate({ isPackaged: true, platform: 'linux', env, fs }), false)
+test('a notify-only check that fails reads as a check failure, and a later check runs again', async () => {
+  const au = fakeAutoUpdater({
+    checkImpl: (u) => {
+      u.emit('error', new Error('offline'))
+      throw new Error('offline')
+    },
+  })
+  const { ctl } = controller({ notifyOnly: true, autoUpdater: au })
+  await ctl.check({ manual: true })
+  assert.equal(ctl.getState().status, STATUS.ERROR)
+  assert.match(ctl.getState().message, /Could not check for updates/)
+  await ctl.check({ manual: true })
+  assert.equal(au.calls.check, 2)
+})
+
+test('AVAILABLE does not block the next check, so a newer release is still found (#1446)', async () => {
+  let next = '9.9.9'
+  const au = fakeAutoUpdater({ checkImpl: (u) => u.emit('update-available', { version: next }) })
+  const { ctl } = controller({ notifyOnly: true, autoUpdater: au })
+  await ctl.check({ manual: true })
+  next = '9.9.10'
+  await ctl.check()
+  assert.equal(ctl.getState().version, '9.9.10')
+})
+
+test('an install that is not notify-only says so in its state', () => {
+  assert.equal(controller().ctl.getState().notifyOnly, false)
+  assert.equal(controller({ supported: false, notifyOnly: true }).ctl.getState().notifyOnly, false)
 })
 
 // ── D10: the preference defaults ON and fails safe ──────────────────────────

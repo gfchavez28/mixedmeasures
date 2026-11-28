@@ -8,12 +8,13 @@
  * half of each file: `backend/tests/test_participant_filter_files_1545.py`.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PARTICIPANT_FILTER_RULE } from '@/lib/participant-filter'
+import { COMPARISON_NEEDS_COMPARE_BY } from '@/lib/qual-comparison'
 
 const frequencies = vi.fn()
 const demographicFilters = vi.fn()
@@ -34,6 +35,8 @@ const CODE = {
   is_universal: false, is_active: true, created_at: '', updated_at: '',
   usage_count: 0, category_id: null, category_name: null, category_color: null, category_order: null,
 }
+/** #1758: a second ticked code — with ONE the Co-occurrence CSV waits for another (no 1×1 file). */
+const CODE_B = { ...CODE, id: 602, numeric_id: 3, name: 'B' }
 const OPTIONS = [
   { subtype: 'group', label: 'Group', values: [
     { value: 'X', participant_ids: [501], count: 1 }, { value: 'Y', participant_ids: [502], count: 1 },
@@ -53,7 +56,7 @@ vi.mock('@/lib/api', async () => {
   const never = () => new Promise(() => {})
   return {
     ...actual,
-    codesApi: { ...actual.codesApi, list: () => Promise.resolve({ codes: [CODE], total: 1 }) },
+    codesApi: { ...actual.codesApi, list: () => Promise.resolve({ codes: [CODE, CODE_B], total: 2 }) },
     categoriesApi: { ...actual.categoriesApi, list: () => Promise.resolve({ categories: [] }) },
     conversationsApi: { ...actual.conversationsApi, list: () => Promise.resolve({ conversations: [], total: 0 }) },
     documentsApi: { ...actual.documentsApi, list: () => Promise.resolve([]) },
@@ -124,7 +127,7 @@ function renderPage(query = '') {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         {/* A query naming its own tab must not follow a default one: `get('tab')` reads the first. */}
-        <MemoryRouter initialEntries={[`/projects/1/analysis/qualitative?${query.includes('tab=') ? '' : 'tab=descriptives&'}codes=601${query}`]}>
+        <MemoryRouter initialEntries={[`/projects/1/analysis/qualitative?${query.includes('tab=') ? '' : 'tab=descriptives&'}codes=601,602${query}`]}>
           <Routes>
             <Route
               path="/projects/:projectId/analysis/qualitative"
@@ -184,6 +187,16 @@ async function openExports() {
   fireEvent.click(await screen.findByRole('button', { name: 'Exports' }))
 }
 
+/** #1758 (AL-16): the header's button and the Exports list's are both *Frequencies CSV* now —
+ *  two doors to one file — so each test names which it presses. */
+const exportsList = () => within(screen.getByRole('button', { name: 'Exports' }).parentElement!)
+const headerFrequencies = () => {
+  const list = exportsList().getByRole('button', { name: 'Frequencies CSV' })
+  const others = screen.getAllByRole('button', { name: 'Frequencies CSV' }).filter(b => b !== list)
+  expect(others).toHaveLength(1)
+  return others[0]
+}
+
 describe('#1545 — every file written under the filter says so', () => {
   it('chosen values: each of the five Exports doors names them', async () => {
     renderPage('&docs=201&groupBy=group')
@@ -192,7 +205,7 @@ describe('#1545 — every file written under the filter says so', () => {
     await waitFor(() => expect(pids()).toBe('502'))
     await openExports()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Frequencies CSV' }))
+    fireEvent.click(exportsList().getByRole('button', { name: 'Frequencies CSV' }))
     await waitFor(() => expect(exportCodeFrequenciesCsv).toHaveBeenCalledTimes(1))
     expect(scopeOf(exportCodeFrequenciesCsv.mock.calls[0])).toBe(FILTERED)
 
@@ -210,12 +223,13 @@ describe('#1545 — every file written under the filter says so', () => {
     expect(demographicComparisonCsv.mock.calls[0][1]).toMatchObject({ participant_ids: '502', participant_filter_label: 'Group: Y' })
   })
 
-  it('the header’s Export CSV writes the same line', async () => {
+  it('the header’s Frequencies CSV writes the same line', async () => {
     renderPage('&docs=201')
     await toggleFilters()
     await choose('Group', 'Y')
     await waitFor(() => expect(pids()).toBe('502'))
-    fireEvent.click(screen.getByRole('button', { name: /^Export CSV/ }))
+    await openExports()
+    fireEvent.click(headerFrequencies())
     await waitFor(() => expect(exportCodeFrequenciesCsv).toHaveBeenCalledTimes(1))
     expect(scopeOf(exportCodeFrequenciesCsv.mock.calls[0])).toBe(FILTERED)
   })
@@ -232,7 +246,7 @@ describe('#1545 — every file written under the filter says so', () => {
     renderPage('&docs=201&groupBy=group&pids=502')
     await waitFor(() => expect(pids()).toBe('502'))
     await openExports()
-    fireEvent.click(screen.getByRole('button', { name: 'Frequencies CSV' }))
+    fireEvent.click(exportsList().getByRole('button', { name: 'Frequencies CSV' }))
     await waitFor(() => expect(exportCodeFrequenciesCsv).toHaveBeenCalledTimes(1))
     expect(scopeOf(exportCodeFrequenciesCsv.mock.calls[0]))
       .toBe(`Scope: participant filter: 1 participant. ${PARTICIPANT_FILTER_RULE}`)
@@ -244,12 +258,39 @@ describe('#1545 — every file written under the filter says so', () => {
   it('POSITIVE CONTROL: no filter, no line and no label', async () => {
     renderPage('&docs=201&groupBy=group')
     await openExports()
-    fireEvent.click(screen.getByRole('button', { name: 'Frequencies CSV' }))
+    fireEvent.click(exportsList().getByRole('button', { name: 'Frequencies CSV' }))
     await waitFor(() => expect(exportCodeFrequenciesCsv).toHaveBeenCalledTimes(1))
     expect(scopeOf(exportCodeFrequenciesCsv.mock.calls[0])).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Co-occurrence CSV' }))
     expect(codeCooccurrence.mock.calls[0][2]).toBeUndefined()
     fireEvent.click(screen.getByRole('button', { name: 'Source Data CSV' }))
     expect(sourceFrequenciesCsv.mock.calls[0][1]).not.toHaveProperty('participant_filter_label')
+  })
+})
+
+// #1842 (a) — name-sweep run 18 (2026-11-27l): with no *Compare By*, *Comparison CSV* was
+// `button "Comparison CSV" disableable disabled` with no description and no tab stop, beside
+// *Co-occurrence CSV*, which says why it waits. Now the sibling's shape (#754).
+describe('#1842 (a) — Comparison CSV says why it waits for a Compare By', () => {
+  it('no Compare By: focusable, aria-disabled, described by the reason, and its press asks for nothing', async () => {
+    renderPage('&docs=201')
+    await openExports()
+    const door = exportsList().getByRole('button', { name: 'Comparison CSV' })
+    expect(door).not.toBeDisabled()
+    expect(door).toHaveAttribute('aria-disabled', 'true')
+    expect(door).toHaveAccessibleDescription(COMPARISON_NEEDS_COMPARE_BY)
+    fireEvent.click(door)
+    expect(demographicComparisonCsv).not.toHaveBeenCalled()
+  })
+
+  it('POSITIVE CONTROL: with a Compare By it is live, says nothing, and writes the file', async () => {
+    renderPage('&docs=201&groupBy=group')
+    await openExports()
+    const door = exportsList().getByRole('button', { name: 'Comparison CSV' })
+    expect(door).not.toHaveAttribute('aria-disabled')
+    expect(door).toHaveAccessibleDescription('')
+    expect(screen.queryByText(COMPARISON_NEEDS_COMPARE_BY)).toBeNull()
+    fireEvent.click(door)
+    expect(demographicComparisonCsv).toHaveBeenCalledTimes(1)
   })
 })

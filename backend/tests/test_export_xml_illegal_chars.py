@@ -279,9 +279,14 @@ def test_the_dataset_workbook_writes_every_string_cleaned(db_session):
     got = _cleaned_cells(body)
     sheet = "DS P QRS"  # a TITLE is one line: the line break is a space
     assert sheet in load_workbook(io.BytesIO(body)).sheetnames
+    # A HEADING is a variable's name, so it is cleaned onto ONE line (#1779) —
+    # read from the heading row, since `_cleaned_cells` collects the line-break form.
+    one_line = CLEAN.replace("\n", " ")
+    headings = [c.value for c in load_workbook(io.BytesIO(body))[sheet][1]]
+    assert f"Q {one_line}" in headings and f"Q {one_line} [Group {one_line}]" in headings, headings
     want = {
         # the category_group LABEL is a direct write (#1485's widening)
-        sheet: {f"Q {CLEAN}", f"Q {CLEAN} [Group {CLEAN}]", f"Rec {CLEAN}", f"Person {CLEAN}", f"Grp {CLEAN}"},
+        sheet: {f"Rec {CLEAN}", f"Person {CLEAN}", f"Grp {CLEAN}"},
         "Data Dictionary": {f"DS {CLEAN}", f"Question {CLEAN}", f"Label {CLEAN}", f"Group {CLEAN}"},
         "Metrics Detail": {f"Opt {CLEAN}"},
         "Grouped Metrics": {f"Grouped {CLEAN}", f"GV {CLEAN}"},

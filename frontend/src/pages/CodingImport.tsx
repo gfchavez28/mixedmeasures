@@ -179,13 +179,20 @@ export default function CodingImport() {
   // `runPreview`'s own guard is the refusal.
   const canPreview =
     !!file && (targetKind === 'segments' || columnId != null)
+  // #1763 IW-2: the project ANSWERED and has no column Text Coding can code
+  // (transcripts or documents only). The picker used to open empty while the
+  // blocker asked for a choice that had no options. Asked of the query (#961),
+  // never of the empty array — an unanswered list is the same `[]`.
+  const noTextColumn = columnsLoad.status === 'ready' && columns.length === 0
   // Why "Check the file" is off, in words. A transient precondition keeps the
   // native `disabled` (#754's transient arm), so the button earns no tab stop —
   // which is exactly why the reason has to be ON SCREEN beside it.
   const previewBlocker = busy ? null
     : !file ? 'Choose a file to continue.'
       : targetKind === 'text_column' && columnId == null
-        ? 'Choose which column these codings are on.'
+        ? noTextColumn
+          ? 'This project has no text column to put these codings on.'
+          : 'Choose which column these codings are on.'
         : null
   const blockerId = useId()
   const matchHintId = useId()
@@ -402,6 +409,18 @@ export default function CodingImport() {
                     failedTitle="The text columns could not be loaded."
                     size="panel"
                   />
+                ) : noTextColumn ? (
+                  // #1763 IW-2: say the absence and the two ways on, in place of
+                  // two pickers with nothing in them. The segment arm is NOT
+                  // chosen for the researcher: what `unit_id` names is declared,
+                  // never guessed (coding-import.md §2).
+                  <p className="text-sm text-mm-text-muted max-w-xl">
+                    This project has no text column yet — a dataset variable of the
+                    Open Text type. Import a dataset with open-text answers, or set a
+                    variable’s type to Open Text in its dataset’s Variables view. For
+                    transcripts, documents and observation clips,
+                    choose <em>A segment’s Unit ID</em> above.
+                  </p>
                 ) : (
                   <>
                     <div className="space-y-1">

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { CircleCheck } from 'lucide-react'
 import { toast } from 'sonner'
+import { reportsItsOwnFailure } from '@/lib/query-client'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { codebookApi, codesApi, categoriesApi, conversationsApi, textCodingApi, projectPortabilityApi, extractApiError, retryUnanswered } from '@/lib/api'
 import { useListLoad } from '@/hooks/useListLoad'
@@ -10,7 +11,7 @@ import { LoadFailedNotice } from '@/components/LoadStatus'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
 import type { CodebookTreeResponse, CodebookCategoryNode } from '@/lib/api'
 import { useCodebookState } from '@/hooks/useCodebookState'
-import { analyzeSelection, collectCategoryCodeIds, collectDescendantCodeNumericIds, parseCodeNodeId } from '@/components/codebook/codebook-selection'
+import { analyzeSelection, codesToHideInCategory, collectCategoryCodeIds, parseCodeNodeId } from '@/components/codebook/codebook-selection'
 import { computeCodebookDiagnostics } from '@/lib/codebook-utils'
 import CodebookToolbar from '@/components/codebook/CodebookToolbar'
 import CodebookFrozenWarningDialog from '@/components/codebook/CodebookFrozenWarningDialog'
@@ -462,6 +463,8 @@ export default function CodebookView() {
     mutationFn: ({ codeIds, targetCategoryId }: { codeIds: number[]; targetCategoryId: number | null }) =>
       codesApi.bulkMove(projectId, codeIds, targetCategoryId),
     onSuccess: () => invalidateAll(),
+    // `handleBulkMove` toasts its own "Failed to move codes" — #1776.
+    onError: reportsItsOwnFailure,
   })
 
   // ── Multi-select handlers ──────────────────────────────────────────────
@@ -597,7 +600,9 @@ export default function CodebookView() {
 
   const handleHideCategoryDescendants = useCallback((catId: number) => {
     if (!treeData) return
-    const ids = collectDescendantCodeNumericIds(catId, treeData)
+    // #1765's review — only the codes not hidden already, so the toast's count and its Undo
+    // are about what this press hid.
+    const ids = codesToHideInCategory(catId, treeData, cb.hiddenCodeIds)
     if (ids.length === 0) return
     const next = new Set(cb.hiddenCodeIds)
     for (const id of ids) next.add(id)
@@ -845,6 +850,23 @@ export default function CodebookView() {
       // Skip if input focused
       const active = document.activeElement
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+      // #1765 (AL-32) — the targeting bar says "Esc to cancel", and only the TREE heard Esc:
+      // with focus anywhere else on the page (the bar's own button, the panel) the mode stayed
+      // on. The tree's handler marks the key it takes, so this stands down for it (#1041).
+      if (targetingMode && e.key === 'Escape') {
+        if (e.defaultPrevented) return
+        e.preventDefault()
+        const focusedBefore = document.activeElement
+        handleExitTargeting()
+        // The bar's own *Esc to cancel* button unmounts with the mode, taking focus to <body>
+        // (#955 b): land on the tree — only when the focused control was the one removed.
+        requestAnimationFrame(() => {
+          if (focusedBefore && focusedBefore !== document.body && !focusedBefore.isConnected) {
+            document.querySelector<HTMLElement>('[role="tree"][aria-label="Codebook tree"]')?.focus()
+          }
+        })
+        return
+      }
       // Skip if no multi-select
       if (multiSelect.size === 0) return
 
@@ -882,7 +904,7 @@ export default function CodebookView() {
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [multiSelect.size, selectionAnalysis, targetingMode, handleBulkMove, handleEnterTargeting, handleRequestMerge, handleRequestMergeCategories, handleRequestGroupInto, handleHideCodes])
+  }, [multiSelect.size, selectionAnalysis, targetingMode, handleBulkMove, handleEnterTargeting, handleExitTargeting, handleRequestMerge, handleRequestMergeCategories, handleRequestGroupInto, handleHideCodes])
 
   // ── Creation panel callbacks ────────────────────────────────────────────
 
@@ -1223,6 +1245,7 @@ export default function CodebookView() {
               nodeId={menuState.nodeId}
               analysis={selectionAnalysis}
               treeData={treeData}
+              hiddenCodeIds={cb.hiddenCodeIds}
               onMove={() => { handleEnterTargeting(); setMenuState(null) }}
               onDirectMove={() => {
                 if (selectionAnalysis.targetCategory) handleBulkMove(selectionAnalysis.targetCategory.id)

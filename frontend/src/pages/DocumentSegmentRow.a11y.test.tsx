@@ -13,7 +13,7 @@
  */
 import type React from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, within } from '@testing-library/react'
+import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { DocumentSegmentRow } from './DocumentCodingWorkbench'
@@ -125,5 +125,30 @@ describe('#790 — the document quote button announces what its press changes', 
   it('is NOT pressed for a sub-segment-only quote — the press would CREATE one', () => {
     renderRow({ excerpt_info: { has_whole_segment: false, sub_segment_count: 2 } })
     expect(screen.getByRole('button', { name: 'Quote segment 3' })).toHaveAttribute('aria-pressed', 'false')
+  })
+})
+
+/**
+ * #1748 — #790 fixed the gutter button and left the row's CONTEXT MENU reading the
+ * shape-agnostic flag, so the same sub-segment-only state offered *Unquote* there, and
+ * the handler (`handleToggleQuote`, keyed on `has_whole_segment`) CREATED a quote.
+ * Both of the row's toggles must name what the one handler does.
+ */
+describe('#1748 — the row menu’s quote item names what its press does', () => {
+  const menuItemFor = (over: Record<string, unknown>) => {
+    renderRow(over)
+    fireEvent.contextMenu(screen.getByRole('option'))
+    return within(screen.getByRole('menu'))
+  }
+
+  it('offers Quote on a sub-segment-only quote — the press creates a whole-segment one', () => {
+    const menu = menuItemFor({ excerpt_info: { has_whole_segment: false, sub_segment_count: 2 } })
+    expect(menu.getByRole('menuitem', { name: 'Quote' })).toBeInTheDocument()
+    expect(menu.queryByRole('menuitem', { name: 'Unquote' })).toBeNull()
+  })
+
+  it('offers Unquote on a whole-segment quote (the positive control)', () => {
+    const menu = menuItemFor({ excerpt_info: { has_whole_segment: true, sub_segment_count: 0 } })
+    expect(menu.getByRole('menuitem', { name: 'Unquote' })).toBeInTheDocument()
   })
 })

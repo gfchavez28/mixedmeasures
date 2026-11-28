@@ -558,8 +558,12 @@ export interface ComputedPreviewRow {
 }
 
 export interface ComputedPreviewResponse {
+  /** The formula is WRITTEN correctly (it parses and its columns exist). */
   valid: boolean
   error?: string | null
+  /** #1781 — written correctly but it cannot RUN on the first rows (a text value
+   *  under `+`, say), so the save will refuse it; the server's whole sentence. */
+  evaluation_error?: string | null
   warnings: string[]
   preview_rows: ComputedPreviewRow[]
   r_expression?: string | null
@@ -773,6 +777,25 @@ export interface DatasetAppendResponse {
   unmapped_values?: string[]
   /** #985: the file's too-long records; `row_id` set for each one appended. */
   overlong_records?: OverlongRecords
+  /** #1732: variables made from a recode whose source took values from this
+   *  file. Each holds a COPY of its rule's output, so the new records have no
+   *  value in it. Empty when no record was added. */
+  derived_not_filled?: DerivedNotFilled[]
+}
+
+/** #1732: the fields `columnDisplayLabel` names a column by. */
+export interface AppendColumnNames {
+  id: number
+  column_name: string | null
+  column_text: string
+  column_code: string | null
+}
+
+export interface DerivedNotFilled {
+  column: AppendColumnNames
+  source: AppendColumnNames
+  /** The rule's name as it was when the variable was made (`derived_via`). */
+  rule_name: string | null
 }
 
 // Project-wide column types

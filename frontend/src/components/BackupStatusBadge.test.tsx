@@ -14,7 +14,7 @@ const status = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api', () => ({ backupApi: { status } }))
 
 import { BackupStatusBadge } from './TopRail'
-import { nextBackupPhrase } from '@/lib/backup-history'
+import { CHECK_FAILURE_BADGE, nextBackupPhrase } from '@/lib/backup-history'
 
 function renderBadge() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -101,5 +101,30 @@ describe('BackupStatusBadge', () => {
     })
     renderBadge()
     expect(await screen.findByRole('link', { name: 'Last backup just now' })).toBeInTheDocument()
+  })
+})
+
+describe('BackupStatusBadge — a backup refused by its check (#1738)', () => {
+  it('says so in its name and tooltip, ahead of a fresh last backup, and turns amber', async () => {
+    status.mockResolvedValue({
+      last_backup_at: new Date().toISOString(), backup_count: 5, total_size_bytes: 5,
+      is_stale: false, next_backup_at: null, auto_backup_interval_hours: 4, auto_backup_max_count: 5,
+      last_check_failure: { failed_at: new Date().toISOString(), backup_type: 'auto' },
+    })
+    const { container } = renderBadge()
+    const link = await screen.findByRole('link', { name: CHECK_FAILURE_BADGE })
+    expect(link).toHaveAttribute('title', CHECK_FAILURE_BADGE)
+    expect(container.querySelector('svg')).toHaveClass('text-amber-400', 'animate-pulse')
+  })
+
+  it('is the ordinary badge when there is no record', async () => {
+    status.mockResolvedValue({
+      last_backup_at: new Date().toISOString(), backup_count: 1, total_size_bytes: 1,
+      is_stale: false, next_backup_at: null, auto_backup_interval_hours: 0, auto_backup_max_count: 5,
+      last_check_failure: null,
+    })
+    const { container } = renderBadge()
+    expect(await screen.findByRole('link', { name: 'Last backup just now' })).toBeInTheDocument()
+    expect(container.querySelector('svg')).not.toHaveClass('text-amber-400')
   })
 })

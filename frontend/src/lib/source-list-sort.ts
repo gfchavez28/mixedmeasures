@@ -88,6 +88,23 @@ export function compareSources<T extends SortableSource>(
   return sortDir === 'asc' ? cmp : -cmp
 }
 
+/**
+ * #1761 LP-2 — true when every source has the SAME progress, so a progress sort
+ * has nothing to order by coding: the tie-break above (`id`, flipped with the
+ * direction) reorders the cards by the order they were ADDED, under a label that
+ * says "coded". A fresh import is this case — every card "Not started". The list
+ * passed is the WHOLE list, not the search's: the choice outlives the search.
+ * Below two sources nothing ties, because the toolbar offers no sort there (LP-1).
+ */
+export function progressAllTied<T extends SortableSource>(
+  items: readonly T[],
+  progressOf: (item: T) => number = sourceProgress,
+): boolean {
+  if (items.length < 2) return false
+  const first = progressOf(items[0])
+  return items.every(item => progressOf(item) === first)
+}
+
 /** The whole list, in display order. Does not mutate its input. */
 export function sortSources<T extends SortableSource>(
   items: readonly T[],

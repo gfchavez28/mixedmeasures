@@ -12,7 +12,7 @@
  * which must be identical across the cards, the stats bar and the empty state.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, within } from '@testing-library/react'
+import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
@@ -20,6 +20,8 @@ import type { ProjectSummary } from '@/lib/api'
 
 const summary = vi.fn()
 const storage = vi.fn()
+const exportProject = vi.fn((..._a: unknown[]) => Promise.resolve())
+const openExport = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -30,6 +32,10 @@ vi.mock('@/lib/api', async () => {
       summary: (...a: unknown[]) => summary(...a),
       storage: (...a: unknown[]) => storage(...a),
     },
+    projectPortabilityApi: {
+      ...actual.projectPortabilityApi,
+      exportProject: (...a: unknown[]) => exportProject(...a),
+    },
   }
 })
 
@@ -37,6 +43,7 @@ vi.mock('@/layouts/ProjectLayout', () => ({
   useProjectLayout: () => ({
     project: { id: 1, name: 'Playground Interaction Study', description: null },
     projectId: 1,
+    openExport,
   }),
 }))
 
@@ -148,5 +155,21 @@ describe('OverviewPage — one source order everywhere (#627)', () => {
     for (let i = 1; i < names.length; i++) {
       expect(names[i - 1].compareDocumentPosition(names[i]) & 4).toBeTruthy()
     }
+  })
+})
+
+describe('OverviewPage — one export door (#1754)', () => {
+  // The header button exported a .mmproject straight away, always WITH the
+  // recordings (`exportProject`'s default), while the Export dialog's control of
+  // the same name offers *Include recordings & media*. One door, one choice: the
+  // button opens the dialog.
+  it('opens the Export dialog rather than exporting with recordings unasked', async () => {
+    renderPage(OBSERVATION_ONLY)
+    await screen.findByRole('group', { name: 'Observations' })
+    const button = screen.getByRole('button', { name: /^Export Project/ })
+    fireEvent.click(button)
+    expect(exportProject).not.toHaveBeenCalled()
+    expect(openExport).toHaveBeenCalledTimes(1)
+    expect(button).toHaveAttribute('aria-haspopup', 'dialog')
   })
 })

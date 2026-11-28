@@ -1,11 +1,12 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
 import {
   ArrowRight, ChevronRight, ChevronDown, FileText, MessageSquare,
   TableProperties, Video
 } from 'lucide-react'
-import { allNotesApi } from '@/lib/api'
+import { allNotesApi, notesApi } from '@/lib/api'
 import { useListLoad } from '@/hooks/useListLoad'
 import { LoadState } from '@/components/LoadStatus'
 import {
@@ -14,6 +15,8 @@ import {
 } from '@/lib/memo-constants'
 import { useTheme } from '@/lib/theme-context'
 import { getUnfocusedStyle } from '@/lib/utils'
+import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
+import { restoredNoteMessage } from '@/lib/note-restore-message'
 
 type SourceFilter = 'all' | 'conversations' | 'documents' | 'observations' | 'text'
 
@@ -35,6 +38,14 @@ const SOURCE_FILTERS: { value: SourceFilter; label: string }[] = [
   { value: 'text', label: 'Text' },
 ]
 
+/** #1761 LP-6 — what a source chip's empty state names ("No notes on documents"). */
+const SOURCE_FILTER_NOUN: Record<Exclude<SourceFilter, 'all'>, string> = {
+  conversations: 'conversations',
+  documents: 'documents',
+  observations: 'observations',
+  text: 'text responses',
+}
+
 // --- Flat note type ---
 
 interface FlatNote {
@@ -49,6 +60,31 @@ interface FlatNote {
   contextText?: string
   conversationId?: number
   segmentId?: number | null
+  /** #1761 LP-7 — shown only while *Archived* is on; the card is marked and offers Restore. */
+  isArchived: boolean
+  /**
+   * #1761 LP-12 — what the name chip focuses: the SPEAKER (a conversation turn's) or
+   * the text response's RECORD (`dataset_row`, which memos can be on too). It used to
+   * focus the whole conversation under a label that named the speaker.
+   */
+  focusTarget?: { type: 'speaker' | 'dataset_row'; id: number }
+}
+
+/**
+ * Whether a note is inside the page's ONE focus (`MemosNotesPage`), which the memo
+ * pane shares. A name-chip focus (LP-12) matches the notes of that speaker or record;
+ * every other focus is a source kind, or one source.
+ */
+function noteMatchesFocus(note: FlatNote, focusedType?: string | null, focusedEntityId?: number | null): boolean {
+  if (!focusedType) return true
+  if (focusedType === 'speaker' || focusedType === 'dataset_row') {
+    // No id: the memo pane's TYPE chip (*Focus on Row memos*) — every note on a record.
+    return note.focusTarget?.type === focusedType
+      && (focusedEntityId == null || note.focusTarget.id === focusedEntityId)
+  }
+  return focusedEntityId != null
+    ? note.sourceType === focusedType && note.sourceId === focusedEntityId
+    : note.sourceType === focusedType
 }
 
 interface SourceGroup {
@@ -76,6 +112,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [expandedNotes, setExpandedNotes] = useState<Set<number>>(new Set())
   const announceRef = useRef<HTMLDivElement>(null)
+  const allChipRef = useRef<HTMLButtonElement>(null)
 
   // Debounce the external search prop
   useEffect(() => {
@@ -143,6 +180,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
           contextText: note.segment_text ?? undefined,
           conversationId: conv.conversation_id,
           segmentId: note.segment_id,
+          isArchived: note.is_archived,
         })
       }
       for (const speaker of conv.speakers) {
@@ -159,6 +197,8 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
             contextText: note.segment_text ?? undefined,
             conversationId: conv.conversation_id,
             segmentId: note.segment_id,
+            isArchived: note.is_archived,
+            focusTarget: speaker.speaker_id != null ? { type: 'speaker', id: speaker.speaker_id } : undefined,
           })
         }
       }
@@ -184,6 +224,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
         sourceName: doc.document_name,
         contextText: note.segment_text ?? undefined,
         segmentId: note.segment_id,
+        isArchived: note.is_archived,
       }))
       if (notes.length > 0) {
         groups.push({
@@ -209,6 +250,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
         // rather than rendering an empty quote.
         contextText: note.segment_text || undefined,
         segmentId: note.segment_id,
+        isArchived: note.is_archived,
       }))
       if (notes.length > 0) {
         groups.push({
@@ -235,6 +277,8 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
             sourceName: col.column_name || col.column_text,
             speakerName: r.row_label,
             contextText: note.source_text ?? undefined,
+            isArchived: note.is_archived,
+            focusTarget: { type: 'dataset_row', id: r.dataset_row_id },
           })
         }
       }
@@ -253,6 +297,30 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
   }, [filteredConversations, filteredDocuments, filteredObservations, filteredComments])
 
   const totalCount = useMemo(() => sourceGroups.reduce((s, g) => s + g.notes.length, 0), [sourceGroups])
+
+  /**
+   * #1761 LP-6 / LP-7 — the answered list across EVERY kind, whatever chip is
+   * pressed: a chip with nothing under it said "No notes yet" while notes existed
+   * under All, and *Archived* pressed with nothing archived changed nothing at all.
+   */
+  const unfiltered = useMemo(() => {
+    const all = [
+      ...conversations.flatMap(c => [...c.general_notes, ...c.speakers.flatMap(s => s.notes)]),
+      ...documents.flatMap(d => d.notes),
+      ...observations.flatMap(o => o.notes),
+      ...comments.flatMap(col => col.rows.flatMap(r => r.notes)),
+    ]
+    return { total: all.length, archived: all.filter(n => n.is_archived).length }
+  }, [conversations, documents, observations, comments])
+
+  // #1761 LP-7 — said through the always-mounted live region below: a status element
+  // mounted already holding its text is not reliably announced.
+  const noArchivedLine = showArchived && notesKnown && unfiltered.archived === 0
+    ? (debouncedSearch ? 'No archived notes match your search' : 'No archived notes')
+    : null
+  useEffect(() => {
+    if (noArchivedLine && announceRef.current) announceRef.current.textContent = noArchivedLine
+  }, [noArchivedLine])
 
   // Announce search results
   useEffect(() => {
@@ -315,6 +383,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
             return (
             <button
               key={sf.value}
+              ref={sf.value === 'all' ? allChipRef : undefined}
               onClick={() => setSourceFilter(sf.value)}
               className={`px-2.5 py-1 text-xs font-medium rounded-full whitespace-nowrap transition-colors ${
                 sourceFilter === sf.value ? colors.active : colors.inactive
@@ -331,6 +400,13 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
       {/* Announcements */}
       <div ref={announceRef} aria-live="polite" className="sr-only" />
 
+      {/* #1761 LP-7: pressed with nothing archived, the toggle changed nothing. Its own
+          line, not the header's: at 640 px the header row has no room — inline, it
+          took three lines, and unwrapped it pushed the *Text* chip past the edge. */}
+      {noArchivedLine && (
+        <p className="px-4 pt-2 text-xs text-mm-text-muted flex-shrink-0">{noArchivedLine}</p>
+      )}
+
       {/* Grouped flat list */}
       <div className="flex-1 overflow-y-auto" role="list" aria-label="Notes">
         {/* Each NoteSourceGroup renders role="listitem" — a role="list" whose
@@ -342,6 +418,24 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
             failedTitle="Your notes could not be loaded"
             size="panel"
           />
+        ) : totalCount === 0 && sourceFilter !== 'all' && unfiltered.total > 0 ? (
+          // #1761 LP-6: the chip's kind has none, but other kinds do — say so, and the way back.
+          <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+            <FileText className="h-8 w-8 text-mm-text-muted/40 mb-2" />
+            <p className="text-sm text-mm-text-muted">
+              {debouncedSearch
+                ? `No notes on ${SOURCE_FILTER_NOUN[sourceFilter]} match your search`
+                : `No notes on ${SOURCE_FILTER_NOUN[sourceFilter]}`}
+            </p>
+            <button
+              type="button"
+              // The press unmounts this button, so focus goes to the chip it chose.
+              onClick={() => { setSourceFilter('all'); allChipRef.current?.focus() }}
+              className="text-xs text-mm-blue-text hover:underline mt-1"
+            >
+              Show all {unfiltered.total.toLocaleString()} note{unfiltered.total !== 1 ? 's' : ''}
+            </button>
+          </div>
         ) : totalCount === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
             <FileText className="h-8 w-8 text-mm-text-muted/40 mb-2" />
@@ -409,11 +503,16 @@ function NoteSourceGroup({
         ? (isDark ? '#fb7185' : '#e11d48')
         : (isDark ? '#38bdf8' : '#0284c7')
 
+  // #1761 LP-9 — the HEADER dims too: groups start collapsed, so a focus that dimmed
+  // only cards changed nothing on screen until a group was opened.
+  const groupInFocus = group.notes.some(n => noteMatchesFocus(n, focusedType, focusedEntityId))
+
   return (
     <div role="listitem">
       {/* Collapsible group header */}
       <button
         className="w-full flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-mm-text hover:bg-mm-surface-hover transition-colors"
+        style={getUnfocusedStyle(groupInFocus)}
         onClick={onToggle}
         aria-expanded={isExpanded}
       >
@@ -491,11 +590,44 @@ function NoteCard({
     : note.sourceType === 'observation' ? 'observation'
     : 'text coding'
 
-  const isFocusMatch = !focusedType || (
-    focusedEntityId != null
-      ? (note.sourceType === focusedType && note.sourceId === focusedEntityId)
-      : note.sourceType === focusedType
-  )
+  const isFocusMatch = noteMatchesFocus(note, focusedType, focusedEntityId)
+
+  /**
+   * #1761 LP-7 — the way back for an archived note. `notesApi.restore` existed with no
+   * caller, and the server ignored its `is_archived` until this fix. The source's own
+   * notes list left the note out while archived, so it is refreshed too.
+   */
+  const queryClient = useQueryClient()
+  const openLinkRef = useRef<HTMLAnchorElement>(null)
+  const restoredRef = useRef(false)
+  const restore = useMutation({
+    mutationFn: () => notesApi.restore(projectId, note.id),
+    onSuccess: async (restored) => {
+      restoredRef.current = true
+      // The source's notes list, AND what draws a note's badge or count on that
+      // source — the same keys creating a note there refreshes (review of #1761).
+      const sourceKeys = note.sourceType === 'conversation'
+        ? [['notes', note.conversationId], ['segments', note.conversationId]]
+        : note.sourceType === 'document'
+          ? [['document-notes', projectId, note.sourceId], ['document', projectId, note.sourceId]]
+          : note.sourceType === 'observation'
+            ? [['observation-notes', projectId, note.sourceId], ['observation-segments', projectId, note.sourceId]]
+            : [['text-notes'], ['text-data', projectId]]
+      for (const queryKey of [...sourceKeys, ['project-summary', projectId]]) {
+        queryClient.invalidateQueries({ queryKey })
+      }
+      await queryClient.invalidateQueries({ queryKey: ['all-notes', projectId] })
+      toast.success(restoredNoteMessage(restored.passage_hidden))
+    },
+    onError: () => toast.error('The note could not be restored.'),
+  })
+  // Restore unmounts its own button once the list says the note is active again, so
+  // focus goes to the card's other control rather than to <body>.
+  useEffect(() => {
+    if (!restoredRef.current || note.isArchived) return
+    restoredRef.current = false
+    if (!document.activeElement || document.activeElement === document.body) openLinkRef.current?.focus()
+  }, [note.isArchived])
 
   return (
     <div
@@ -504,9 +636,17 @@ function NoteCard({
     >
       {/* Meta row: type chip + ID + speaker + date */}
       <div className="flex items-center gap-2 mb-1">
+        {/* #1842 (c) — named by its act, as the name chip beside it is (#1761): it was named
+            by its content alone (*"Conversation"*), the act only in its `title`. The hover
+            words sit on an `aria-hidden` child (#1287's shape), so they are not read again as
+            the description. */}
         <span
           role="button"
           tabIndex={0}
+          aria-label={`Focus on ${typeLabel} notes`}
+          // A second press clears the focus (`handleFocus` toggles), so the state rides here, as
+          // on the name chip beside it (the review's find).
+          aria-pressed={focusedType === note.sourceType && focusedEntityId == null}
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${colors.bg} ${colors.text} hover:ring-1 hover:ring-current/30 transition-shadow cursor-pointer`}
           onClick={() => onFocus?.(note.sourceType, null, typeLabel, sourceColor)}
           onKeyDown={(e) => {
@@ -515,30 +655,35 @@ function NoteCard({
               onFocus?.(note.sourceType, null, typeLabel, sourceColor)
             }
           }}
-          title={`Focus on ${typeLabel} notes`}
         >
-          {typeLabel}
+          <span aria-hidden="true" title={`Focus on ${typeLabel} notes`}>{typeLabel}</span>
         </span>
         <span className="text-[10px] text-mm-text-muted">
           N-{note.sequenceNumber}
         </span>
-        {note.speakerName && (
-          <span
-            role="button"
-            tabIndex={0}
-            className="text-[10px] text-mm-text-muted truncate max-w-[120px] hover:underline cursor-pointer"
-            onClick={() => onFocus?.(note.sourceType, note.sourceId, note.sourceName, sourceColor)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                onFocus?.(note.sourceType, note.sourceId, note.sourceName, sourceColor)
-              }
-            }}
-            title={`Focus on "${note.sourceName}" — ${note.speakerName}`}
-          >
-            {note.speakerName}
+        {note.isArchived && (
+          <span className="text-[10px] font-medium text-mm-text-muted border border-mm-border-subtle rounded px-1">
+            Archived
           </span>
         )}
+        {note.speakerName && (onFocus && note.focusTarget ? (
+          // #1761 LP-12: the chip names a speaker (or a text response's record), so it
+          // focuses THAT — it used to focus the whole conversation. A real button, so
+          // it needs no key handler of its own.
+          <button
+            type="button"
+            className="text-[10px] text-mm-text-muted truncate max-w-[120px] hover:underline cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring outline-none"
+            aria-pressed={focusedType === note.focusTarget.type && focusedEntityId === note.focusTarget.id}
+            aria-label={`Focus on notes about ${note.speakerName}`}
+            onClick={() => onFocus(note.focusTarget!.type, note.focusTarget!.id, note.speakerName!, sourceColor)}
+          >
+            {/* #1841 (c) — the hover words on an `aria-hidden` child (#1287's shape): as the
+                button's own `title` they were its description too, the name said twice. */}
+            <span aria-hidden="true" title={`Focus on notes about ${note.speakerName}`}>{note.speakerName}</span>
+          </button>
+        ) : (
+          <span className="text-[10px] text-mm-text-muted truncate max-w-[120px]">{note.speakerName}</span>
+        ))}
         <span className="text-[10px] text-mm-text-muted ml-auto flex-shrink-0">
           {formatDate(note.createdAt)}
         </span>
@@ -566,12 +711,25 @@ function NoteCard({
         </div>
       )}
 
-      {/* Navigate link — visible on hover */}
-      <div className="flex justify-end mt-1">
+      {/* Navigate link — visible on hover; an archived note's Restore beside it */}
+      <div className="flex items-center justify-end gap-2 mt-1">
+        {note.isArchived && (
+          <button
+            type="button"
+            className={`mr-auto text-[11px] font-medium text-mm-blue-text hover:underline rounded-sm focus-visible:ring-2 focus-visible:ring-ring outline-none ${MODE_DISABLED_CLASS}`}
+            aria-disabled={restore.isPending || undefined}
+            aria-busy={restore.isPending || undefined}
+            aria-label={`Restore note N-${note.sequenceNumber}`}
+            onClick={() => { if (!restore.isPending) restore.mutate() }}
+          >
+            Restore
+          </button>
+        )}
         {/* #1625 (D238/D239): navigates in place — the packaged app opens no new
             window, so `target="_blank"` here did nothing. The arrow is not the
             "leaves the app" glyph, because the link no longer does. */}
         <Link
+          ref={openLinkRef}
           to={url}
           // Reveal on ANY focus, not just `:focus-visible`: opacity-0 alone left
           // this control focusable but INVISIBLE (WCAG 2.4.7). `:focus-visible`

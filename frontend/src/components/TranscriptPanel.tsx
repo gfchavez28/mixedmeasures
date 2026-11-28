@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
+import { passesSpeakerFilter, passesQuotedFilter } from '@/lib/transcript-filters'
 
 
 // KWIC snippet with highlighted match for search results
@@ -467,17 +468,6 @@ export default function TranscriptPanel({
 
   // Playback logic now in usePlayback hook (above)
 
-  // Toggle speaker in filter
-  const toggleSpeaker = useCallback((speaker: string) => {
-    const newFilter = new Set(speakerFilter)
-    if (newFilter.has(speaker)) {
-      newFilter.delete(speaker)
-    } else {
-      newFilter.add(speaker)
-    }
-    onSpeakerFilterChange(newFilter)
-  }, [speakerFilter, onSpeakerFilterChange])
-
   // Clear all filters
   const clearFilters = useCallback(() => {
     onSpeakerFilterChange(new Set())
@@ -496,6 +486,23 @@ export default function TranscriptPanel({
       .filter(s => s.text.toLowerCase().includes(lower))
       .slice(0, 20)
   }, [allSegments, textFilter])
+
+  /** #1760 CW-1 — the speakers whose box is ticked (the filter's names that
+   *  this conversation actually has, or all of them). */
+  const shownSpeakers = useMemo(
+    () => uniqueSpeakers.filter(s => passesSpeakerFilter({ speaker_name: s }, speakerFilter)),
+    [uniqueSpeakers, speakerFilter],
+  )
+
+  /** A search pick searches EVERY segment (Issue 120), so it clears whichever
+   *  filter would hide the segment picked — the speaker filter (as it always
+   *  did) and, since #1766, the quoted-only filter, which it left on: the
+   *  selection holds only what the list shows, so a hidden pick would be
+   *  deselected the moment it was made. */
+  const revealSearchPick = useCallback((segment: Segment) => {
+    if (!passesSpeakerFilter(segment, speakerFilter)) onSpeakerFilterChange(new Set())
+    if (!passesQuotedFilter(segment, quotedFilter)) onQuotedFilterChange?.(false)
+  }, [speakerFilter, onSpeakerFilterChange, quotedFilter, onQuotedFilterChange])
 
   // Speaker lookup for search result badges
   const speakerLookup = useMemo(() => {
@@ -902,25 +909,36 @@ export default function TranscriptPanel({
           <PopoverContent className="w-56 p-2" align="start" aria-label="Filter by speaker">
             <div className="text-xs text-mm-text-muted mb-2">Filter by speaker</div>
             <div className="space-y-2 max-h-48 overflow-y-auto">
-              {uniqueSpeakers.map(speaker => (
+              {uniqueSpeakers.map(speaker => {
+                const shown = passesSpeakerFilter({ speaker_name: speaker }, speakerFilter)
+                // The last speaker shown cannot be unticked: an empty filter
+                // means EVERY speaker, so unticking it would show them all.
+                // Counted from the boxes, never `speakerFilter.size` — the
+                // filter can hold a name this conversation does not have.
+                const onlyOneShown = shown && shownSpeakers.length === 1
+                return (
                 <div key={speaker} className="flex items-center gap-2">
                   <Checkbox
                     id={`speaker-${speaker}`}
-                    checked={speakerFilter.size === 0 || speakerFilter.has(speaker)}
-                    onCheckedChange={() => {
-                      if (speakerFilter.size === 0) {
-                        // First selection: select only this speaker
-                        onSpeakerFilterChange(new Set([speaker]))
-                      } else {
-                        toggleSpeaker(speaker)
-                      }
+                    checked={shown}
+                    disabled={onlyOneShown}
+                    onCheckedChange={(checked) => {
+                      // #1760 CW-1: a box reads as this speaker being SHOWN, so
+                      // unticking hides them. It used to start a filter of ONLY
+                      // the unticked speaker, whose box then stayed ticked.
+                      const next = new Set(shownSpeakers)
+                      if (checked === true) next.add(speaker)
+                      else next.delete(speaker)
+                      if (next.size === 0) return
+                      onSpeakerFilterChange(uniqueSpeakers.every(s => next.has(s)) ? new Set() : next)
                     }}
                   />
                   <Label htmlFor={`speaker-${speaker}`} className="text-sm cursor-pointer">
                     {speaker}
                   </Label>
                 </div>
-              ))}
+                )
+              })}
             </div>
             {speakerFilter.size > 0 && (
               <Button
@@ -985,10 +1003,8 @@ export default function TranscriptPanel({
               } else if (e.key === 'Enter' && searchOpen && focusedSearchIndex >= 0 && focusedSearchIndex < searchResults.length) {
                 e.preventDefault()
                 const segment = searchResults[focusedSearchIndex]
+                revealSearchPick(segment)
                 onSelectionChange([segment.id])
-                if (speakerFilter.size > 0 && !speakerFilter.has(segment.speaker_name || '')) {
-                  onSpeakerFilterChange(new Set())
-                }
                 setSearchOpen(false)
                 setFocusedSearchIndex(-1)
                 searchInputRef.current?.blur()
@@ -1037,11 +1053,8 @@ export default function TranscriptPanel({
                         className={`w-full text-left px-3 py-2 hover:bg-mm-surface-hover border-b last:border-b-0 flex items-start gap-2 ${focusedSearchIndex === index ? 'bg-mm-surface-hover' : ''}`}
                         onMouseEnter={() => setFocusedSearchIndex(index)}
                         onClick={() => {
+                          revealSearchPick(segment)
                           onSelectionChange([segment.id])
-                          // Clear speaker filter if this segment would be hidden
-                          if (speakerFilter.size > 0 && !speakerFilter.has(segment.speaker_name || '')) {
-                            onSpeakerFilterChange(new Set())
-                          }
                           setSearchOpen(false)
                           searchInputRef.current?.blur()
                         }}

@@ -383,8 +383,11 @@ export default function RatingSweep() {
       {/* 🔴 Rendered while a filter is ACTIVE even with nothing left to list —
           the "All codes" chip inside it is the only way to clear the filter,
           so a row gated purely on having chips took the way out with it when
-          the chosen code reached zero (#979). */}
-      {(perCode.length > 0 || codeFilter != null) && (
+          the chosen code reached zero (#979).
+          #1765 (AL-36) — with no filter, the row needs TWO codes to choose
+          between: with one, its chip and "All codes" are the same queue, two
+          controls that do the same thing. */}
+      {(perCode.length > 1 || codeFilter != null) && (
         <CodeFilter
           perCode={perCode}
           value={codeFilter}

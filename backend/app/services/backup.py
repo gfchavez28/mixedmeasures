@@ -37,10 +37,17 @@ from ..database import (
 )
 from ..models.conversation import VIDEO_FORMATS
 from ..startup_errors import FatalStartupError
-from .archive_safety import MAX_ARCHIVE_EXPANDED_BYTES, assert_expanded_size_within_limit
+from .archive_safety import (
+    MAX_ARCHIVE_EXPANDED_BYTES,
+    MAX_MANIFEST_ENTRY_BYTES,
+    assert_expanded_size_within_limit,
+    read_entry_bounded,
+    unsupported_compression,
+)
 from .media_storage import parse_media_owner_segment
 from .restore_gate import RestoreRefused
 from ..schemas.backup import (
+    BackupCheckFailure,
     BackupInfo,
     BackupManifest,
     BackupStatus,
@@ -50,7 +57,7 @@ from ..schemas.backup import (
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 MANIFEST_FORMAT_VERSION = 1
 STALE_HOURS = 24
 #: How far ahead of this clock a backup's MODIFICATION time may read and still count
@@ -135,6 +142,55 @@ class BackupUpgradeFailed(ValueError):
     def __init__(self, message: str, detail: str | None = None):
         super().__init__(message)
         self.detail = detail
+
+
+class DatabaseDamagedError(RuntimeError):
+    """The copy a backup took of the live database failed its check, so nothing was
+    written and nothing was rotated out (#1738). The damage is in the LIVE database:
+    the copy goes through SQLite's backup API, which copies pages as they are.
+
+    It used to be written anyway. Every automatic backup then copied the damage, five
+    of them replaced the last good one in about 20 hours of use, and the researcher
+    learned it at restore time, when the preview refused every archive — the restore
+    side has always run `integrity_check` (`_assert_backup_db_readable`), so a backup
+    that fails here could never have been restored by this app.
+
+    `detail` is SQLite's own first line, for the log and the folder's record
+    (`BACKUP_CHECK_FAILURE_NAME`); callers turn the refusal into their own sentence,
+    as they do `DatabaseBusyError`, and end it with `damaged_database_way_back`.
+    """
+
+    def __init__(self, detail: str):
+        super().__init__(f"The database failed its integrity check: {detail}")
+        self.detail = detail
+
+
+def damaged_database_way_back(backup_dir: Path) -> str:
+    """How every refusal of #1738 ends — *Backup now*, *Download Backup* and the
+    withdrawal say it, and Settings' warning says the same from the status
+    (`lib/backup-history.ts::checkFailureSentence`).
+
+    🔴 **Only where a backup EXISTS does it send the researcher to one.** A refused
+    backup writes nothing, so a folder can hold the record and no backup at all;
+    "your earlier backups are kept" was then false (found by the 2026-11-21 review).
+    Restoring is not refused by the check — the "Before a restore" backup is not
+    checked (`CHECKED_BACKUP_TYPES`) — though on an encrypted install it can still
+    fail to be taken of a damaged database (#1741)."""
+    if backup_dir.is_dir() and backup_files(backup_dir):
+        return (
+            "Your earlier backups are kept. Restore the newest one from Backup history "
+            "in Settings › Backup & Data."
+        )
+    return "There is no earlier backup to restore it from."
+
+#: The folder's record of the last backup refused by its check (#1738), read by
+#: `get_backup_status` so a refusal nobody was watching (an automatic or on-quit
+#: backup) is still said on screen — after a relaunch too. Written beside the
+#: backups because it describes them; a leading dot and no `.mmbackup` or `.partial`
+#: ending, so no list counts it and the staging sweep leaves it (`is_staging_name`).
+#: A backup that passes its check removes it, and so does a restore once it has
+#: swapped the database (the restored one passed `integrity_check` on the way in).
+BACKUP_CHECK_FAILURE_NAME = ".backup-check-failed.json"
 
 
 #: The clause a restore that stopped AFTER writing its pre-restore backup ends with.
@@ -581,8 +637,14 @@ def _reseat_keep_dir(keep_dir: Path, media_dir: Path) -> None:
 #:   stay well under `restore_gate.RESTORE_DRAIN_TIMEOUT_SECONDS` (60 s), or a
 #:   restore asked for meanwhile is refused. A refused one is retried after
 #:   `AUTO_BACKUP_BUSY_RETRY_SECONDS`, not four hours later.
-#: - The on-quit backup has seconds at most: on macOS and Linux the desktop shell
-#:   kills the backend 5 s after asking it to stop (`electron/backend-process.js`).
+#: - The on-quit backup keeps its wait short, because the quit waits on it. ⚠️ The
+#:   shell's 5 s kill (`electron/backend-process.js::stopBackend`) NEVER fires on
+#:   macOS or Linux (#1142, executed: `child.killed` is true once SIGTERM is
+#:   delivered, and Electron exits before the timer runs), so nothing cuts this
+#:   backup short there — it holds the quit for as long as it takes, #1738's backup
+#:   check included (13.5–20.8 s measured on a 546 MB database). Windows ends the
+#:   backend with `taskkill /F` at quit, so no on-quit backup is taken there.
+#:   #1812 (c) corrected this line.
 #:   ⚠️ **This budget is the LOCK WAIT only** (#1080). The snapshot and the ZIP come
 #:   after it and were never inside it: 6.84 s for the whole on-quit backup of a
 #:   205 MB database, at the old compression. `BACKUP_COMPRESS_LEVEL` is what makes
@@ -684,6 +746,17 @@ def _read_project_summaries(db_path: Path) -> list[ProjectBackupSummary] | None:
 #: two backups exist for DIFFERENT reasons, so they get different rotations — no
 #: detection, and nothing can be skipped that was needed.
 VALID_BACKUP_TYPES = {"manual", "auto", "shutdown", "pre_restore", "pre_withdrawal"}
+
+#: 🔴 The types whose copy of the database must pass its check before it is written
+#: (#1738, decided 2026-11-21) — every type but ONE. **`pre_restore` is deliberately
+#: NOT checked:** a restore is the way out of a damaged database, and its undo point
+#: is taken whatever the live file holds — refusing it would stop the restore, and
+#: with it the recovery. It rotates nothing out, so it cannot cost a good backup.
+#: `pre_withdrawal` IS checked: a failed one stops the withdrawal, as every failed
+#: backup there already does. A new type must be put on one side or the other
+#: (`test_backup_check_1738.py` derives the population from `VALID_BACKUP_TYPES`).
+CHECKED_BACKUP_TYPES = frozenset({"manual", "auto", "shutdown", "pre_withdrawal"})
+UNCHECKED_BACKUP_TYPES = frozenset({"pre_restore"})
 
 #: How many end-of-session snapshots to keep. Deliberately small and deliberately
 #: NOT an env knob: its job is "where you left off last time", which two covers,
@@ -953,6 +1026,110 @@ def _bring_to_this_version(db_file: Path, backup_version: str) -> None:
         )
 
 
+def check_snapshot(db_file: Path) -> str | None:
+    """`None` when a database file passes the check a RESTORE will run on it;
+    otherwise the first problem SQLite reported (#1738).
+
+    🔴 **`PRAGMA integrity_check` — the restore's own check
+    (`_assert_backup_db_readable`), never the cheaper `quick_check`.** The first build
+    used `quick_check`, and the review that followed (2026-11-21) planted index
+    damage it passes and `integrity_check` refuses ("row 18 missing from index"): the
+    backup was written, rotated out a good one, and its own preview then refused it —
+    the outcome #1738 exists to stop. The two checks must agree, so this is the same
+    one. MEASURED on the largest corpus (546 MB): 13.5 s plain, 20.8 s encrypted; a
+    whole automatic backup of the encrypted copy then takes about 41 s, inside the
+    restore drain's 60 s (`restore_gate.RESTORE_DRAIN_TIMEOUT_SECONDS`), which an
+    automatic backup holds a slot against. A typical project takes about a second.
+
+    ⚠️ **No `cipher_integrity_check`:** the first build ran it on the copy too, and the
+    review measured it dead there — the copy's pages are written afresh, so their
+    HMACs pass; damage the source's HMACs carry makes the COPY fail instead
+    (`create_backup` checks the live file then).
+
+    🔴 **An error while checking IS a failure, never a pass.** On a damaged file SQLite
+    RAISES (`database disk image is malformed`; on SQLCipher a page that fails its
+    HMAC) as often as it answers with rows — measured on the planted damage
+    `test_backup_check_1738.py` uses.
+    """
+    conn = open_raw_connection(db_file)
+    try:
+        try:
+            rows = conn.execute("PRAGMA integrity_check").fetchall()
+        except Exception as e:  # noqa: BLE001 — see the docstring: refused, not passed
+            return f"{type(e).__name__}: {e}"
+        if not rows or rows[0][0] != "ok":
+            return str(rows[0][0]) if rows else "integrity_check gave no answer"
+    finally:
+        conn.close()
+    return None
+
+
+def _record_check_failure(backup_dir: Path, backup_type: str, at: datetime, detail: str) -> None:
+    """Write the folder's record of a refused backup (`BACKUP_CHECK_FAILURE_NAME`).
+    Staged and renamed, so a reader never meets half a file. Never raises: the
+    refusal it records is what the caller must report, and a record that could not
+    be written must not replace it."""
+    path = backup_dir / BACKUP_CHECK_FAILURE_NAME
+    partial = backup_dir / (BACKUP_CHECK_FAILURE_NAME + STAGING_SUFFIX)
+    try:
+        partial.write_text(json.dumps({
+            "failed_at": at.isoformat(),
+            "backup_type": backup_type,
+            "detail": detail[:1000],
+        }), encoding="utf-8")
+        os.replace(partial, path)
+    except OSError as e:
+        logger.error("Could not record the failed backup check in %s: %s", backup_dir, e)
+
+
+def clear_check_failure(backup_dir: Path, *, recorded_before: datetime | None = None) -> None:
+    """Remove the folder's record of a refused backup — a backup has since passed its
+    check, or a restore has replaced the database. Never raises.
+
+    `recorded_before` (a passing backup's own taken time): a record whose time is that
+    second or later is LEFT — it checked a later state, and the warning errs toward
+    staying. One with no readable time is removed: kept, it could never be answered
+    and would warn forever. `None` (the restore, once its swap returns): remove it
+    whatever it says, because the database it described is gone."""
+    path = backup_dir / BACKUP_CHECK_FAILURE_NAME
+    if recorded_before is not None:
+        record = read_check_failure(backup_dir)
+        if record is None:
+            return
+        if record["failed_at"] is not None and record["failed_at"] >= recorded_before:
+            return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("Could not clear the failed backup check's record: %s", e)
+
+
+def read_check_failure(backup_dir: Path) -> dict | None:
+    """The folder's record of the last refused backup, or `None` when there is none.
+
+    🔴 **A record that exists and cannot be read is still a failure** — the fields are
+    then `None` and the screen says a backup was refused without saying when. Its
+    silence would otherwise be a promise that nothing failed."""
+    path = backup_dir / BACKUP_CHECK_FAILURE_NAME
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        logger.warning("Could not read the failed backup check's record: %s", e)
+        return {"failed_at": None, "backup_type": None}
+    try:
+        record = json.loads(raw)
+        failed_at = datetime.fromisoformat(record["failed_at"])
+        backup_type = record["backup_type"]
+        if failed_at.tzinfo is None or not isinstance(backup_type, str):
+            raise ValueError("not a record this app wrote")
+    except (ValueError, KeyError, TypeError) as e:
+        logger.warning("The failed backup check's record could not be read: %s", e)
+        return {"failed_at": None, "backup_type": None}
+    return {"failed_at": failed_at, "backup_type": backup_type}
+
+
 def create_backup(
     db_path: Path,
     docs_dir: Path,
@@ -978,6 +1155,14 @@ def create_backup(
     (`database.snapshot_database_file`), which captures that work without waiting for
     it; `DatabaseBusyError` is raised, having written nothing, only when another
     program holds the database locked for all of `busy_wait_seconds`.
+
+    🔴 **…and a copy that fails its check is not written either (#1738).** For every
+    type in `CHECKED_BACKUP_TYPES` the staged copy goes through `check_snapshot`
+    before anything else is read or written: on a failure the folder's record is
+    written and `DatabaseDamagedError` is raised, so no archive appears and — because
+    every rotation runs only after this returns — no older backup is deleted. A
+    backup that passes removes the record. `pre_restore` is not checked (see
+    `CHECKED_BACKUP_TYPES`).
 
     Returns BackupInfo on success. Raises on failure.
     """
@@ -1040,7 +1225,41 @@ def create_backup(
     staging = _staging_dir(backup_dir, backup_filename)
     tmp_db = staging / "database.db"
     try:
-        snapshot_database_file(db_path, tmp_db, busy_wait_seconds=busy_wait_seconds)
+        checked = backup_type in CHECKED_BACKUP_TYPES
+        try:
+            snapshot_database_file(db_path, tmp_db, busy_wait_seconds=busy_wait_seconds)
+        except DatabaseBusyError:
+            raise
+        except Exception:
+            # 🔴 On an ENCRYPTED install damage stops the copy itself: a page that
+            # fails its HMAC makes the backup API raise `SQL logic error` before any
+            # check can run (the 2026-11-21 review swept every page of a file: 46 of
+            # 47 failed here, only the last reached the check). So a copy that fails
+            # is asked about the LIVE file — read-only, on this failure path only —
+            # and is a refusal only when the check says so; anything else (a full
+            # disk, a vanished folder) keeps its own error and its own sentence.
+            # ⚠️ Through `open_raw_connection` (inside `check_snapshot`), the same kind
+            # of connection the copy's own source is — never a plain file handle,
+            # whose close drops the process's locks (#1044, `backup-and-restore.md`
+            # §1b). In WAL mode its read holds no writer back.
+            problem = check_snapshot(db_path) if checked else None
+            if problem is None:
+                raise
+            logger.error(
+                "Backup refused (%s): the copy failed and the database failed its "
+                "integrity check: %s", backup_type, problem,
+            )
+            _record_check_failure(backup_dir, backup_type, taken_utc, problem)
+            raise DatabaseDamagedError(problem) from None
+        if checked:
+            problem = check_snapshot(tmp_db)
+            if problem is not None:
+                logger.error(
+                    "Backup refused (%s): the database failed its integrity check: %s",
+                    backup_type, problem,
+                )
+                _record_check_failure(backup_dir, backup_type, taken_utc, problem)
+                raise DatabaseDamagedError(problem)
         db_size = tmp_db.stat().st_size
 
         # Count documents
@@ -1115,6 +1334,11 @@ def create_backup(
                 # wastes CPU for ~0 gain (video V1 slab 5).
                 zf.write(str(file_path), arcname, compress_type=zipfile.ZIP_STORED)
         os.replace(tmp_zip, backup_path)
+        if checked:
+            # #1738: this one passed — but only a failure recorded BEFORE its copy is
+            # answered by it. A refusal recorded while this one was zipping (tens of
+            # seconds for a download with video) checked a later state.
+            clear_check_failure(backup_dir, recorded_before=taken_utc)
 
         size = backup_path.stat().st_size
         logger.info("Backup created: %s (%d bytes)", backup_filename, size)
@@ -1202,6 +1426,16 @@ def validate_backup(
                         "it holds a file path that is not allowed",
                     )
 
+            # #1797: a member compressed as BZIP2 or LZMA decompresses with no bound
+            # (this app writes DEFLATE only), so it is refused before any read.
+            odd = unsupported_compression(zf)
+            if odd is not None:
+                raise BackupDamaged(
+                    f"Invalid backup: {odd} is compressed in a way Mixed Measures never "
+                    "writes.",
+                    "it holds a file compressed in a way Mixed Measures never writes",
+                )
+
             # #696: the archive is bounded; its expansion was not. Refuse here, at
             # validate time, so a bomb is rejected BEFORE the pre-restore safety
             # backup is taken and before anything is staged. Only for a file from
@@ -1214,7 +1448,11 @@ def validate_backup(
             # A manifest that is not JSON, not an object, or not the shape read here was
             # answered with the parser's own words (or a 500, for a non-object).
             try:
-                manifest_data = json.loads(zf.read("manifest.json"))
+                # #1724: an oversized manifest is a ValueError, so it gets this arm's
+                # sentence rather than taking the memory it declares.
+                manifest_data = json.loads(read_entry_bounded(
+                    zf, "manifest.json", limit=MAX_MANIFEST_ENTRY_BYTES,
+                ))
                 manifest = BackupManifest(**manifest_data)
             except (ValueError, TypeError) as e:
                 raise BackupDamaged(
@@ -1489,6 +1727,15 @@ def _restore_holding_the_lock(
                         f"Suspicious path in backup: {member}",
                         "it holds a file path that is not allowed",
                     )
+            # #1797: re-checked here for the same reason (`zf.extract` streams, but a
+            # BZIP2/LZMA member decompresses without a bound per chunk).
+            odd = unsupported_compression(zf)
+            if odd is not None:
+                raise BackupDamaged(
+                    f"Invalid backup: {odd} is compressed in a way Mixed Measures never "
+                    "writes.",
+                    "it holds a file compressed in a way Mixed Measures never writes",
+                )
 
             # #696: re-check the expansion cap on the destructive path too, for a
             # file from outside. The staging design (#550) already makes an ENOSPC
@@ -1558,6 +1805,10 @@ def _restore_holding_the_lock(
         # ---- Destructive phase: renames and rmtrees only from here on. The old
         # companions now sit in `db_stage`, removed with it below.
         replacing = True
+        # #1738: the database a failed check described is gone, and the one swapped
+        # in passed `integrity_check` above — so the warning ends here, not hours
+        # later at the next automatic backup. Never raises.
+        clear_check_failure(backup_dir)
 
         # Replace documents directory
         if docs_dir.exists():
@@ -1743,6 +1994,10 @@ def get_backup_status(
     its sentences, and `0` (automatic backups off) would have read as on.
     """
     schedule = {"auto_backup_interval_hours": interval_hours, "auto_backup_max_count": max_count}
+    # #1738: rides every branch below — a refused backup writes nothing, so the
+    # folder can hold no backups at all and still record that one was refused.
+    failure = read_check_failure(backup_dir) if backup_dir.exists() else None
+    schedule["last_check_failure"] = BackupCheckFailure(**failure) if failure else None
 
     def next_at(files: list[Path]) -> str | None:
         nxt = next_automatic_backup_at(

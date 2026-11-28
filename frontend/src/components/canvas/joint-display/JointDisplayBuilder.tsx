@@ -40,7 +40,7 @@ import type { AnalysisColumnItem } from '@/lib/api/metrics'
 import { datasetsWithDemographics } from '@/lib/analysis-column-lists'
 import { isWithheld, WITHHELD_OPTION_NOTE } from '@/lib/analysis-scope'
 import { withheldRatingColumnsNotice } from '@/lib/blind-rating-columns'
-import { CATEGORICAL_GROUPING_TYPES, VALUE_NUMERIC_TYPES } from '@/lib/dataset-constants'
+import { CATEGORICAL_GROUPING_TYPES } from '@/lib/dataset-constants'
 import type { ListLoad } from '@/lib/list-status'
 import {
   bindingOf, emptyDisplay, emptyRow, fitsNamingStrand, readDisplay, IMPLICIT_CODES_KEY, IMPLICIT_VARIABLES_KEY, strandOfKind, withBinding, withStrand,
@@ -50,7 +50,7 @@ import {
 import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import {
   emptyStrand, isImplicitPair, makeStrandsExplicit, moveStrand, removeStrand, rowBinding, strandPlacement, strandTag,
-  strandsProblem,
+  strandsProblem, SURVEY_VARIABLE_TYPES,
 } from '@/lib/joint-display-strands'
 import { describeResult, isDisplayResult } from '@/lib/joint-display-results'
 import { atOrBefore, landAfterPress, landOnFirstField, lastIn } from './focus-landing'
@@ -101,19 +101,45 @@ export default function JointDisplayBuilder({ open, onOpenChange, projectId, ini
   )
 }
 
-const SURVEY_TYPES = new Set([...VALUE_NUMERIC_TYPES, ...CATEGORICAL_GROUPING_TYPES])
+// Joint display slice 2 (r6-4): the ONE set the guided flow's Listing reads too.
+const SURVEY_TYPES = SURVEY_VARIABLE_TYPES
 const GROUPING_TYPES = new Set(CATEGORICAL_GROUPING_TYPES)
 
 function columnLabel(c: AnalysisColumnItem): string {
   return c.column_name || c.column_text || `Column ${c.id}`
 }
 
-/** #1615 D279 — a single-choice menu's option: a rating score stays, disabled, with the reason. */
-function ColumnOption({ c, withType }: { c: AnalysisColumnItem; withType: boolean }) {
+/**
+ * The labels that more than one dataset's offered columns share (#1777, CB-3). The open
+ * list groups options under each dataset (`<optgroup>`), but the CLOSED select shows only
+ * the option's own text — three "School (nominal)" from three datasets could not be told
+ * apart once one was chosen, or while arrow keys changed it on a closed select. An option
+ * whose label is in this set names its dataset; a unique one stays short.
+ */
+function repeatedColumnLabels(
+  datasets: { id: number; columns: AnalysisColumnItem[] }[],
+  offered: (c: AnalysisColumnItem) => boolean,
+): Set<string> {
+  const datasetsByLabel = new Map<string, Set<number>>()
+  for (const ds of datasets) {
+    for (const c of ds.columns) {
+      if (!offered(c)) continue
+      const label = columnLabel(c)
+      const held = datasetsByLabel.get(label) ?? new Set<number>()
+      held.add(ds.id)
+      datasetsByLabel.set(label, held)
+    }
+  }
+  return new Set([...datasetsByLabel].filter(([, ids]) => ids.size > 1).map(([label]) => label))
+}
+
+/** #1615 D279 — a single-choice menu's option: a rating score stays, disabled, with the reason.
+ *  #1777: `datasetName` when its label repeats across datasets (`repeatedColumnLabels`). */
+function ColumnOption({ c, withType, datasetName }: { c: AnalysisColumnItem; withType: boolean; datasetName?: string }) {
   const withheld = isWithheld(c)
   return (
     <option value={c.id} disabled={withheld}>
-      {columnLabel(c)}{withType ? ` (${c.column_type})` : ''}{withheld ? ` — ${WITHHELD_OPTION_NOTE}` : ''}
+      {columnLabel(c)}{withType ? ` (${c.column_type})` : ''}{datasetName ? ` — ${datasetName}` : ''}{withheld ? ` — ${WITHHELD_OPTION_NOTE}` : ''}
     </option>
   )
 }
@@ -202,6 +228,11 @@ function BuilderBody({
 
   const datasets = useMemo(() => datasetsWithDemographics(columnsQuery.data), [columnsQuery.data])
   const allColumns = useMemo(() => datasets.flatMap(d => d.columns), [datasets])
+  // #1777 — both single-choice menus offer GROUPING_TYPES; a shared label names its dataset.
+  const repeatedGroupingLabels = useMemo(
+    () => repeatedColumnLabels(datasets, c => GROUPING_TYPES.has(c.column_type)),
+    [datasets],
+  )
   const codes = useMemo(
     () => (codesQuery.data?.codes ?? []).filter(c => c.is_active && !c.is_universal),
     [codesQuery.data],
@@ -300,7 +331,10 @@ function BuilderBody({
               if (eligible.length === 0) return null
               return (
                 <optgroup key={ds.id} label={ds.name}>
-                  {eligible.map(c => <ColumnOption key={c.id} c={c} withType />)}
+                  {eligible.map(c => (
+                    <ColumnOption key={c.id} c={c} withType
+                      datasetName={repeatedGroupingLabels.has(columnLabel(c)) ? ds.name : undefined} />
+                  ))}
                 </optgroup>
               )
             })}
@@ -556,7 +590,10 @@ function BuilderBody({
                   if (eligible.length === 0) return null
                   return (
                     <optgroup key={ds.id} label={ds.name}>
-                      {eligible.map(c => <ColumnOption key={c.id} c={c} withType={false} />)}
+                      {eligible.map(c => (
+                        <ColumnOption key={c.id} c={c} withType={false}
+                          datasetName={repeatedGroupingLabels.has(columnLabel(c)) ? ds.name : undefined} />
+                      ))}
                     </optgroup>
                   )
                 })}

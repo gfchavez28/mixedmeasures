@@ -365,6 +365,11 @@ export default function VerticalBarChart({
 
   // ── Scalar ungrouped ────────────────────────────────────────────────
   if (mode === 'scalar' && scalarData) {
+    // #1757 AQ-6: a bar with no variable-group colour takes the palette's FIRST colour —
+    // one series, one colour, the histogram's rule (#522) — so *Color palette* chooses
+    // which colour, where it changed nothing. The default palette's first colour is the
+    // blue these bars always drew, so an existing figure looks exactly as it did.
+    const seriesFill = resolveColorPalette(fmt.colorPalette)[0] ?? '#3b82f6'
     const allData = scalarData.map(d => ({
       label: d.label,
       _fullLabel: d.fullLabel || d.label,
@@ -372,7 +377,7 @@ export default function VerticalBarChart({
       _undefinedReason: d.undefinedReason,
       n: d.n,
       _suffix: suffix,
-      fill: d.color || '#3b82f6',
+      fill: d.color || seriesFill,
       _ciError: showCI && d.value != null && d.ciLower != null && d.ciUpper != null
         ? [d.value - d.ciLower, d.ciUpper - d.value]
         : undefined,
@@ -456,6 +461,8 @@ export default function VerticalBarChart({
     })
     const logExcludedScalar = isLog ? groupedScalarData.reduce((acc, s) => acc + s.groups.filter(g => g.value != null && g.value <= 0).length, 0) : 0
     const yDomain = buildYDomain(false, isLog ? allValues : undefined)
+    // #1757 AQ-8: *Data labels* drew nothing on a grouped vertical bar.
+    const groupedDataLabel = makeVerticalDataLabel(fmt, suffix, colors)
 
     return (
       <ChartFigure label="Vertical grouped bar chart">
@@ -497,7 +504,7 @@ export default function VerticalBarChart({
               <ReferenceLine y={fmt.referenceLine} stroke={colors.textMuted} strokeDasharray="3 3" />
             )}
             {groupValues.map(gv => (
-              <Bar key={gv} dataKey={gv} fill={groupColors[gv]} barSize={fmt.barSize} isAnimationActive={false}>
+              <Bar key={gv} dataKey={gv} fill={groupColors[gv]} barSize={fmt.barSize} isAnimationActive={false} label={groupedDataLabel}>
                 {showCI && <ErrorBar dataKey={`_ciError_${gv}`} width={4} strokeWidth={1.5} stroke={colors.textDark} />}
               </Bar>
             ))}
@@ -531,6 +538,8 @@ export default function VerticalBarChart({
       return entry
     })
     const yDomain = buildYDomain(display !== 'count')
+    // #1757 AQ-8: *Data labels* drew nothing on a grouped vertical frequency bar.
+    const groupedFreqDataLabel = makeVerticalDataLabel(fmt, display === 'count' ? '' : '%', colors)
     // #1412 — the groups nobody answered, said once in text above the bars
     // (a per-tick mark would repeat on every category and sit on another
     // group's bar — #1430).
@@ -577,7 +586,7 @@ export default function VerticalBarChart({
               <ReferenceLine y={fmt.referenceLine} stroke={colors.textMuted} strokeDasharray="3 3" />
             )}
             {groupValues.map(gv => (
-              <Bar key={gv} dataKey={gv} fill={groupColors[gv]} barSize={fmt.barSize} isAnimationActive={false} />
+              <Bar key={gv} dataKey={gv} fill={groupColors[gv]} barSize={fmt.barSize} isAnimationActive={false} label={groupedFreqDataLabel} />
             ))}
           </BarChart>
         </ResponsiveContainer>

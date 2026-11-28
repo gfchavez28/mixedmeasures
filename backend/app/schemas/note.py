@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 from .common import UTCTimestamp
@@ -26,6 +28,10 @@ class NoteResponse(BaseModel):
     is_archived: bool
     created_at: UTCTimestamp
     updated_at: UTCTimestamp
+    # #1802 — set ONLY by a restore whose note's passage a merge or split has hidden
+    # since it was archived: the note stays on it and is back in place when that is
+    # undone. None everywhere else, including a listed note on a hidden passage.
+    passage_hidden: Literal["merged", "split"] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -44,6 +50,9 @@ class AllNotesConversationNote(BaseModel):
     segment_id: int | None
     segment_text: str | None = None
     created_at: UTCTimestamp
+    # #1761 LP-7: `include_archived` ADDS archived notes, so each one says which it
+    # is — the page marks it and offers Restore. Required on all four note kinds.
+    is_archived: bool
 
 
 class AllNotesSpeaker(BaseModel):
@@ -66,6 +75,7 @@ class AllNotesCommentNote(BaseModel):
     dataset_value_id: int
     source_text: str | None = None
     created_at: UTCTimestamp
+    is_archived: bool  # #1761 LP-7 — see AllNotesConversationNote
 
 
 class AllNotesRow(BaseModel):
@@ -88,6 +98,7 @@ class AllNotesDocumentNote(BaseModel):
     segment_id: int | None
     segment_text: str | None = None
     created_at: UTCTimestamp
+    is_archived: bool  # #1761 LP-7 — see AllNotesConversationNote
 
 
 class AllNotesDocument(BaseModel):
@@ -105,6 +116,7 @@ class AllNotesObservationNote(BaseModel):
     # the researcher's label for a time range and is frequently ''.
     segment_text: str | None = None
     created_at: UTCTimestamp
+    is_archived: bool  # #1761 LP-7 — see AllNotesConversationNote
 
 
 class AllNotesObservation(BaseModel):

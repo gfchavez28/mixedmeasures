@@ -27,6 +27,7 @@ import {
   Spline,
 } from 'lucide-react'
 import OptionRow from '@/components/analysis/OptionRow'
+import OptionUnavailable from '@/components/analysis/OptionUnavailable'
 import { OptionsAccordion, AccordionSection, useAccordionState } from '@/components/analysis/OptionsAccordion'
 import {
   DndContext,
@@ -56,6 +57,8 @@ import {
 } from '@/components/ui/select'
 import {
   getVisibleOptions,
+  getOptionNotes,
+  type ChartOptionState,
   COLOR_PALETTES,
   HEATMAP_PRESETS,
   HEATMAP_LABELS,
@@ -78,7 +81,12 @@ interface ChartOptionsPanelProps {
   sortOrder: string
   display: string
   scaling: string
+  /** #1737 — *Category order*: `natural` · `reversed` · `count_desc` (Most common first). */
   scaleOrder: string
+  /** #1737 — a variable with an ordered scale is selected, so *Most common first* is withheld. */
+  selectionHasOrderedScale: boolean
+  /** #1757 — the variables the figure draws; several rows act only with two or more. */
+  variableCount: number
   groupingColumnId: number | null
   groupingColumnId2: number | null
   excludeValues: string[]
@@ -212,6 +220,18 @@ const FONT_SIZE_OPTIONS = [
   { value: '18', label: '18' },
 ]
 
+/** #1737 — why *Most common first* is greyed out (completes "Most common first — …"). */
+export const ORDERED_KEEPS_ORDER_NOTE = 'an ordered scale keeps its order'
+/**
+ * #1737 — the same reason, said on the *Category order* trigger itself
+ * (`aria-describedby`): Radix leaves a disabled item out of arrow-key and typeahead
+ * navigation, so a keyboard user would never meet the greyed option or its note.
+ */
+export const COUNT_ORDER_WITHHELD_SENTENCE = `Most common first is not offered: ${ORDERED_KEEPS_ORDER_NOTE}.`
+
+/** #1757 AQ-11 — the Fonts row's grid, by how many size pickers it shows (Tailwind needs whole class names). */
+const FONT_GRID_COLS: Record<number, string> = { 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }
+
 const BAR_SIZE_OPTIONS = [
   { value: '16', label: 'Thin' },
   { value: '24', label: 'Medium' },
@@ -339,6 +359,8 @@ export default function ChartOptionsPanel({
   display,
   scaling,
   scaleOrder,
+  selectionHasOrderedScale,
+  variableCount,
   groupingColumnId,
   groupingColumnId2,
   excludeValues,
@@ -428,8 +450,23 @@ export default function ChartOptionsPanel({
   // `aria-label` string can.
   const fontId = useId()
   const axisRangeId = useId()
+  const countOrderNoteId = useId()
+  // #1737: the greyed *Most common first* is out of keyboard reach in Radix's list,
+  // so its reason also rides the trigger's description (not on a Cross-Tab, which
+  // never lists the option).
+  const countOrderWithheld = selectionHasOrderedScale && chartType !== 'cross_tab'
 
-  const vis = getVisibleOptions(chartType, metricType)
+  // #1757: a row is offered where its effect can act — the rule reads the figure's
+  // STATE, not only its type — and a row the researcher would look for says why
+  // when it cannot (`notes`, drawn by `OptionUnavailable`).
+  const optionState: ChartOptionState = {
+    variableCount,
+    grouped: groupingColumnId != null || groupingMode === 'dataset',
+    axisTransform: axisTransform ?? 'linear',
+    hasTitle: chartTitle.trim() !== '' || chartSubtitle.trim() !== '',
+  }
+  const vis = getVisibleOptions(chartType, metricType, optionState)
+  const notes = getOptionNotes(chartType, metricType, optionState)
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
   const handleDragEnd = (event: DragEndEvent) => {
@@ -486,7 +523,12 @@ export default function ChartOptionsPanel({
       {/* Data section */}
       {hasAnyData && (
         <AccordionSection name="data" label="Data" expanded={expandedSection} onToggle={toggleSection}>
-              {vis.sort && (
+              {/* #1737: it orders the variables (and, under a Group by, the groups) —
+                  never one variable's categories, which is *Category order* below. */}
+              {vis.sort && notes.sort && (
+                <OptionUnavailable icon={ArrowUpDown} label="Variable sort" reason={notes.sort} />
+              )}
+              {vis.sort && !notes.sort && (
                 <OptionRow icon={ArrowUpDown} label="Variable sort">
                   <Select value={sortOrder} onValueChange={onSortChange}>
                     <SelectTrigger className="h-7 text-xs">
@@ -515,7 +557,7 @@ export default function ChartOptionsPanel({
                 </OptionRow>
               )}
 
-              {vis.sort && sortOrder === 'custom' && customOrder.length > 0 && (
+              {vis.sort && !notes.sort && sortOrder === 'custom' && customOrder.length > 0 && (
                 <div className="pl-5 space-y-1">
                   <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                     <SortableContext items={customOrder} strategy={verticalListSortingStrategy}>
@@ -696,18 +738,39 @@ export default function ChartOptionsPanel({
                 </OptionRow>
               )}
 
+              {/* #1737 (decided 2026-11-24c): the order of a variable's CATEGORIES.
+                  *Most common first* is withheld on an ordinal scale, where it would
+                  scramble Disagree → Agree (the page then draws Natural), and is not
+                  offered on a Cross-Tab, whose two axes keep their own order. */}
               {vis.scaleOrder && (
-                <OptionRow icon={ArrowDownUp} label="Scale order">
+                <>
+                <OptionRow icon={ArrowDownUp} label="Category order">
                   <Select value={scaleOrder} onValueChange={onScaleOrderChange}>
-                    <SelectTrigger className="h-7 text-xs">
+                    {/* Grows to two lines, as *Color palette* does: "Most common first"
+                        does not fit beside the longer label at the sidebar's width. */}
+                    <SelectTrigger
+                      className="h-auto min-h-[1.75rem] text-xs py-1"
+                      aria-describedby={countOrderWithheld ? countOrderNoteId : undefined}
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="natural">Natural</SelectItem>
                       <SelectItem value="reversed">Reversed</SelectItem>
+                      {chartType !== 'cross_tab' && (
+                        <SelectItem value="count_desc" disabled={selectionHasOrderedScale}>
+                          Most common first
+                          {selectionHasOrderedScale && <span className="text-mm-text-faint"> — {ORDERED_KEEPS_ORDER_NOTE}</span>}
+                        </SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </OptionRow>
+                {/* Outside the row's <label>, whose text would otherwise join the trigger's NAME. */}
+                {countOrderWithheld && (
+                  <span id={countOrderNoteId} className="sr-only">{COUNT_ORDER_WITHHELD_SENTENCE}</span>
+                )}
+                </>
               )}
 
               {vis.groupBy && (() => {
@@ -747,6 +810,13 @@ export default function ChartOptionsPanel({
                 const dim2SharedDemographics = sharedDemographics.filter(sd => sd.anchor.id !== groupingColumnId)
                 const showDim2Demographics = !datasetGroupingAvailable && dim2Demographics.length > 0
                 const showDim2SharedDemographics = datasetGroupingAvailable && dim2SharedDemographics.length > 0
+                // #1757 AQ-16: the first variable *Add dimension* can pick — never one
+                // withheld while blind, which its menu greys out. With none, the button
+                // is not offered: it did nothing and said nothing.
+                const firstDim2 = showDim2SharedDemographics
+                  ? dim2SharedDemographics.find(sd => !isWithheld(sd.anchor))?.anchor.id
+                  : showDim2Demographics ? dim2Demographics.find(d => !isWithheld(d))?.id
+                  : undefined
                 return (
                 <>
                 <OptionRow icon={Users} label="Group by">
@@ -808,20 +878,13 @@ export default function ChartOptionsPanel({
                     </SelectContent>
                   </Select>
                 </OptionRow>
-                {canAddDimension && groupingColumnId2 == null && (
+                {canAddDimension && groupingColumnId2 == null && firstDim2 != null && (
                   <div className="pl-7">
                     <button
                       type="button"
                       className="flex items-center gap-1 text-[11px] text-mm-blue-text hover:text-mm-blue py-0.5"
-                      onClick={() => {
-                        // Pick the first available demographic as a sensible default — or just reveal dropdown
-                        // We reveal the second dropdown by setting a sentinel value
-                        // Actually, just pick the first available option
-                        const first = showDim2SharedDemographics ? dim2SharedDemographics[0]?.anchor.id
-                          : showDim2Demographics ? dim2Demographics[0]?.id
-                          : null
-                        if (first) onGrouping2Change(first)
-                      }}
+                      // Picks the first variable it can; the *Group by 2* menu then changes it.
+                      onClick={() => onGrouping2Change(firstDim2)}
                     >
                       <Plus className="w-3 h-3" />
                       Add dimension
@@ -1004,7 +1067,12 @@ export default function ChartOptionsPanel({
                 )
               })()}
 
-              {vis.axisRange && (
+              {/* #1757 AQ-13: under *Axis scale: Log* the log domain wins on every chart
+                  that offers the range, so a typed minimum did nothing. */}
+              {vis.axisRange && notes.axisRange && (
+                <OptionUnavailable icon={MoveHorizontal} label="Axis range" reason={notes.axisRange} />
+              )}
+              {vis.axisRange && !notes.axisRange && (
                 <OptionRow icon={MoveHorizontal} label="Axis range">
                   {/* #906: this row holds TWO controls, and `OptionRow`'s <label>
                       names only its first labelable descendant — so without these
@@ -1203,9 +1271,11 @@ export default function ChartOptionsPanel({
             </div>
 
             {/* Font sizes — compact 4-select row */}
+            {/* #1757 AQ-11: *Data* only where something reads `dataLabelFontSize`,
+                *Title* once a title or subtitle is typed above. */}
             <div className="border-t border-mm-border-subtle pt-2">
             <OptionRow icon={ALargeSmall} label="Fonts" fullWidth>
-              <div className="grid grid-cols-4 gap-1">
+              <div className={`grid ${FONT_GRID_COLS[2 + (vis.dataFont ? 1 : 0) + (vis.titleFont ? 1 : 0)]} gap-1`}>
                 <div>
                   <Select
                     value={String(formatting.labelFontSize)}
@@ -1238,6 +1308,7 @@ export default function ChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-ticks`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Ticks</label>
                 </div>
+                {vis.dataFont && (
                 <div>
                   <Select
                     value={String(formatting.dataLabelFontSize)}
@@ -1254,6 +1325,8 @@ export default function ChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-data`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Data</label>
                 </div>
+                )}
+                {vis.titleFont && (
                 <div>
                   <Select
                     value={String(formatting.titleFontSize)}
@@ -1270,6 +1343,7 @@ export default function ChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-title`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Title</label>
                 </div>
+                )}
               </div>
             </OptionRow>
             </div>
@@ -1457,8 +1531,12 @@ export default function ChartOptionsPanel({
               </OptionRow>
             )}
 
-            {/* Line overlay on horizontal bar */}
-            {vis.lineOverlay && (
+            {/* Line overlay on horizontal bar — #1757 AQ-5: the grouped bar chart draws
+                no overlay, and one variable is one point, so no line. */}
+            {vis.lineOverlay && notes.lineOverlay && (
+              <OptionUnavailable icon={Spline} label="Line overlay" reason={notes.lineOverlay} />
+            )}
+            {vis.lineOverlay && !notes.lineOverlay && (
               <label className="flex items-center gap-1.5 text-xs text-mm-text-secondary cursor-pointer">
                 <input
                   type="checkbox"
@@ -1561,6 +1639,8 @@ export default function ChartOptionsPanel({
                           Group n
                         </label>
                       )}
+                      {/* #1757 AQ-9: only where the chart draws a per-variable n. */}
+                      {vis.variableN && (
                       <div className="flex items-center gap-1.5">
                         <label htmlFor="opt-question-n" className="text-xs text-mm-text-secondary">Per-variable n:</label>
                         <Select value={showVariableN} onValueChange={onShowVariableNChange}>
@@ -1574,6 +1654,7 @@ export default function ChartOptionsPanel({
                           </SelectContent>
                         </Select>
                       </div>
+                      )}
                     </div>
                   )}
                 </div>

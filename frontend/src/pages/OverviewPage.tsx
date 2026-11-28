@@ -1,15 +1,13 @@
-import { useState, useCallback } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { formatBytes, plural } from '@/lib/format'
 import { useNavigate } from 'react-router'
 import { Quote, FileInput, ChevronRight, Layers, MessageSquareText, Package, Pencil, MessageSquare, Table2, FileText, BarChart3, Users, StickyNote, Video } from 'lucide-react'
-import { projectsApi, projectPortabilityApi } from '@/lib/api'
-import { toast } from 'sonner'
+import { projectsApi } from '@/lib/api'
 import type { RecentConversation, RecentDataset, RecentDocument, RecentObservation } from '@/lib/api'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import InlineEditableText from '@/components/InlineEditableText'
 import { OBSERVATION_CARD_DESCRIPTION, SOURCE_KIND_ONE_LINER } from '@/lib/source-kind-copy'
-import { toastProjectExportError } from '@/lib/project-export-error'
 import { describeCeiling, hasCeilingToReport } from '@/lib/project-export-ceiling'
 
 const ACCENT = {
@@ -66,10 +64,9 @@ const ACCENT = {
 } as const
 
 export default function OverviewPage() {
-  const { project, projectId } = useProjectLayout()
+  const { project, projectId, openExport } = useProjectLayout()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [exportingProject, setExportingProject] = useState(false)
   const [editingField, setEditingField] = useState<'name' | 'description' | null>(null)
 
   const updateProjectMutation = useMutation({
@@ -80,18 +77,6 @@ export default function OverviewPage() {
       queryClient.invalidateQueries({ queryKey: ['projects'] })
     },
   })
-
-  const handleExportProject = useCallback(async () => {
-    setExportingProject(true)
-    try {
-      await projectPortabilityApi.exportProject(projectId)
-      toast.success('Project exported')
-    } catch (err) {
-      toastProjectExportError(err, 'Export failed')  // #842
-    } finally {
-      setExportingProject(false)
-    }
-  }, [projectId])
 
   // Slab 5 storage visibility: on-disk footprint (media incl. video +
   // documents). Same key as the export dialog → shared cache.
@@ -224,13 +209,16 @@ export default function OverviewPage() {
             </button>
           </div>
         </div>
+        {/* #1754 — opens the Export dialog, the one door with the recordings
+            choice; it used to export a .mmproject itself, always WITH them. */}
         <button
-          onClick={handleExportProject}
-          disabled={exportingProject}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium border border-border text-mm-text-secondary bg-mm-surface hover:bg-mm-surface-hover transition-colors disabled:opacity-50 shrink-0"
+          type="button"
+          onClick={openExport}
+          aria-haspopup="dialog"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium border border-border text-mm-text-secondary bg-mm-surface hover:bg-mm-surface-hover transition-colors shrink-0"
         >
-          <Package className="w-4 h-4" />
-          {exportingProject ? 'Exporting...' : 'Export Project'}
+          <Package className="w-4 h-4" aria-hidden="true" />
+          Export Project…
         </button>
       </div>
 

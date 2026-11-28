@@ -248,10 +248,13 @@ _COLUMN_REFUSALS: dict[str, str] = {
         "scores rather than codes, so there is nothing to label. Refresh the "
         "table to bring the scores up to date."
     ),
+    # #1799: this said "the next refresh would overwrite anything declared
+    # here", which was false — a refresh rewrites cells and never a column's
+    # rules. Rules 1.7.0's bulk door wrote are cleared by
+    # `clear_tool_column_rules` instead.
     ACTION_MISSING_VALUES: (
         "This variable is maintained by the tool. An empty cell already means "
-        "“no usable rating”, and the next refresh would overwrite "
-        "anything declared here."
+        "“no usable rating”, so it takes no missing values of its own."
     ),
     ACTION_RECODE: (
         "This variable is maintained by the tool, so a rule applied to it "
@@ -284,6 +287,45 @@ def managed_column_refusal(column: DatasetColumn | None, action: str) -> str | N
     if column is None or column.source != MANAGED_COLUMN_SOURCE:
         return None
     return _COLUMN_REFUSALS[action]
+
+
+def clear_tool_column_rules(db: Session, column_ids=None) -> list[int]:
+    """#1799 — take away the missing-value rules a tool-maintained column holds.
+
+    The gate above refuses every rule on a managed column, but 1.7.0's bulk
+    missing-values door did not ask it (#1745), so installs that used it carry
+    rules on the participant table's score columns. Nothing else removes them: a
+    refresh rewrites the CELLS and never ``missing_values``, the single door
+    refuses even a clear, and every read still applies them — the app's mean
+    leaves the matching scores out while the R CSV keeps them (#822's class).
+
+    Cleared through ``apply_missing_declaration(…, None)``, the un-declare every
+    other column gets, so a cell the rule had taken the number from regains it
+    (J-D3's recovery) — never by nulling the field. ``column_ids`` narrows it to
+    columns a caller just wrote (a ``.mmproject`` import); ``None`` is every
+    project (startup and a restore). Returns the ids it cleared; marks nothing
+    stale (the caller knows its scope) and flushes, never commits.
+
+    ⚠️ One query whatever the install's size: managed columns holding a rule are
+    the leftovers alone, and none exist once this has run.
+    """
+    from .missing_declaration import apply_missing_declaration
+
+    columns = (
+        db.query(DatasetColumn)
+        .filter(
+            DatasetColumn.source == MANAGED_COLUMN_SOURCE,
+            DatasetColumn.missing_values.isnot(None),
+        )
+        .order_by(DatasetColumn.id)
+        .all()
+    )
+    if column_ids is not None:
+        wanted = set(column_ids)
+        columns = [c for c in columns if c.id in wanted]
+    for column in columns:
+        apply_missing_declaration(db, column, None)
+    return [c.id for c in columns]
 
 
 @dataclass(frozen=True)

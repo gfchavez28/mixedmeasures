@@ -244,6 +244,29 @@ describe('#1090 — the filter row', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search participants by name, ID or role' }))
   })
 
+  it('#1761 LP-5 — everyone unlinked: no filter, because it would show the same rows as All', async () => {
+    renderPage([person(1), person(2)])
+    await screen.findByText('P001')
+    expect(screen.queryByRole('button', { name: /^No linked sources \(/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^All \(/ })).toBeNull()
+  })
+
+  it('#1761 LP-5 — the filter left ON as the last linked person goes stays, and leaving it lands on the search box', async () => {
+    const people = [person(1, { dataset_rows: rowIn('Survey') }), person(2)]
+    renderPage(people)
+    await screen.findByText('P001')
+    fireEvent.click(screen.getByRole('button', { name: 'No linked sources (1)' }))
+    await waitFor(() => expect(screen.queryByText('P001')).toBeNull())
+    // P001's link goes elsewhere: now EVERYONE is unlinked, and the filter is on.
+    listParticipants.mockResolvedValue({ participants: [person(1), person(2)], total: 2 })
+    await act(() => lastClient.invalidateQueries({ queryKey: ['participants', 1] }))
+    expect(await screen.findByRole('button', { name: 'No linked sources (2)' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'All (2)' }))
+    await screen.findByText('P001')
+    expect(screen.queryByRole('button', { name: /^All \(/ })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search participants by name, ID or role' }))
+  })
+
   it('Clear hands focus to select-all rather than to <body>', async () => {
     renderPage([person(1, { dataset_rows: rowIn('Survey') }), person(2, { dataset_rows: rowIn('Survey') })])
     await screen.findByText('P001')
@@ -343,7 +366,7 @@ describe('#1091 — what else the panel must survive', () => {
     await screen.findByText('P001')
     fireEvent.click(row('P001'))
     await screen.findByRole('heading', { level: 2, name: 'P001' })
-    fireEvent.click(screen.getByRole('button', { name: "Remove P001's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw P001 — remove their data' }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     // #1152 — it waits for its own report as `aria-disabled` (never `disabled`).
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
@@ -377,7 +400,7 @@ describe('#1091 — what else the panel must survive', () => {
     ]
     for (const key of [...reset, ...stale]) lastClient.setQueryData(key, { cached: true })
 
-    fireEvent.click(screen.getByRole('button', { name: "Remove P001's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw P001 — remove their data' }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(confirm)
@@ -679,5 +702,30 @@ describe('#1088 — the layout (technique only: jsdom computes no layout)', () =
     expect(src).toMatch(/@min-\[960px\]\/participants:sticky/)
     expect(src).not.toContain('100vh-200px')
     expect(src).not.toMatch(/className="w-96 flex-shrink-0 sticky/)
+  })
+})
+
+describe('#1769 (F-6) — Withdraw does not look like Delete', () => {
+  // Confirmed live 2026-11-20: three 32×32 icon-only buttons per row, the last two
+  // (user-minus = withdraw, trash = delete the record and keep the data) the same
+  // grey — only the glyph and a hover tooltip told them apart.
+  it('🔴 Withdraw shows a word and its own colour; Delete stays a grey icon', async () => {
+    renderPage([person(1, { display_name: 'Jane Doe' })])
+    await screen.findByText('Jane Doe')
+    const r = row('Jane Doe')
+    // Its name starts with the word it shows (WCAG 2.5.3 — the review's catch).
+    const withdraw = within(r).getByRole('button', { name: 'Withdraw Jane Doe — remove their data' })
+    const del = within(r).getByRole('button', { name: "Delete Jane Doe's participant record but keep their data" })
+    expect(withdraw).toHaveTextContent('Withdraw')
+    expect(withdraw.className).toContain('text-mm-orange-text')
+    expect(del).toHaveTextContent('')
+    expect(del.className).not.toContain('text-mm-orange-text')
+    expect(del.className).toContain('text-mm-text-faint')
+  })
+
+  it('the word collapses with sr-only on a narrow table, never `hidden` (frontend-visual §narrow)', () => {
+    const src = stripComments(readFileSync(join(SRC_DIR, 'pages/ParticipantsPage.tsx'), 'utf8'), 'ParticipantsPage.tsx')
+    expect(src).toMatch(/WITHDRAW_LABEL\s*=\s*'@max-\[40rem\]\/participants:sr-only'/)
+    expect(src).toMatch(/<span className=\{WITHDRAW_LABEL\}>Withdraw<\/span>/)
   })
 })

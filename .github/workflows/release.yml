@@ -63,9 +63,13 @@ on:
     tags: ["v*"]              # e.g. git tag v1.0.0 && git push origin v1.0.0
   workflow_dispatch:          # manual dry-run from the Actions tab (publishes a draft)
 
-# Publishing a GitHub Release requires write access to repo contents.
+# READ by default (#1345, #1744). Only the jobs that write to the draft release take
+# `contents: write` (package, finalize-mac-manifest), and only `attest` can mint the
+# signing identity an attestation needs. `verify` runs every test and dev dependency, so
+# it must hold no write token: a compromised dev package there used to be able to change
+# the repository and the release.
 permissions:
-  contents: write
+  contents: read
 
 # Never cancel an in-flight release mid-publish; serialize by tag instead.
 concurrency:
@@ -87,15 +91,19 @@ jobs:
     timeout-minutes: 30          # +5 for the R toolchain install (#642)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # #1345: nothing here pushes; keep no token on disk
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
+          cache-dependency-path: backend/requirements-dev-lock.txt
+      # #1345: the hashed lock, so these tests run the SAME bytes the package job freezes
+      # (`test_requirements_locks_1345.py` holds the two locks to one version per package).
       - name: Install backend deps
         working-directory: backend
-        run: pip install -r requirements-dev.txt
+        run: pip install --require-hashes -r requirements-dev-lock.txt
 
       # The only check that fresh installs get the right schema (suite uses
       # create_all(), never the baseline migration). MM_ENCRYPTION_ENABLED unset.
@@ -147,9 +155,13 @@ jobs:
       # CLOSED — a failed step means no artifacts and no release, which is
       # already the outcome the gate exists to force. Running the audit anyway
       # would only add a second red line to a release that is dead regardless.
+      # #1345: the BUILD lock — every package the build installs, pinned and hashed — not
+      # the 21 lines a person declares. Through `audit_lock.py`, because a bare `pip-audit -r`
+      # skips every entry whose marker is false on THIS runner (the Windows- and macOS-only
+      # packages: 57 of 61 audited), and the script fails unless all of them were.
       - name: Backend dependency audit (HARD gate, production deps)
         working-directory: backend
-        run: pip-audit -r requirements.txt
+        run: python scripts/audit_lock.py requirements-build-lock.txt
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6
         with:
@@ -256,12 +268,17 @@ jobs:
             eb_target: linux
             eb_arch: x64
     runs-on: ${{ matrix.os }}
+    # #1345: this job uploads to the draft release, so it alone (with finalize) writes.
+    permissions:
+      contents: write
     # bash everywhere (Windows runners ship Git bash) so the build steps are uniform.
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # #1345: uploads go through `gh` and GH_TOKEN, never git
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6
         with:
@@ -278,12 +295,16 @@ jobs:
           npm ci
           npm run build
 
-      # 2) Freeze the backend (onedir) → backend/dist/mm-backend/. requirements-dev
-      #    carries pyinstaller. This is arch-native to the runner.
+      # 2) Freeze the backend (onedir) → backend/dist/mm-backend/. This is arch-native
+      #    to the runner. #1345: the BUILD lock, hashed — the production closure plus
+      #    PyInstaller and nothing else. It used to be requirements-dev.txt, resolved
+      #    fresh that day: the 1.7.0 bundle shipped versions the release checks never ran
+      #    (cryptography 50.0.2 against 48.0.0) and pytest's `pluggy`, because PyInstaller
+      #    bundles whatever the app's imports can reach in the build environment.
       - name: Freeze backend (PyInstaller)
         working-directory: backend
         run: |
-          pip install -r requirements-dev.txt
+          pip install --require-hashes -r requirements-build-lock.txt
           pyinstaller mixedmeasures.spec
 
       # 2a) 🔴 PREFLIGHT the FROZEN bundle's lazy/native imports (#858). THE CHEAPEST GATE
@@ -964,8 +985,12 @@ jobs:
     if: ${{ !cancelled() && needs.package.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write   # #1345: it replaces latest-mac.yml on the draft
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - name: Merge per-arch manifests → latest-mac.yml
         env:
@@ -1031,3 +1056,72 @@ jobs:
             gh release delete-asset "$TAG" "$(basename "$f")" --yes --repo "$GITHUB_REPOSITORY" || true
           done
           echo "✅ merged manifest published; per-arch helpers removed"
+
+  # ── Attest every file the draft will publish (#1744) ─────────────────────────
+  # A build-provenance attestation, signed through GitHub's Sigstore instance, binds each
+  # file's SHA-256 to this workflow, this commit and this run. Anyone can then check a
+  # downloaded installer with `gh attestation verify <file> -R <owner>/<repo>` (RELEASING
+  # §4b) — evidence a replaced file cannot carry, unlike the update feeds' SHA-512, which
+  # come from the same release as the files.
+  #
+  # Its OWN job, after the draft is complete, for two reasons: it attests the exact bytes
+  # that will be published (the mac DMG is re-uploaded after stapling, latest-mac.yml after
+  # the merge above), and `id-token: write` sits in a job that runs no npm or pip code.
+  # Only when every leg and the merge passed: a draft missing a leg must not be published,
+  # and attesting part of it would read as a complete release.
+  attest:
+    needs: [package, finalize-mac-manifest]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.finalize-mac-manifest.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write      # a DRAFT release is visible only to a token that can write
+      id-token: write      # the attestation's signing identity
+      attestations: write  # stores it in the repository's attestation list
+      actions: read        # this run's creation time, which every file must postdate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - name: Download every file on the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./electron/package.json').version")"
+          ASSETS="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSETS"
+          # Only a DRAFT, and only files THIS run uploaded (the batch-4 review). An rc tagged
+          # before the version bump resolves `v<version>` to the live published release
+          # (RELEASING §3b), and a reused draft can hold an earlier run's files: attesting
+          # either would bind files this run never built to this run's commit.
+          IS_DRAFT="$(gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          if [ "$IS_DRAFT" != "true" ]; then
+            echo "❌ v${VERSION} is not a draft — refusing to attest a published release's files"
+            exit 1
+          fi
+          RUN_CREATED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)"
+          # Both are GitHub's own UTC `…Z` timestamps, so they compare as strings.
+          older="$(gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets[] | select(.createdAt < \"${RUN_CREATED}\") | .name")"
+          if [ -n "$older" ]; then
+            echo "❌ these files on the draft predate this run (${RUN_CREATED}), so it did not build them:"
+            echo "$older"
+            exit 1
+          fi
+          gh release download "v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir "$ASSETS"
+          # The merge above deleted the per-arch helpers; one left behind means it did not
+          # finish, and the draft is not the release.
+          if compgen -G "$ASSETS/latest-mac-*.yml" > /dev/null; then
+            echo "❌ a per-arch mac manifest is still on the draft — the merge did not finish"
+            exit 1
+          fi
+          n="$(find "$ASSETS" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          [ "$n" -gt 0 ] || { echo "❌ the draft holds no files"; exit 1; }
+          echo "attesting ${n} file(s):"
+          ( cd "$ASSETS" && sha256sum -- * )
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/*

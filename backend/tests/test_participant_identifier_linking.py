@@ -264,18 +264,58 @@ def test_import_rejects_non_identifier_or_skipped_link_column(db_session):
     only pin that the service refuses BEFORE any linking runs."""
     db = db_session
     _project(db)
-    with pytest.raises(ValueError, match="identifier column"):
+    # #1753: the sentence names the column and what it is now — and, with no
+    # labels authored, does not blame value labels.
+    with pytest.raises(ValueError, match="“score” is chosen to link records to participants, but it is set to numeric") as exc:
         import_dataset_csv(
             db=db, project_id=PROJECT_ID, name="Bad",
             column_configs=CONFIGS, file_contents=CSV,
             participant_link_column_index=1,  # numeric column
         )
-    with pytest.raises(ValueError, match="identifier column"):
+    assert "value labels" not in str(exc.value)
+    with pytest.raises(ValueError, match="link records to participants is not being imported"):
         import_dataset_csv(
             db=db, project_id=PROJECT_ID, name="Bad2",
             column_configs=CONFIGS, file_contents=CSV,
             participant_link_column_index=5,  # no such column
         )
+    assert db.query(Participant).filter_by(project_id=PROJECT_ID).count() == 0
+
+
+def test_the_endpoint_NAMES_the_link_column_it_refuses_1753(db_session):
+    """#1753 — value labels on a numbers-only identifier column retyped it to
+    Ordinal while the wizard still asked to link by it, and the refusal above
+    reached the researcher as the generic *"Import failed. Check the file format
+    and column configuration."* — about a file that was fine. The 400 says which
+    column, what it is now, and the two ways out."""
+    db = db_session
+    _project(db)
+    user = db.get(User, 1)
+    csv_text = "participant_id,score\n1001,15\n1002,27\n1003,31\n"
+    config = {
+        "name": "Labelled ids",
+        "column_configs": [
+            {"column_index": 0, "column_type": "ordinal", "column_text": "participant_id",
+             "cells_are_codes": True, "scale_labels": ["A", "B", "C"],
+             "scale_values": [1001, 1002, 1003]},
+            {"column_index": 1, "column_type": "numeric", "column_text": "score"},
+        ],
+        "participant_link_column_index": 0,
+    }
+    upload = StarletteUploadFile(filename="ids.csv", file=io.BytesIO(csv_text.encode()))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(import_dataset(
+            project_id=PROJECT_ID, file=upload, import_config=json.dumps(config),
+            encoding="utf-8", user=user, db=db,
+        ))
+    assert exc.value.status_code == 400
+    detail = exc.value.detail
+    assert "Check the file format" not in detail
+    assert "participant_id" in detail and "Identifier" in detail
+    assert "link" in detail.lower()
+    # The cause is named only because it IS the cause here (labels authored);
+    # an unlabelled column's refusal says nothing about labels (the test above).
+    assert "value labels made it ordinal" in detail
     assert db.query(Participant).filter_by(project_id=PROJECT_ID).count() == 0
 
 

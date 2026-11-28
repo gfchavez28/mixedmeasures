@@ -33,7 +33,7 @@ import { useChartColors } from '@/lib/theme-context'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 import { pooledNLabel } from '@/lib/aggregate-basis'
 import type { LabelProps } from 'recharts'
-import type { BarDatum, ChartFormatting, VariableNMode, GroupedFrequencySection, SortOrder } from '@/lib/chart-data'
+import type { BarDatum, CategoryOrder, ChartFormatting, VariableNMode, GroupedFrequencySection, SortOrder } from '@/lib/chart-data'
 import type { RechartsTooltipProps, RechartsPayloadEntry, ChartDataRow } from '@/lib/chart-types'
 import { ChartFigure } from './ChartFigure'
 import { barRowLabel } from './bar-row-label'
@@ -46,7 +46,8 @@ interface FrequencyBarChartProps {
   chartN?: number
   formatting?: Partial<ChartFormatting>
   hiddenLabels?: string[]
-  reverseScale?: boolean
+  /** #1737 — the order of each variable's categories (*Category order*). */
+  categoryOrder?: CategoryOrder
   labelMap?: Map<number, string>
   hiddenGroupValues?: string[]
 }
@@ -229,6 +230,7 @@ function SingleFrequencyChart({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every category; rows are sized to their labels
             dataKey="label"
             width={yAxisWidth}
             tick={(props: Record<string, unknown>) => {
@@ -453,6 +455,7 @@ function GroupedSingleFrequencyChart({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every category; rows are sized to their labels
             dataKey="label"
             width={yAxisWidth}
             tick={(props: Record<string, unknown>) => {
@@ -543,7 +546,7 @@ export default function FrequencyBarChart({
   chartN,
   formatting: fmtProp,
   hiddenLabels,
-  reverseScale,
+  categoryOrder,
   labelMap,
   hiddenGroupValues,
 }: FrequencyBarChartProps) {
@@ -557,11 +560,11 @@ export default function FrequencyBarChart({
   // Unified label ordering for ungrouped frequency bars
   const unifiedLabels = useMemo(() => {
     if (isGrouped) return []
-    const shapeOpts = (hiddenLabels?.length || reverseScale)
-      ? { hiddenLabels, reverseScale }
+    const shapeOpts = (hiddenLabels?.length || categoryOrder)
+      ? { hiddenLabels, categoryOrder }
       : undefined
     return buildUnifiedLabels(metrics, shapeOpts)
-  }, [metrics, hiddenLabels, reverseScale, isGrouped])
+  }, [metrics, hiddenLabels, categoryOrder, isGrouped])
 
   // Resolve per-response colors from palette + custom overrides.
   // #417: numeric-valued frequency bars render in a single color (distinguished
@@ -575,8 +578,8 @@ export default function FrequencyBarChart({
   // Ungrouped sections
   const sections = useMemo(() => {
     if (isGrouped) return []
-    const shapeOpts = (hiddenLabels?.length || reverseScale)
-      ? { hiddenLabels, reverseScale }
+    const shapeOpts = (hiddenLabels?.length || categoryOrder)
+      ? { hiddenLabels, categoryOrder }
       : undefined
     return metrics
       .filter(m => m.results.length > 0)
@@ -589,7 +592,7 @@ export default function FrequencyBarChart({
           fullLabel: fl,
         }
       })
-  }, [metrics, hiddenLabels, reverseScale, isGrouped, labelMap])
+  }, [metrics, hiddenLabels, categoryOrder, isGrouped, labelMap])
 
   // Grouped sections
   const groupValues = useMemo(() => {
@@ -611,8 +614,9 @@ export default function FrequencyBarChart({
 
   const groupedSections = useMemo(() => {
     if (!isGrouped) return []
-    const shapeOpts = (hiddenLabels?.length || reverseScale)
-      ? { hiddenLabels, reverseScale }
+    // #1737: the legend's labels rank by the groups SHOWN, as the section's bars do.
+    const shapeOpts = (hiddenLabels?.length || categoryOrder)
+      ? { hiddenLabels, categoryOrder, hiddenGroupValues }
       : undefined
     return metrics
       .filter(m => m.results.length > 0)
@@ -620,7 +624,7 @@ export default function FrequencyBarChart({
         section: shapeGroupedFrequencyBars(m, groupValues, shapeOpts, labelMap),
         responseLabels: buildUnifiedLabels([m], shapeOpts),
       }))
-  }, [metrics, groupValues, hiddenLabels, reverseScale, isGrouped, labelMap])
+  }, [metrics, groupValues, hiddenLabels, categoryOrder, hiddenGroupValues, isGrouped, labelMap])
 
   if (!isGrouped && sections.length === 0) return null
   if (isGrouped && groupedSections.length === 0) return null

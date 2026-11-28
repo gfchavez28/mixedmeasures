@@ -855,7 +855,9 @@ class TestTheParticipantTableWhileBlind:
         full, full_name = book()
         sheet = full[ds.name]
         full_headers = [c.value for c in next(sheet.iter_rows(max_row=1))]
-        assert len(_rating_headers(full_headers)) == 0  # headers are column CODES …
+        # Headed by NAME since #1779 (they were codes, so the names showed only
+        # in the dictionary) — the sheet itself now says which columns it holds.
+        assert _rating_headers(full_headers) == ["Shared theme (rated passages)", "Shared theme (score)"]
         full_dict = [r[2] for r in full["Data Dictionary"].iter_rows(min_row=2, values_only=True)]
         assert _rating_headers(full_dict) == ["Shared theme (rated passages)", "Shared theme (score)"]
         assert "_coder-" not in full_name
@@ -865,7 +867,9 @@ class TestTheParticipantTableWhileBlind:
         assert _rating_headers(r[2] for r in scoped_dict) == []
         assert scoped_dict[-1][0].startswith(RATING_COLUMNS_WITHHELD_NOTE)
         assert scoped_dict[-1][0].endswith("This file holds Alice's view.")
-        assert len(next(scoped[ds.name].iter_rows(max_row=1))) == len(full_headers) - 2
+        scoped_headers = [c.value for c in next(scoped[ds.name].iter_rows(max_row=1))]
+        assert len(scoped_headers) == len(full_headers) - 2
+        assert _rating_headers(scoped_headers) == []
         assert scoped_name.endswith("_coder-Alice.xlsx")
         # Another dataset's sheet is data, not coding: identical.
         assert [tuple(r) for r in scoped["Survey"].iter_rows(values_only=True)] == [

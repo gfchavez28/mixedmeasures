@@ -34,23 +34,26 @@ import {
   type SourceFrequenciesRequest,
   type DemographicComparisonRequest,
   type MaterialResponse,
+  type QuotedExcerptsParams,
 } from '@/lib/api'
 import type { DataLabelPosition } from '@/lib/chart-data'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
 import {
   codeFrequenciesFileRequest, codedSegmentsFileRequest, comparisonSourceParams, comparisonSources,
-  cooccurrenceFilterParams, saturationParams, SEGMENTS_FILE_ANSWERS_NOTE, SEGMENTS_FILE_NO_PASSAGE_REASON,
-  sourceDataCsvParams, type QualCsvParams,
+  COMPARISON_NEEDS_COMPARE_BY, COOCCURRENCE_ONE_CODE_TICKED, activeTickedCount, cooccurrenceCodeIds, cooccurrenceFilterParams,
+  cooccurrenceNeedsAnotherCode, saturationParams, SEGMENTS_FILE_ANSWERS_NOTE, SEGMENTS_FILE_NO_PASSAGE_REASON,
+  sourceDataCsvParams, sourcesTheModeOffers, type QualCsvParams,
 } from '@/lib/qual-comparison'
 import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import {
-  NO_PARTICIPANT_MATCHES_HINT, describeFilterValues, noParticipantMatchesNotice, participantFilterFileScope,
-  participantFilterState, resolveFilterValues,
+  NO_PARTICIPANT_MATCHES_HINT, describeFilterValues, filterNotAppliedNote, noParticipantMatchesNotice,
+  participantFilterFileScope, participantFilterState, resolveFilterValues,
 } from '@/lib/participant-filter'
 import { exportCodeFrequenciesCsv } from '@/lib/code-frequencies-export'
 import { quotedExcerptsQueryKey } from '@/lib/quoted-excerpts-key'
-import { onlyCoders, type CoderLens } from '@/lib/coder-color'
+import { isCoderVisible, onlyCoders, type CoderLens } from '@/lib/coder-color'
 import { frequencyFileScope } from '@/components/qualitative-analysis/qual-summary-columns'
+import { codedShareAxis } from '@/components/qualitative-analysis/qual-chart-data'
 import type { QualTab, QualContentMode } from '@/lib/qual-analysis-types'
 import { useQualitativeAnalysis } from '@/hooks/useQualitativeAnalysis'
 import { Button } from '@/components/ui/button'
@@ -67,6 +70,7 @@ import SourceSelector from '@/components/qualitative-analysis/SourceSelector'
 import QualFilterBar from '@/components/qualitative-analysis/QualFilterBar'
 import { RelationshipsSidebar, RelationshipsContent } from '@/components/qualitative-analysis/RelationshipsPanel'
 import { QuoteBoardSidebar } from '@/components/qualitative-analysis/QuoteBoardPanel'
+import { codesOnTheBoard } from '@/components/qualitative-analysis/quote-board-filters'
 import { DescriptivesSidebar, DescriptivesContent } from '@/components/qualitative-analysis/DescriptivesPanel'
 import BlindScopeNotice from '@/components/qualitative-analysis/BlindScopeNotice'
 import ContentByCode from '@/components/qualitative-analysis/ContentByCode'
@@ -88,7 +92,10 @@ import ReliabilityTab from '@/components/qualitative-analysis/ReliabilityTab'
 import ModelComparisonTab from '@/components/qualitative-analysis/ModelComparisonTab'
 import { useProjectCoderKinds } from '@/hooks/useCoderCoverage'
 import { isReconciliationTabVisible, isIrrTabVisible, isModelComparisonTabVisible } from '@/lib/qual-analysis-types'
-import { availableLayerScopes, layerScopeLabel, rosterHasMachineCoders, showLayerPicker } from '@/lib/coding-layers'
+import {
+  blindNoticeApplies, layerKnownUnavailable, layerScopeLabel, offeredLayerScopes, rosterHasMachineCoders,
+  withheldCoderScope, type LayerAnswers,
+} from '@/lib/coding-layers'
 import { SELECTED_SEGMENT, SELECTED_ROW } from '@/lib/selection'
 import BlindModeToggle from '@/components/BlindModeToggle'
 import { qualChartHasEnoughToFetch, extractQualComputeParams } from '@/components/canvas/inline-chart-params'
@@ -157,15 +164,45 @@ export default function QualitativeAnalysisView() {
   // app reads the claim, and removing a gate cannot turn this one fail-open.
   const { blind, withholding, settled: blindSettled, toggleReveal } = useBlindMode(pid)
   const self = user?.id ?? null
+  // #1038 g — this project's coder kinds (coverage), read here because #1814's scope needs the
+  // project's MODEL ids as well as the layer availability below.
+  const projectKinds = useProjectCoderKinds(pid)
+  // #1814 — whose coding a withholding page asks for, per LAYER: the viewer under people's
+  // coding, this project's models under Machine (a model is not a colleague; the viewer's id
+  // made the server narrow the machine layer to nothing). One rule for the server reads below
+  // and the By Source lens; `lib/coding-layers.ts` says why for each layer. `null` only for an
+  // unknown viewer.
+  const withheldScope = useMemo(
+    () => withheldCoderScope(qa.layerScope, self, projectKinds.machineIds),
+    [qa.layerScope, self, projectKinds.machineIds],
+  )
+  // The blind notices ("only your own coding") are true on the people's layer alone (#1814).
+  const blindNotice = blindNoticeApplies(blind, qa.layerScope)
+  // …and a layer-scoped read waits until its scope is KNOWN: under Machine while withholding that
+  // is once this project's coverage answers, or it would ask under the viewer's id (an empty
+  // layer, drawn as "nothing coded") and then again under the models'. A FAILED coverage read
+  // stops the wait (the review's find): the scope stays the viewer's — fail closed, an empty layer
+  // — rather than the page reading "Counting…" forever with no Retry.
+  const scopeSettled = blindSettled
+    && (!withholding || qa.layerScope !== 'machine' || projectKinds.known || projectKinds.failed)
   // #1541 — the *By Source* chips while withholding: the viewer's OWN, an allow-list, as every
   // other surface on this page (DEC-G's self-only scope; *By Code* asks the server for
   // `coder_ids=[self]`). Not `useBlindMode().blindLens`: once the roster answers that is a hide
   // set of the ACTIVE roster's colleagues, and `useCoders` leaves archived coders out (#451/#503
   // keep their coding in the workbench GAUGES), so an archived colleague's chips showed here.
   // A missing self id fails closed: the allow-list is empty and hides every attributed coding.
+  // #1758 (AL-17): otherwise the page's coder FILTER, as an allow-list — the chips are the only
+  // thing the filter can act on here (no passage is chosen by it, unlike *By Code*, D102). Not
+  // under Consensus, where the filter is hidden (a stale `coders` in the URL must not narrow).
+  // #1814: while withholding, the LAYER's withheld scope — the project's models under Machine (the
+  // payload carries the model's codings beside people's), the viewer's own otherwise. Consensus
+  // too: this view reads the workbench payload, which has no consensus rows, so an unnarrowed
+  // lens there would show colleagues' chips.
   const bySourceLens = useMemo<CoderLens | null>(
-    () => (withholding ? onlyCoders(self != null ? [self] : []) : null),
-    [withholding, self],
+    () => (withholding
+      ? onlyCoders(withheldScope != null ? [...withheldScope] : [])
+      : (qa.layerScope !== 'consensus' && qa.coderIds.length > 0 ? onlyCoders(qa.coderIds) : null)),
+    [withholding, withheldScope, qa.layerScope, qa.coderIds],
   )
   const [srAnnouncement, setSrAnnouncement] = useState('')
 
@@ -176,11 +213,18 @@ export default function QualitativeAnalysisView() {
   // Blind mode (DEC-G): analysis surfaces show self-only while blind (the coder filter
   // is forced to just-me + hidden, and the comparison tabs are gated off below).
   // Memoized so the [self] array keeps a stable ref (else downstream useMemo deps churn).
-  const effectiveCoderInclude = useMemo(
-    () => (withholding && self != null ? [self] : coderInclude),
-    [withholding, self, coderInclude],
+  // #1814: under the Machine layer the withheld scope is the project's models, not the viewer.
+  const effectiveCoderInclude = useMemo<number[]>(
+    () => (withholding && withheldScope != null ? [...withheldScope] : coderInclude),
+    [withholding, withheldScope, coderInclude],
   )
-  const effectiveCoderIncludeCsv = withholding && self != null ? String(self) : coderIncludeCsv
+  const effectiveCoderIncludeCsv = withholding && withheldScope != null
+    ? withheldScope.join(',')
+    : coderIncludeCsv
+  // The demographic filters are about PARTICIPANTS, not a layer: while withholding they keep the
+  // viewer's own scope (#1615 C2) whichever layer the page shows, so a layer switch refetches
+  // nothing there.
+  const viewerCoderIncludeCsv = withholding && self != null ? String(self) : coderIncludeCsv
   // Set form for the client-computed timeline chart (§8q DEC-6c-2) — the SAME
   // effective scope the backend-computed charts receive, null = no filter.
   const effectiveCoderIncludeSet = useMemo(
@@ -212,17 +256,18 @@ export default function QualitativeAnalysisView() {
   }, [coders, qa])
 
   // Track J · J2-5 — consensus-layer status drives the layer selector.
-  const { data: consensusStatus } = useConsensusStatus(pid)
+  const consensusQuery = useConsensusStatus(pid)
+  const consensusStatus = consensusQuery.data
   const consensusAvailable = !!consensusStatus?.exists
   // #989 — which layers this project can offer. `machine` appears only once a
   // machine coder is on the roster; the picker itself renders only when there is
-  // more than one layer to choose between (`showLayerPicker`).
+  // more than one layer to choose between (`offeredLayers` below, which also keeps a saved
+  // layer whose own list has not answered).
   // #1038 g — "a machine coder EXISTS" is asked of THIS project's coverage, not the
   // install-wide roster, which offered the Machine layer (and would have offered the
   // Model comparison tab) in every project once any project imported a model. Until
   // coverage answers, the roster's answer stands, so a saved `machine` layer is not
   // reset on the first frame by the effect below.
-  const projectKinds = useProjectCoderKinds(pid)
   const layerAvailability = useMemo(
     () => ({
       consensusAvailable,
@@ -237,10 +282,24 @@ export default function QualitativeAnalysisView() {
   // stop existing, and a saved `machine` scope would then render an empty view
   // with no control on screen to leave it — the picker hides itself once only
   // one layer is available.
+  // 🔴 #1791 — decided only once the layer's own list has ANSWERED. Before, the
+  // first frame read every non-default layer as unavailable, so a link or reload
+  // onto Consensus opened on Coders and rewrote the URL. Machine waits for THIS
+  // project's coverage, never the roster fallback above: that fallback is for
+  // OFFERING the layer early, and the active roster leaves out an archived model
+  // whose codings the project still holds.
+  const layerAnswers = useMemo<LayerAnswers>(
+    () => ({ consensus: consensusStatus !== undefined, machine: projectKinds.known }),
+    [consensusStatus, projectKinds.known],
+  )
   useEffect(() => {
-    const available = availableLayerScopes(layerAvailability)
-    if (!available.includes(qa.layerScope)) qa.setLayerScope('human')
-  }, [layerAvailability, qa.layerScope, qa.setLayerScope]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (layerKnownUnavailable(qa.layerScope, layerAvailability, layerAnswers)) qa.setLayerScope('human')
+  }, [layerAvailability, layerAnswers, qa.layerScope, qa.setLayerScope]) // eslint-disable-line react-hooks/exhaustive-deps
+  // …and while it waits, the picker names the layer in force (#1791's review).
+  const offeredLayers = useMemo(
+    () => offeredLayerScopes(qa.layerScope, layerAvailability, layerAnswers),
+    [qa.layerScope, layerAvailability, layerAnswers],
+  )
 
   // Track J · J2-5 M-1 — the Reconciliation tab is gated on multi-coder + an existing
   // consensus layer. QUAL_TABS is a module const, so the visible set is derived here.
@@ -309,6 +368,10 @@ export default function QualitativeAnalysisView() {
   const [materialsOpen, setMaterialsOpen] = useState(false)
   const [codesOpen, setCodesOpen] = useState(true)
   const [sourcesOpen, setSourcesOpen] = useState(false)
+  // #1767: the Descriptives empty state's *Select all sources* lands here — its own
+  // button unmounts once the selection renders, and the panel it opens is where the
+  // selection now shows.
+  const sourcesToggleRef = useRef<HTMLButtonElement>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [exportsOpen, setExportsOpen] = useState(false)
   const [showBoardNotes, setShowBoardNotes] = useState(true)
@@ -494,32 +557,45 @@ export default function QualitativeAnalysisView() {
 
   // #1527 D84 — the co-occurrence figure (and its CSV) counts EXACTLY the selection, by the
   // comparison's rule; `filterParams` above keep "absent = all" for `/frequencies` (#749).
-  const cooccurrenceParams: CodeAnalysisFilterParams = useMemo(() => cooccurrenceFilterParams(filterParams, {
-    conversations: qa.selectedConversationIds, textColumns: qa.selectedTextColumnIds,
-    documents: qa.selectedDocumentIds, observations: qa.selectedObservationIds,
-  }), [filterParams, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds])
+  // #1758 (AL-4): and the codes ticked in the Lens (none ticked = every code).
+  const cooccurrenceParams: CodeAnalysisFilterParams = useMemo(() => cooccurrenceFilterParams(
+    { ...filterParams, code_ids: cooccurrenceCodeIds(qa.selectedCodeIds) },
+    {
+      conversations: qa.selectedConversationIds, textColumns: qa.selectedTextColumnIds,
+      documents: qa.selectedDocumentIds, observations: qa.selectedObservationIds,
+    },
+  ), [filterParams, qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds])
 
-  const quoteFilterParams = useMemo(() => ({
+  // #1758 (AL-1, AL-2): the board reads the page's LAYER and its EFFECTIVE coder scope — a
+  // quote's codes are the chosen layer's and coders' (#1531 D99's rule, which until #1758 applied
+  // while blind only: the coder filter and the layer picker never reached the board). Every
+  // quote stays (an excerpt has no author), so a quote nobody in scope coded sits under
+  // *Uncoded excerpts*. Under Consensus a coder scope is moot (one synthetic coder), so none is
+  // sent — the server drops one there too.
+  // #1758 (review): a view offers coding — add, remove, create — only where the viewer's OWN coding
+  // is in it. Under Consensus or Machine, or a coder filter that leaves the viewer out, an added
+  // code would not show, and the board's add list could not see the viewer's own applications
+  // (it offered a code they already hold; the server's no-op then toasted "Code applied").
+  const boardShowsViewersCoding = qa.layerScope === 'human'
+    && (effectiveCoderInclude.length === 0 || (self != null && effectiveCoderInclude.includes(self)))
+  const quoteFilterParams = useMemo<QuotedExcerptsParams>(() => ({
     participant_ids: qa.participantIds.length > 0 ? qa.participantIds.join(',') : undefined,
-    // #1531 D99 (1.5.9): while blind mode withholds, a quote's codes are the viewer's own, so a
-    // quote only a colleague coded sits under *Uncoded excerpts* (every quote stays — an
-    // excerpt has no author). Blind only: the page's coder FILTER never reached the board and
-    // still does not.
-    coder_ids: withholding && self != null ? String(self) : undefined,
-  }), [qa.participantIds, withholding, self])
+    coder_ids: qa.layerScope === 'consensus' ? undefined : effectiveCoderIncludeCsv,
+    layer_scope: qa.layerScope,
+  }), [qa.participantIds, qa.layerScope, effectiveCoderIncludeCsv])
 
   // Lift quote query so sidebar can filter sources to only those with quotes. Server-scoped
   // by the blind state, so it waits for `settled` (#964); the key names the scope (#454).
   const { data: quoteData } = useQuery({
     queryKey: quotedExcerptsQueryKey(pid, quoteFilterParams),
     queryFn: () => excerptsApi.listQuoted(pid, quoteFilterParams),
-    enabled: !!pid && qa.tab === 'quoteboard' && blindSettled && !nobodyMatches,
+    enabled: !!pid && qa.tab === 'quoteboard' && scopeSettled && !nobodyMatches,
   })
 
   const freqQuery = useQuery({
     queryKey: ['code-frequencies', pid, qa.excludeFacilitator, Array.from(qa.selectedConversationIds).join(','), qa.participantIds.join(','), qa.source, Array.from(qa.selectedTextColumnIds).join(','), Array.from(qa.selectedDocumentIds).join(','), Array.from(qa.selectedObservationIds).join(','), effectiveCoderIncludeCsv ?? '', qa.layerScope],
     queryFn: () => codeAnalysisApi.frequencies(pid, filterParams),
-    enabled: !!pid && blindSettled && !nobodyMatches,
+    enabled: !!pid && scopeSettled && !nobodyMatches,
     // #961 — a failed count now says so and offers Retry, so the client
     // default's silent second ask only doubles a wait the server already
     // answered (8.4 s filtered on a large survey; #956/#957's rule).
@@ -567,7 +643,7 @@ export default function QualitativeAnalysisView() {
       withholding,  // #1615: the same coder list asks a different question while blind
     ],
     queryFn: () => codeAnalysisApi.sourceFrequencies(pid, sourceFreqRequest),
-    enabled: !!pid && blindSettled && !nobodyMatches && qa.tab === 'descriptives' && qa.chartType !== 'saturation'
+    enabled: !!pid && scopeSettled && !nobodyMatches && qa.tab === 'descriptives' && qa.chartType !== 'saturation'
       && qa.selectedCodeIds.size > 0
       && (qa.selectedConversationIds.size > 0 || qa.selectedTextColumnIds.size > 0 || qa.selectedDocumentIds.size > 0 || qa.selectedObservationIds.size > 0),
   })
@@ -588,15 +664,15 @@ export default function QualitativeAnalysisView() {
   const { data: saturationData, isLoading: saturationLoading } = useQuery({
     queryKey: ['qual-saturation', pid, saturationRequest],
     queryFn: () => codeAnalysisApi.saturation(pid, saturationRequest),
-    enabled: !!pid && blindSettled && qa.tab === 'descriptives' && qa.chartType === 'saturation',
+    enabled: !!pid && scopeSettled && qa.tab === 'descriptives' && qa.chartType === 'saturation',
   })
 
   // Demographic filters for comparison group-by dropdown
   const { data: demoFiltersData } = useQuery({
     // #1615 (C2): the viewer's id ONLY while withholding — a subtype worked out from
     // participant scores is left out (and counted); the scope rides the key.
-    queryKey: ['demographic-filters', pid, withholding ? (effectiveCoderIncludeCsv ?? '') : 'every-coder'],
-    queryFn: () => codeAnalysisApi.demographicFilters(pid, withholding ? effectiveCoderIncludeCsv : undefined),
+    queryKey: ['demographic-filters', pid, withholding ? (viewerCoderIncludeCsv ?? '') : 'every-coder'],
+    queryFn: () => codeAnalysisApi.demographicFilters(pid, withholding ? viewerCoderIncludeCsv : undefined),
     enabled: !!pid && blindSettled,
   })
 
@@ -679,7 +755,7 @@ export default function QualitativeAnalysisView() {
       withholding,  // #1615
     ],
     queryFn: () => codeAnalysisApi.demographicComparison(pid, comparisonRequest!),
-    enabled: !!pid && blindSettled && !nobodyMatches && qa.tab === 'relationships' && qa.relView === 'comparisons' && !!comparisonRequest,
+    enabled: !!pid && scopeSettled && !nobodyMatches && qa.tab === 'relationships' && qa.relView === 'comparisons' && !!comparisonRequest,
   })
 
   // Co-occurrence N (reported by QualCooccurrence via onDataLoad callback)
@@ -710,6 +786,34 @@ export default function QualitativeAnalysisView() {
   const documents: DocumentListItem[] = useMemo(() => documentsData ?? [], [documentsData])
   const observations = useMemo(() => observationsData ?? [], [observationsData])
 
+  // #1767 (F-5): what the Sources panel lists under the mode, decided once — the panel
+  // renders it and the Descriptives empty state's button selects exactly it.
+  const offeredSources = useMemo(
+    () => sourcesTheModeOffers(qa.source, { conversations, textColumns, documents, observations }),
+    [qa.source, conversations, textColumns, documents, observations],
+  )
+  const offeredSourceCount = offeredSources.conversations.length + offeredSources.textColumns.length
+    + offeredSources.documents.length + offeredSources.observations.length
+  const { setAllSourceIds } = qa
+  const selectAllOfferedSources = useCallback(() => {
+    setAllSourceIds(
+      new Set(offeredSources.conversations.map(c => c.id)),
+      new Set(offeredSources.textColumns.map(c => c.column_id)),
+      new Set(offeredSources.documents.map(d => d.id)),
+      new Set(offeredSources.observations.map(o => o.id)),
+    )
+    setSourcesOpen(true)
+    // Moved at the press, not after: the button goes when the URL write renders
+    // (a transition, url-state.md §2), and the panel's toggle is always mounted.
+    sourcesToggleRef.current?.focus()
+  }, [setAllSourceIds, offeredSources])
+  const selectAllSources = useMemo(
+    () => (sourcesStatus === 'ready' && offeredSourceCount > 0
+      ? { count: offeredSourceCount, select: selectAllOfferedSources }
+      : null),
+    [sourcesStatus, offeredSourceCount, selectAllOfferedSources],
+  )
+
   // QB: filter sources to only those with quoted excerpts
   const qbConversations = useMemo(() => {
     if (!quoteData) return conversations
@@ -734,6 +838,12 @@ export default function QualitativeAnalysisView() {
     const ids = new Set(quoteData.excerpts.filter(e => e.observation_id).map(e => e.observation_id!))
     return observations.filter(o => ids.has(o.id))
   }, [observations, quoteData])
+
+  // #1758 (AL-26): the codes some quote on the board carries, by the Sources lists' rule above.
+  const qbCodes = useMemo(
+    () => codesOnTheBoard(codes, quoteData?.excerpts, qa.qbHiddenCodeIds),
+    [codes, quoteData, qa.qbHiddenCodeIds],
+  )
 
   // Content tab: filter codes and sources by Lens/Sources sidebar selections
   // On Content tab, empty selection = nothing shown (user must check items).
@@ -964,6 +1074,9 @@ export default function QualitativeAnalysisView() {
   // ── Derived values ────────────────────────────────────────────────────
 
   const generateAutoName = useCallback(() => {
+    // #1758 (review): the saturation curve counts every code, whatever is ticked (AL-3) — a
+    // saved curve named after the ticked codes said otherwise.
+    if (qa.tab === 'descriptives' && qa.chartType === 'saturation') return 'All codes'
     const selectedCount = qa.selectedCodeIds.size
     if (selectedCount === 0) return 'All codes'
     if (selectedCount === 1) {
@@ -972,7 +1085,7 @@ export default function QualitativeAnalysisView() {
       return code?.name ?? 'Analysis'
     }
     return `${selectedCount} codes`
-  }, [qa.selectedCodeIds, codes])
+  }, [qa.tab, qa.chartType, qa.selectedCodeIds, codes])
 
   const getMaterialType = useCallback(() => {
     if (qa.tab === 'descriptives') {
@@ -1076,6 +1189,11 @@ export default function QualitativeAnalysisView() {
     coderIdsCsv: effectiveCoderIncludeCsv,
   }), [qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.source, qa.excludeFacilitator, qa.participantIds, effectiveCoderIncludeCsv])
   const segmentsNoteId = useId()
+  // #1758 (review): one ticked code is no matrix — the figure waits for a second, and so do its
+  // two doors (the Co-occurrence CSV, a 1×1 file; Add to Materials), each saying why.
+  const cooccurrenceOneCode = cooccurrenceNeedsAnotherCode(activeTickedCount(qa.selectedCodeIds, codes))
+  const cooccurrenceNoteId = useId()
+  const comparisonNoteId = useId()
   const handleSegmentsExport = useCallback(() => {
     // D114: `aria-disabled` says it; this refusal is what it does (#754 — the guard is the
     // load-bearing half of an aria-disabled control).
@@ -1365,10 +1483,10 @@ export default function QualitativeAnalysisView() {
         <div className="flex-1" />
         {/* Coding-layer selector (Track J · J2-5) — offered only when a consensus
             layer exists for this project (DEC-A); it also surfaces which layer is active. */}
-        {showLayerPicker(layerAvailability) && !selectionFreeTab && (
+        {offeredLayers.length > 1 && !selectionFreeTab && (
           <div className="flex items-center gap-2">
             <SegmentedControl
-              options={availableLayerScopes(layerAvailability).map(value => ({
+              options={offeredLayers.map(value => ({
                 value,
                 label: layerScopeLabel(value),
               }))}
@@ -1377,6 +1495,13 @@ export default function QualitativeAnalysisView() {
               ariaLabel="Coding layer"
               idPrefix="layer"
             />
+            {/* #1791's review — a saved Consensus layer is kept while its status cannot be
+                read; say so, or the page reads as if the layer were confirmed. */}
+            {qa.layerScope === 'consensus' && consensusQuery.isError && consensusStatus === undefined && (
+              <span className="text-xs text-mm-text-muted" data-testid="consensus-status-failed">
+                Could not check the consensus layer
+              </span>
+            )}
             {qa.layerScope === 'consensus' && (consensusStatus?.stale_count ?? 0) > 0 && (
               <span
                 className="inline-flex items-center gap-1 text-xs text-mm-text-muted"
@@ -1405,13 +1530,16 @@ export default function QualitativeAnalysisView() {
           <BookOpen className="w-4 h-4 mr-1" />
           Codebook
         </Button>
+        {/* #1758 (AL-16): named for the file it writes — the Frequencies CSV on every tab, as
+            *Exports › Frequencies CSV* — not *Export CSV*, which read as the figure on screen
+            (a co-occurrence matrix, a comparison beside its own button). */}
         {qa.tab !== 'quoteboard' && !selectionFreeTab && (
           <Button
             variant="outline" size="sm" onClick={handleFrequenciesExport} title="Export code frequencies as CSV"
             className={nobodyBlocked ? MODE_DISABLED_CLASS : undefined}
             {...nobodyBlocked}
           >
-            <Download className="w-3 h-3 mr-1" /> Export CSV
+            <Download className="w-3 h-3 mr-1" /> Frequencies CSV
           </Button>
         )}
         {qa.tab !== 'content' && qa.tab !== 'quoteboard' && !selectionFreeTab && (
@@ -1421,7 +1549,10 @@ export default function QualitativeAnalysisView() {
             // #1538 D125: blocked by the filter — a saved analysis cannot carry "no one" (it
             // would store no list, the value every unfiltered analysis stores).
             disabled={!nobodyBlocked && (addToMaterialsMutation.isPending || !canAddToMaterials)}
-            title={canAddToMaterials ? undefined : 'Select codes and a source first — there is nothing to draw yet'}
+            title={canAddToMaterials ? undefined
+              : qa.tab === 'relationships' && qa.relView === 'cooccurrence' && cooccurrenceOneCode
+                ? COOCCURRENCE_ONE_CODE_TICKED  // #1758 (review): not "select codes" — one is selected
+                : 'Select codes and a source first — there is nothing to draw yet'}
             className={nobodyBlocked ? MODE_DISABLED_CLASS : undefined}
             {...nobodyBlocked}
           >
@@ -1624,6 +1755,7 @@ export default function QualitativeAnalysisView() {
             {/* Section 3: Sources (hidden on Quote Board) */}
             {qa.tab !== 'quoteboard' && <div className={`border-t ${!sourcesOpen ? 'shrink-0' : 'flex-1 min-h-0 flex flex-col'}`}>
               <button
+                ref={sourcesToggleRef}
                 className={`w-full flex items-center gap-1.5 px-3 py-2 bg-mm-bg hover:bg-mm-surface-hover border-b text-sm font-medium transition-colors shrink-0 ${sourcesOpen ? 'text-mm-blue-text' : 'text-mm-text'}`}
                 onClick={() => setSourcesOpen(prev => !prev)}
                 aria-expanded={sourcesOpen}
@@ -1687,10 +1819,10 @@ export default function QualitativeAnalysisView() {
                     </label>
                   </div>
                   <SourceSelector
-                    conversations={qa.source === 'text' ? [] : conversations}
-                    textColumns={qa.source === 'conversations' ? [] : textColumns}
-                    documents={qa.source === 'text' ? [] : documents}
-                    observations={qa.source === 'text' ? [] : observations}
+                    conversations={offeredSources.conversations}
+                    textColumns={offeredSources.textColumns}
+                    documents={offeredSources.documents}
+                    observations={offeredSources.observations}
                     selectedConversationIds={qa.selectedConversationIds}
                     selectedTextColumnIds={qa.selectedTextColumnIds}
                     selectedDocumentIds={qa.selectedDocumentIds}
@@ -1743,7 +1875,7 @@ export default function QualitativeAnalysisView() {
             {qa.tab === 'quoteboard' && (
               <QuoteBoardSidebar
                 qa={qa}
-                codes={codes}
+                codes={qbCodes}
                 categories={categories}
                 qbConversations={qbConversations}
                 qbTextColumns={qbTextColumns}
@@ -1770,6 +1902,14 @@ export default function QualitativeAnalysisView() {
                 demoFilters={demoFilters}
                 onValueModeChange={handleValueModeChange}
                 onOrientationChange={handleOrientationChange}
+                // #1757 AL-6: what the figure draws, from its own answer — the codes the
+                // chart's mode DRAWS (a coded share leaves universal codes off, #1529).
+                drawnAxis={sourceFreqData
+                  ? {
+                      codes: codedShareAxis(sourceFreqData.codes, qa.valueMode, qa.denominatorMode).drawn.length,
+                      sources: sourceFreqData.sources.length,
+                    }
+                  : undefined}
               />
             )}
 
@@ -1822,12 +1962,22 @@ export default function QualitativeAnalysisView() {
                     </p>
                   )}
                   <button
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked ? MODE_DISABLED_CLASS : ''}`}
-                    onClick={() => exportApi.codeCooccurrence(pid, { ...cooccurrenceParams, level: qa.cooccurrenceLevel }, participantFilterLabel)}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked || cooccurrenceOneCode ? MODE_DISABLED_CLASS : ''}`}
+                    aria-disabled={cooccurrenceOneCode ? true : undefined}
+                    aria-describedby={cooccurrenceOneCode ? cooccurrenceNoteId : undefined}
+                    onClick={() => {
+                      if (cooccurrenceOneCode) return
+                      exportApi.codeCooccurrence(pid, { ...cooccurrenceParams, level: qa.cooccurrenceLevel }, participantFilterLabel)
+                    }}
                     {...nobodyBlocked}
                   >
                     <Download className="w-3 h-3 text-mm-text-faint" /> Co-occurrence CSV
                   </button>
+                  {cooccurrenceOneCode && (
+                    <p id={cooccurrenceNoteId} className="px-2 pb-1 text-xs text-mm-text-muted min-w-0">
+                      {COOCCURRENCE_ONE_CODE_TICKED}
+                    </p>
+                  )}
                   <button
                     className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked ? MODE_DISABLED_CLASS : ''}`}
                     onClick={handleDescriptivesExport}
@@ -1835,14 +1985,24 @@ export default function QualitativeAnalysisView() {
                   >
                     <Download className="w-3 h-3 text-mm-text-faint" /> Source Data CSV
                   </button>
+                  {/* #1842 (a): with no Compare By it was natively `disabled` — out of the tab
+                      order, with no reason — beside Co-occurrence CSV, which says why. Now the
+                      same shape (#754): focusable, `aria-disabled`, described by a line, and
+                      `handleComparisonExport`'s own `!qa.groupBy` return is the guard. */}
                   <button
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked ? MODE_DISABLED_CLASS : ''}`}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked || !qa.groupBy ? MODE_DISABLED_CLASS : ''}`}
+                    aria-disabled={qa.groupBy ? undefined : true}
+                    aria-describedby={qa.groupBy ? undefined : comparisonNoteId}
                     onClick={handleComparisonExport}
-                    disabled={!nobodyBlocked && !qa.groupBy}
                     {...nobodyBlocked}
                   >
                     <Download className="w-3 h-3 text-mm-text-faint" /> Comparison CSV
                   </button>
+                  {!qa.groupBy && (
+                    <p id={comparisonNoteId} className="px-2 pb-1 text-xs text-mm-text-muted min-w-0">
+                      {COMPARISON_NEEDS_COMPARE_BY}
+                    </p>
+                  )}
                 </div>
               )}
             </div>}
@@ -1886,13 +2046,15 @@ export default function QualitativeAnalysisView() {
               ) : !hasCoding ? (
                 <div className="text-center py-16">
                   {/* #517: while blind this emptiness only means YOUR coding is empty —
-                      "nothing has been coded yet" would misread as lost colleague work. */}
-                  <BlindScopeNotice blind={blind} onReveal={toggleReveal} className="max-w-xl mx-auto mb-6 text-left">
+                      "nothing has been coded yet" would misread as lost colleague work.
+                      #1814: on the people's layer only — Consensus and Machine are not narrowed
+                      to the viewer, so the sentence would be false there. */}
+                  <BlindScopeNotice blind={blindNotice} onReveal={toggleReveal} className="max-w-xl mx-auto mb-6 text-left">
                     Blind mode is on — these charts count only your own coding.
                     Colleagues' work is hidden and doesn't appear in these numbers.
                   </BlindScopeNotice>
                   <p className="text-mm-text-muted">
-                    {blind
+                    {blindNotice
                       ? 'No coding visible to you matches this selection yet.'
                       : qa.source === 'text'
                         ? 'No text has been coded yet.'
@@ -1915,7 +2077,7 @@ export default function QualitativeAnalysisView() {
                       render as an unexplained near-empty grid while source lists show
                       all-coder coverage. Content-by-code carries its own notice. */}
                   {(qa.tab === 'descriptives' || qa.tab === 'relationships') && (
-                    <BlindScopeNotice blind={blind} onReveal={toggleReveal} className="mx-3 mt-3">
+                    <BlindScopeNotice blind={blindNotice} onReveal={toggleReveal} className="mx-3 mt-3">
                       Blind mode is on — these charts count only your own coding.
                       Source lists and the codebook include every coder.
                     </BlindScopeNotice>
@@ -1928,6 +2090,7 @@ export default function QualitativeAnalysisView() {
                       hasQualSelection={hasQualSelection}
                       hasCodeSelection={hasCodeSelection}
                       hasSourceSelection={hasSourceSelection}
+                      selectAllSources={selectAllSources}
                       conversationSourceCount={conversationSourceCount}
                       descriptivesN={descriptivesN}
                       sourceFreqData={sourceFreqData}
@@ -2011,7 +2174,7 @@ export default function QualitativeAnalysisView() {
                           focusedCodeId={focusedCodeId}
                           onFocusCode={handleFocusCode}
                           onCodeChange={handleCodeChange}
-                          blind={blind && multiCoder && qa.layerScope !== 'consensus'}
+                          blind={blindNotice && multiCoder}
                           onReveal={toggleReveal}
                           // #1531 D102: the ACT, not the claim — while withholding, each
                           // passage's chips follow the scope that chose the passages.
@@ -2020,6 +2183,14 @@ export default function QualitativeAnalysisView() {
                           viewerId={user?.id ?? null}
                         />
                       ) : (
+                        <>
+                        {/* #1758 (AL-17): By Source shows a whole source — the filter's line, as
+                            the two charts it does not reach have (D120). */}
+                        {qa.participantIds.length > 0 && (
+                          <p className="text-xs text-mm-text-muted mb-3" data-testid="filter-not-applied">
+                            {filterNotAppliedNote('by-source', true)}
+                          </p>
+                        )}
                         <ContentBySource
                           projectId={pid}
                           codes={codes}
@@ -2037,16 +2208,24 @@ export default function QualitativeAnalysisView() {
                           excludeFacilitator={qa.excludeFacilitator}
                           focusedCodeId={focusedCodeId}
                           onFocusCode={handleFocusCode}
-                          onCodeChange={handleCodeChange}
+                          // #1758 (review): read-only chips when the coder filter leaves the viewer out
+                          // (their own chips are hidden, so an add or remove here could not show).
+                          onCodeChange={bySourceLens == null || (self != null && isCoderVisible(self, bySourceLens)) ? handleCodeChange : undefined}
                           // #1531 D102: the act, as the By Code lists — its payloads name each
                           // code's coder, so a client lens narrows the chips here. #1541: the
-                          // viewer's own (`bySourceLens`), never the roster hide set.
+                          // viewer's own (`bySourceLens`), never the roster hide set. #1758: the
+                          // coder filter otherwise.
                           coderLens={bySourceLens}
+                          // #1758 (AL-17): the chips show the Lens's ticked codes, as By Code lists them.
+                          lensCodeIds={qa.selectedCodeIds}
                           // #1592: whose chips may offer a remove.
                           viewerId={user?.id ?? null}
-                          blind={blind}
+                          // #1814: "only your own codes" holds on every layer but Machine — this view
+                          // reads no layer, and its lens shows the model's chips under Machine.
+                          blind={blind && qa.layerScope !== 'machine'}
                           onReveal={toggleReveal}
                         />
+                        </>
                       )}
                     </div>
                   )}
@@ -2068,6 +2247,11 @@ export default function QualitativeAnalysisView() {
                       showSpeaker={showBoardSpeaker}
                       showSource={showBoardSource}
                       setSrAnnouncement={setSrAnnouncement}
+                      // #1758 review: under Consensus the board reads the consensus layer, not the
+                      // viewer's own (no coder scope is sent), so the blind notice — "only your own
+                      // codes" — would be false there; By Code's rule. #1814: and under Machine,
+                      // where the board shows the model's codes.
+                      blind={blindNotice}
                       hiddenCodeIds={qa.qbHiddenCodeIds}
                       hideUncoded={qa.qbHideUncoded}
                       hiddenConversationIds={qa.qbHiddenConversationIds}
@@ -2076,20 +2260,23 @@ export default function QualitativeAnalysisView() {
                       hiddenObservationIds={qa.qbHiddenObservationIds}
                       hasActiveFilters={hasActiveQbFilters}
                       onClearFilters={qa.clearQbFilters}
-                      onCodeChange={handleCodeChange}
+                      // #1758 (review): read-only chips where the viewer's own coding is not on the board.
+                      onCodeChange={boardShowsViewersCoding ? handleCodeChange : undefined}
                       onFocusCode={handleFocusCode}
                       focusedCodeId={focusedCodeId}
                       onSendToCanvas={handleSendExcerptToCanvas}
                       onSendToNewCanvas={handleSendExcerptToNewCanvas}
-                      blind={blind}
                       onReveal={toggleReveal}
-                      blindSettled={blindSettled}
+                      // #1814: the board's scope is settled only once the layer's is.
+                      blindSettled={scopeSettled}
                       // #1592: whose chips may offer a remove.
                       viewerId={user?.id ?? null}
+                      // #1758: the board's read takes the layer and the coder scope it sends, so
+                      // its file names both (#1545: and the participant filter).
                       fileScope={frequencyFileScope(
-                        null,
-                        quoteFilterParams.coder_ids ? [user?.username ?? `coder ${self}`] : [],
-                        // #1545: the board's read takes the filter, so its file says it too.
+                        qa.layerScope,
+                        quoteFilterParams.coder_ids ? effectiveCoderInclude.map(id =>
+                          coderMap.get(id)?.username ?? (id === user?.id ? user.username : `coder ${id}`)) : [],
                         filterFileScope,
                       )}
                     />

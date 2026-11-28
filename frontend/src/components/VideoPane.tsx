@@ -31,6 +31,10 @@ export type VideoPaneMode = 'collapsed' | 's' | 'm' | 'l' | 'theater' | 'pip'
 type DockedSize = 's' | 'm' | 'l'
 
 const WELL_HEIGHTS: Record<DockedSize, number> = { s: 282, m: 342, l: 412 }
+/** #1760 CW-13 — theater is the temporary EXPANSION, so it is never smaller
+ *  than the largest docked size. It was `min(500px, 55vh)`, which at a
+ *  1280×720 window is 396 px: pressing it from L shrank the video. */
+const THEATER_HEIGHT = `max(${WELL_HEIGHTS.l}px, min(560px, 70vh))`
 const PERSISTABLE = new Set<VideoPaneMode>(['s', 'm', 'l', 'collapsed'])
 
 function storageKey(ownerKind: MediaOwnerKind, ownerId: number) {
@@ -224,7 +228,7 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
   const isPip = mode === 'pip'
   const dockedSize: DockedSize = mode === 's' || mode === 'l' ? mode : 'm'
   const wellHeight: string | number =
-    mode === 'theater' ? 'min(500px, 55vh)' : isPip ? 180 : WELL_HEIGHTS[dockedSize]
+    mode === 'theater' ? THEATER_HEIGHT : isPip ? 180 : WELL_HEIGHTS[dockedSize]
 
   const playDisabled = !isMediaReady || !!mediaError
 

@@ -25,6 +25,7 @@ import { DEFAULT_FORMATTING, type ChartFormatting } from '@/lib/chart-data'
 import type { DemographicFilter, MaterialResponse } from '@/lib/api'
 import { asLayerScope, type LayerScope } from '@/lib/coding-layers'
 import { choiceProducedList, resolveFilterValues, type FilterChoice, type FilterValues } from '@/lib/participant-filter'
+import { savedCooccurrenceDrawsEveryCode } from '@/components/canvas/inline-chart-params'
 
 function getDefaultForKey(key: string): string {
   switch (key) {
@@ -688,6 +689,9 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       cooccurrence_level: cooccurrenceLevel,
       show_proportion: showProportion,
       cooccurrence_preset: cooccurrencePreset,
+      // #1758 (AL-4): this build's co-occurrence counts the ticked codes; an embed saved
+      // without the key drew every code and keeps doing so (`inline-chart-params.ts`).
+      cooccurrence_follows_codes: true,
       comparison_chart_mode: comparisonChartMode,
       timeline_table_mode: timelineTableMode,
       comparison_palette: comparisonPalette,
@@ -748,8 +752,9 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       if (config.source && config.source !== 'all') next.set('source', config.source)
       else next.delete('source')
 
-      // Code selections
-      if (config.code_ids?.length > 0) next.set('codes', config.code_ids.join(','))
+      // Code selections. #1758: not for a co-occurrence saved before it — that matrix drew every
+      // code whatever was ticked, and the page's now follows the ticks (`savedCooccurrenceDrawsEveryCode`).
+      if (config.code_ids?.length > 0 && !savedCooccurrenceDrawsEveryCode(config)) next.set('codes', config.code_ids.join(','))
       else next.delete('codes')
 
       if (config.code_mode && config.code_mode !== 'codes') next.set('codeMode', config.code_mode)

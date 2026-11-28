@@ -87,7 +87,31 @@ def main() -> None:
         raise
 
     port = int(os.environ.get("MM_PORT", "8000"))
-    uvicorn.run(app, host="127.0.0.1", port=port, reload=False, log_level="info")
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=port, reload=False, log_level="info")
+    except SystemExit as exc:
+        # #1743: uvicorn binds only after the lifespan, and on a bind failure it logs the
+        # OSError and exits 1 — no marker line, so the dialog said only "exited
+        # unexpectedly". If the port is held now, that is why: say so, then exit as before.
+        if exc.code not in (0, None) and _port_taken(port):
+            from app.startup_errors import PortInUseError, port_in_use_message
+            emit_fatal_startup(PortInUseError(port_in_use_message(port)))
+        raise
+
+
+def _port_taken(port: int) -> bool:
+    """Can anything else be holding 127.0.0.1:<port>? A plain bind, no SO_REUSEADDR (on
+    Windows that option would let this bind succeed over a listener)."""
+    import socket
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        return True
+    finally:
+        probe.close()
+    return False
 
 
 if __name__ == "__main__":

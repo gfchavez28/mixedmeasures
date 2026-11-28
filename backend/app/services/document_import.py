@@ -10,6 +10,12 @@ from dataclasses import dataclass, field
 logger = logging.getLogger(__name__)
 from ..models.document import SegmentationMode
 
+#: #1372's one answer for a Word file that cannot be opened, whatever the reason.
+DOCX_UNREADABLE_MESSAGE = (
+    "This file could not be read as a Word document. "
+    "It may be corrupt or in an unsupported format."
+)
+
 
 @dataclass
 class ExtractedParagraph:
@@ -749,6 +755,25 @@ def extract_text_from_docx(file_bytes: bytes) -> ExtractedDocument:
     import docx
     from io import BytesIO
 
+    from .archive_safety import (
+        MAX_WORD_PART_BYTES,
+        UNREADABLE_PART,
+        oversized_part,
+        oversized_part_sentence,
+    )
+
+    # #1724: python-docx reads every part whole as it opens, so a part's declared size
+    # is asked BEFORE it sees the bytes — outside the catch-all below, whose sentence
+    # ("may be corrupt") would hide the size that is the reason.
+    found = oversized_part(file_bytes, limit=MAX_WORD_PART_BYTES)
+    if found is not None:
+        if found[1] == UNREADABLE_PART:
+            # #1797: a part that is damaged, encrypted, or understates its size is
+            # refused BEFORE python-docx's whole read of it — in #1372's one answer
+            # for a file that cannot be opened.
+            raise ValueError(DOCX_UNREADABLE_MESSAGE)
+        raise ValueError(oversized_part_sentence("Word document", found, MAX_WORD_PART_BYTES))
+
     try:
         doc = docx.Document(BytesIO(file_bytes))
     except Exception:
@@ -763,10 +788,7 @@ def extract_text_from_docx(file_bytes: bytes) -> ExtractedDocument:
         # (NotImplementedError), one flagged encrypted (RuntimeError), and a
         # damaged compressed stream (zlib.error). All MEASURED.
         logger.warning("DOCX could not be opened", exc_info=True)
-        raise ValueError(
-            "This file could not be read as a Word document. "
-            "It may be corrupt or in an unsupported format."
-        )
+        raise ValueError(DOCX_UNREADABLE_MESSAGE)
 
     paragraphs, images, counts = _docx_body_walk(doc)
     return ExtractedDocument(
@@ -1093,7 +1115,7 @@ def segment_document(
     elif mode == SegmentationMode.PAGE:
         segments, warnings = _segment_page(doc)
     elif mode == SegmentationMode.DOUBLE_NEWLINE:
-        segments = _segment_double_newline(doc)
+        segments, warnings = _segment_double_newline(doc)
     else:
         segments = _segment_paragraph(doc)
 
@@ -1207,19 +1229,59 @@ def _segment_page(doc: ExtractedDocument) -> tuple[list[SegmentData], list[str]]
     return segments, []
 
 
-def _segment_double_newline(doc: ExtractedDocument) -> list[SegmentData]:
-    """Split full document text on blank lines."""
-    full_text = "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    chunks = re.split(r'\n\s*\n', full_text)
-    return [
-        SegmentData(
-            text=chunk.strip(),
-            sequence_order=0,
-            page_number=None,
+# #1763 IW-6: what By Blank Line says when it splits nothing By Paragraph did not.
+BLANK_LINE_SAME_AS_PARAGRAPH = (
+    "By Blank Line found no paragraph to split further, so it gives the same "
+    "passages as By Paragraph."
+)
+
+# #1832 (a): notes that help CHOOSE a mode on the preview. After an import that went as asked
+# they are no warning — Results drew this one as an amber ⚠ beside a successful document.
+PREVIEW_ONLY_NOTES = frozenset({BLANK_LINE_SAME_AS_PARAGRAPH})
+
+
+def import_warnings(warnings: list[str]) -> list[str]:
+    """What an import's result reports: the segmentation's warnings less the preview-only notes."""
+    return [w for w in warnings if w not in PREVIEW_ONLY_NOTES]
+
+_BLANK_LINE = re.compile(r'\n\s*\n')
+
+
+def _segment_double_newline(doc: ExtractedDocument) -> tuple[list[SegmentData], list[str]]:
+    """Each paragraph, split again wherever it holds a blank line (#1763 IW-6).
+
+    Paragraph boundaries are already blank lines in every format: a .txt is read
+    into paragraphs by this same split (`extract_text_from_txt`), and a PDF
+    paragraph holds none. So the only text this mode separates further is a
+    paragraph with an empty line INSIDE it — in a Word file, two line breaks in a
+    row (Shift+Enter twice). Everywhere else it is By Paragraph, and it SAYS so,
+    as the Section and Page fallbacks do.
+
+    ⚠️ It used to join every paragraph with a blank line and split the whole text
+    again — the same passages, but with every page number dropped, so on a PDF it
+    was By Paragraph with less. Splitting each paragraph in place gives the same
+    text (pinned against the old function in `test_document_import.py`) and keeps
+    the paragraph's page and heading level.
+    """
+    segments: list[SegmentData] = []
+    split_any = False
+    for p in doc.paragraphs:
+        if not p.text.strip():
+            continue
+        pieces = [chunk.strip() for chunk in _BLANK_LINE.split(p.text) if chunk.strip()]
+        if len(pieces) > 1:
+            split_any = True
+        segments.extend(
+            SegmentData(
+                text=piece,
+                sequence_order=0,  # reassigned later
+                page_number=p.page_number,
+                heading_level=p.heading_level,
+            )
+            for piece in pieces
         )
-        for chunk in chunks
-        if chunk.strip()
-    ]
+    warnings = [BLANK_LINE_SAME_AS_PARAGRAPH] if segments and not split_any else []
+    return segments, warnings
 
 
 def preview_segmentation(

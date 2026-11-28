@@ -359,3 +359,93 @@ it('#908 — the backup count is separated by a real space, not only a margin', 
   const line = await screen.findByText(/Last backup:/)
   expect(line.textContent).toMatch(/off \(2 backups, /)
 })
+
+/**
+ * #1738 — a backup refused because the database failed its check. The automatic and
+ * on-quit refusals are logged where no researcher looks, so the server keeps a
+ * record and the status carries it; this line is where it is said, until a backup
+ * passes or a restore replaces the database.
+ */
+describe('#1738 — a backup refused by its check', () => {
+  const recent = {
+    last_backup_at: '2026-10-04T12:00:00+00:00', backup_count: 5, total_size_bytes: 5,
+    is_stale: false, next_backup_at: null, auto_backup_interval_hours: 4, auto_backup_max_count: 5,
+  }
+
+  it('says it above the freshness line, and sends the researcher to the earlier backups', async () => {
+    api.status.mockResolvedValue({
+      ...recent, last_check_failure: { failed_at: new Date().toISOString(), backup_type: 'auto' },
+    })
+    renderSection()
+    const line = await screen.findByText(/the database failed its integrity check/)
+    expect(line).toHaveTextContent(
+      'The backup tried just now was not saved: the database failed its integrity check. Your earlier backups are kept. Restore the newest one from Backup history below.',
+    )
+    expect(line).toHaveClass('text-amber-600')
+    // Beside the freshness line, not instead of it.
+    expect(screen.getByText(/Last backup:/)).toBeInTheDocument()
+  })
+
+  it('still says it when the server could not read its record — without a time', async () => {
+    api.status.mockResolvedValue({ ...recent, last_check_failure: { failed_at: null, backup_type: null } })
+    renderSection()
+    expect(await screen.findByText(/^A backup was not saved: the database failed its integrity check\./)).toBeInTheDocument()
+  })
+
+  it('with no backup at all, does not send the researcher to one (the review, 2026-11-21)', async () => {
+    // A refused backup writes nothing, so the record can stand in a folder with none.
+    api.status.mockResolvedValue({
+      ...recent, last_backup_at: null, backup_count: 0, total_size_bytes: 0, is_stale: true,
+      last_check_failure: { failed_at: new Date().toISOString(), backup_type: 'auto' },
+    })
+    renderSection()
+    const line = await screen.findByText(/the database failed its integrity check/)
+    expect(line).toHaveTextContent(/There is no earlier backup to restore it from\.$/)
+    expect(line).not.toHaveTextContent(/earlier backups are kept/)
+  })
+
+  it('says nothing when there is no record', async () => {
+    api.status.mockResolvedValue({ ...recent, last_check_failure: null })
+    renderSection()
+    await screen.findByText(/Last backup:/)
+    expect(screen.queryByText(/integrity check/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { label: 'Backup now', call: api.now },
+    { label: 'Download Backup', call: api.create },
+  ])('a refused $label asks for the status again, so the record shows at once', async ({ label, call }) => {
+    call.mockRejectedValue(refusal('The database failed its integrity check, so the backup was not saved.'))
+    renderSection()
+    await waitFor(() => expect(api.status).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    await waitFor(() => expect(api.status).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe('#1764 OT-13 — the video box says it is for the download', () => {
+  // Driven 2026-11-22: "Include video" sat in the row with *Backup now*, which it does not
+  // act on; only its accessible name said "in the downloaded backup".
+  it('🔴 its visible words name what it acts on, and they ARE its name', () => {
+    renderSection()
+    const box = screen.getByRole('checkbox', { name: 'Include video in the download' })
+    expect(box).toHaveAttribute('aria-checked', 'true')
+    expect(box).not.toHaveAttribute('aria-label')
+    expect(screen.getByText('Include video in the download')).toBeVisible()
+  })
+
+  it('it is what Download Backup sends, and Backup now sends nothing', async () => {
+    api.create.mockResolvedValue(undefined)
+    api.now.mockResolvedValue(undefined)
+    renderSection()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include video in the download' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download Backup' }))
+    await waitFor(() => expect(api.create).toHaveBeenCalled())
+    expect(api.create.mock.calls[0][0]).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Backup now' }))
+    await waitFor(() => expect(api.now).toHaveBeenCalled())
+    // TanStack hands a mutation function (variables, context); Backup now has no variables.
+    expect(api.now.mock.calls[0][0]).toBeUndefined()
+  })
+})

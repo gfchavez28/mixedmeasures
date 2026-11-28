@@ -37,6 +37,8 @@ interface DocumentOption {
 
 export interface QuoteBoardSidebarProps {
   qa: QualitativeAnalysisState & QualitativeAnalysisActions
+  /** #1758 (AL-26): the codes *Hide from Board* lists — those a quote on the board carries
+   *  (`quote-board-filters.ts::codesOnTheBoard`), as `qbConversations` & co. are its sources. */
   codes: Code[]
   categories: CodeCategory[]
   qbConversations: ConversationOption[]

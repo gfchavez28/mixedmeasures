@@ -15,7 +15,7 @@ swapped the files must still say so.
 ⚠️ **Startup waits for this list** (Electron's `/health` probe is not answered
 until the lifespan finishes), so a repair must cost a settled install a few
 queries — never a scan of the data. #1069's is gated on column metadata for
-exactly that reason; #1230's walks one index (`audit_entries.project_id`) and
+exactly that reason; #1799's is one query for the managed columns holding a rule; #1230's walks one index (`audit_entries.project_id`) and
 writes only where a read found something; #1546's is one query per kind of edit entry,
 returning only the leftovers (200 ms at 100,000 live hand edits, measured), and writes
 only what they found; #1313's is one query over the variable-group metrics' stored
@@ -73,6 +73,39 @@ def repair_missing_value_numbers(session_factory) -> None:
     except Exception:
         db.rollback()
         logger.exception("Missing-value repair (#1069) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_tool_column_rules(session_factory) -> None:
+    """#1799 — the missing-value rules 1.7.0 wrote onto the participant table's
+    score columns.
+
+    1.7.0's bulk missing-values door skipped no tool-maintained column (#1745), and
+    nothing has removed what it wrote: every read still applies the rule (a sentinel
+    equal to a real score leaves those participants out of every mean) while the R
+    CSV ignores it. `participant_dataset.clear_tool_column_rules` owns the rule; the
+    gate is its ONE query (managed columns holding a rule), so a settled install pays
+    exactly that. Marks the cleared columns' saved results out of date (the
+    install-wide form, for the boot path). Never raises.
+    """
+    from .participant_dataset import clear_tool_column_rules
+    from .staleness import mark_metrics_stale_for_columns
+
+    db = session_factory()
+    try:
+        cleared = clear_tool_column_rules(db)
+        if not cleared:
+            return
+        mark_metrics_stale_for_columns(db, cleared)
+        db.commit()
+        logger.info(
+            "Score-column repair (#1799): cleared the missing-value rules on %d column(s)",
+            len(cleared),
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("Score-column repair (#1799) failed; skipping")
     finally:
         db.close()
 
@@ -189,6 +222,7 @@ def run_data_repairs(session_factory) -> None:
 
     repair_reverse_recodes(session_factory)
     repair_missing_value_numbers(session_factory)
+    repair_tool_column_rules(session_factory)
     repair_deleted_project_audit(session_factory)
     repair_leftover_audit_words(session_factory)
     repair_material_rc_keys(session_factory)

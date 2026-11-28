@@ -206,7 +206,8 @@ describe('#1206 — the other doors that can hand out a reused id', () => {
   it('each door that opens a project forgets the cache before it navigates (source order)', () => {
     const src = stripComments(readFileSync(resolve(__dirname, 'Dashboard.tsx'), 'utf-8'))
     const opens = [...src.matchAll(/navigate\(`\/projects\/\$\{[a-z_.]+\}\/overview`\)/g)]
-    expect(opens.length, 'the import and create doors').toBe(2)
+    // #1771 added the third: *Open the example project*, an import of its own.
+    expect(opens.length, 'the import, create and example doors').toBe(3)
     for (const open of opens) {
       const before = src.slice(0, open.index)
       const doorStart = Math.max(before.lastIndexOf('importProject('), before.lastIndexOf('mutationFn: projectsApi.create'))

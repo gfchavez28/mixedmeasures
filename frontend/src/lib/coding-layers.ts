@@ -121,6 +121,96 @@ export function effectiveLayerScope(pref: LayerScope, availability: LayerAvailab
 }
 
 /**
+ * Whether each non-default layer's availability has been ANSWERED (#1791) —
+ * `consensus`: the project's consensus status; `machine`: the project's coder
+ * coverage. Keyed by every layer but `human`, so a fourth layer does not compile
+ * until it says what answers for it.
+ */
+export type LayerAnswers = Record<Exclude<LayerScope, 'human'>, boolean>
+
+/**
+ * Is a saved layer KNOWN to be unavailable — the one question a page may RESET a
+ * saved layer on (#1791)?
+ *
+ * 🔴 Never "not in `availableLayerScopes`" alone: before the lists answer every
+ * non-default layer reads unavailable (an unanswered consensus status is
+ * `exists: false`; an unanswered coverage has no machine coder), so a link,
+ * bookmark, Back or reload onto the Consensus layer was reset to Coders on the
+ * first frame and the URL rewritten, with nothing on screen saying the layer had
+ * changed. `list-load-state.md` §1 (no claim on an unanswered list) and
+ * `url-state.md` §1 (an effect that writes the URL writes only when something is
+ * actually invalid). An answer that never comes (a failed request) leaves the
+ * saved layer as it is.
+ */
+export function layerKnownUnavailable(
+  scope: LayerScope,
+  availability: LayerAvailability,
+  answered: LayerAnswers,
+): boolean {
+  if (scope === 'human') return false
+  if (!answered[scope]) return false
+  return !availableLayerScopes(availability).includes(scope)
+}
+
+/**
+ * The layers a picker OFFERS while the page holds `scope` (#1791's review).
+ *
+ * The available layers, plus the layer in force when its own list has not answered (loading,
+ * or failed) — the page KEEPS that layer, so the picker must name it and show it selected.
+ * Offering only the available ones left a page showing consensus coding with no word saying so
+ * (a failed status: no picker at all) or a picker with nothing selected and no tab stop (while
+ * loading). Display order is `LAYER_SCOPES`'.
+ */
+export function offeredLayerScopes(
+  scope: LayerScope,
+  availability: LayerAvailability,
+  answered: LayerAnswers,
+): LayerScope[] {
+  const available = availableLayerScopes(availability)
+  const keep = scope !== 'human' && !answered[scope]
+  return LAYER_SCOPES.filter(s => available.includes(s) || (keep && s === scope))
+}
+
+/**
+ * #1814 — WHOSE coding a page that WITHHOLDS (blind mode's act) asks for, per layer.
+ *
+ * Blind mode is about PEOPLE: it withholds a colleague's coding, and a model is not a colleague
+ * (#989). Under the people's layer that scope is the viewer alone (DEC-G). Under the Machine
+ * layer it is this project's MODELS — sent as the viewer's id, as it was until #1814, the server
+ * narrowed WITHIN the machine layer to the viewer and the layer read empty on every view. The
+ * model ids come from THIS project's coverage, never the roster (#1791: the active roster leaves
+ * out an archived model the project still holds); while they are unknown, or the project has
+ * none, the scope stays the viewer's (fail closed — an empty layer, never a colleague's coding).
+ * Under Consensus the server drops any coder scope (one synthetic coder), so the viewer's id
+ * stays what is sent, as before. ⚠️ A CLIENT lens takes the viewer's id under Consensus too, and
+ * must: *By Source* reads the workbench payload, which carries people's and a model's codings
+ * and no consensus rows whatever the layer — no narrowing there would show colleagues' chips.
+ *
+ * Returns `null` only for an unknown viewer, where the caller keeps its own fallback (a lens
+ * allows no attributed coding then — #1541's rule).
+ */
+export function withheldCoderScope(
+  layer: LayerScope,
+  selfId: number | null,
+  projectMachineIds: readonly number[] | null,
+): readonly number[] | null {
+  if (layer === 'machine' && projectMachineIds != null && projectMachineIds.length > 0) {
+    return projectMachineIds
+  }
+  return selfId != null ? [selfId] : null
+}
+
+/**
+ * #1814 — whether a blind-scope NOTICE ("only your own coding") is true on this layer, for a
+ * surface whose read FOLLOWS the layer: only the people's layer is narrowed to the viewer. Under
+ * Consensus the aggregate shows (DEC-H) and under Machine the model's coding shows, so the
+ * sentence would be false there. (*By Source* reads no layer — its notice holds on all but
+ * Machine, where its lens shows the model's chips.)
+ */
+export const blindNoticeApplies = (blind: boolean, layer: LayerScope): boolean =>
+  blind && layer === 'human'
+
+/**
  * Narrow an untrusted value (a URL param, a persisted preference) to a layer this
  * build knows, falling back to `human`.
  *

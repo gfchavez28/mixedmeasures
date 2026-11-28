@@ -11,6 +11,8 @@ import {
   buildColumnDomainColorMap,
   detectDivergingCenter,
   getMetricSortValue,
+  metricTypeTakesGrouping,
+  selectionHasOrderedScale as hasOrderedScale,
   type ChartType,
   type SortOrder,
   type LabelMode,
@@ -68,6 +70,21 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     }
     return types.size > 1
   }, [analysisColumnsData, selectedColumnIds])
+
+  // #1737 — *Category order: Most common first* would scramble a scale whose values
+  // carry an order of their own (Disagree → Agree, an age 18…80), so it is withheld
+  // while any selected variable, or any member of a selected variable group, is one:
+  // a type whose answers carry NUMBERS (`VALUE_NUMERIC_TYPES` — ordinal, numeric,
+  // percentage, binary). A nominal or demographic variable's answers are labels with
+  // no order of their own. Decided 2026-11-24c for ordinal; the review widened it to
+  // every numbered type (a numeric variable charted as frequencies is ordered too).
+  // The rule is `chart-data.ts::selectionHasOrderedScale`, shared with the Canvas (#1813 c).
+  const selectionHasOrderedScale = useMemo(() => {
+    if (!analysisColumnsData) return false
+    return hasOrderedScale(
+      analysisColumnsData.datasets.flatMap(ds => ds.columns), selectedColumnIds, selectedDomainIds,
+    )
+  }, [analysisColumnsData, selectedColumnIds, selectedDomainIds])
 
   // Reorder metrics based on sort mode
   const orderedMetrics = useMemo(() => {
@@ -331,6 +348,17 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     if (selectedMetrics.length === 0) {
       return { enabled: false, datasetGroupingAvailable: false, reason: '' }
     }
+    // #1757 AQ-15: the server refuses every grouping of a Group Aggregate
+    // (`metricTypeTakesGrouping`), and the chart then showed its wire-worded refusal.
+    // Disabled with the reason instead; the request never carries one, and the
+    // page's effect clears a grouping already set.
+    if (!metricTypeTakesGrouping(metricType)) {
+      return {
+        enabled: false,
+        datasetGroupingAvailable: false,
+        reason: 'A Group Aggregate cannot be split by group — choose Mean to compare groups',
+      }
+    }
     const hasDomains = selectedDomainIds.size > 0
     const hasColumns = selectedColumnIds.size > 0
 
@@ -366,7 +394,7 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
       }
     }
     return { enabled: true, datasetGroupingAvailable: false, reason: '' }
-  }, [selectedMetrics.length, selectedDomainIds, selectedColumnIds, relevantDatasetIds, analysisColumnsData])
+  }, [selectedMetrics.length, metricType, selectedDomainIds, selectedColumnIds, relevantDatasetIds, analysisColumnsData])
 
   const canGroupBy = groupByAvailability.enabled
   const groupByDisabledReason = groupByAvailability.reason || undefined
@@ -442,6 +470,7 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     responseLabels,
     hasMixedScales,
     hasMixedTypes,
+    selectionHasOrderedScale,
     divergingCenterAuto,
     relevantDatasetIds,
     selectedColumnIdsKey,

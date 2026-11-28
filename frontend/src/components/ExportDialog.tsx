@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { FileOutput, ChevronDown, ChevronRight, Package, BookOpen, EyeOff } from 'lucide-react'
-import { exportApi, metricsApi, projectPortabilityApi, projectsApi, extractApiError } from '@/lib/api'
+import { codesApi, exportApi, metricsApi, projectPortabilityApi, projectsApi, extractApiError } from '@/lib/api'
 import type { ExportOptions } from '@/lib/api'
 import { defaultIncludeMedia } from '@/lib/api/project-portability'
 import { formatBytes } from '@/lib/format'
@@ -43,7 +43,18 @@ interface ExportDialogProps {
   projectId: number
   /** Names the files written in the browser (the Frequencies CSV), as the server names its own. */
   projectName: string | undefined
+  /**
+   * #1764 OT-3 — the project's dataset count (`undefined` while the project is
+   * unanswered). At 0 the two dataset files cannot be made — the server answers
+   * "No datasets found" — so their boxes are off and say why, rather than ticked by
+   * default and refused after the press. REQUIRED, so a new mount decides it.
+   */
+  datasetCount: number | undefined
 }
+
+/** #1764 OT-3 — the files the server refuses on a project with no datasets. */
+const DATASET_FILE_KEYS: ReadonlySet<keyof ExportState> = new Set<keyof ExportState>(['datasetsExcel', 'rDataExport'])
+const NO_DATASETS_SENTENCE = 'This project has no datasets yet.'
 
 /** #1528 D87 — nothing selected: every code, every source of every kind, the human layer. */
 const NO_SELECTION = { conversations: [], textColumns: [], documents: [], observations: [] }
@@ -97,17 +108,50 @@ const defaultState: ExportState = {
   rDataExport: false,
 }
 
-const SUB_OPTION_KEYS: (keyof ExportState)[] = [
-  'codedData', 'codeMatrix', 'cooccurrence', 'codebook',
-  'memos', 'notes', 'sources', 'audit',
+/**
+ * The Full Export workbook's sheets, in the order they render. ONE list (#1751): the
+ * tri-state parent's tick logic used to read a hand-kept key list beside the rendered
+ * one, and *Quotes* (#620) joined only the rendered one — unticking *Full Export* left
+ * it ticked, and with only it ticked the workbook was never requested.
+ */
+/**
+ * #1841 (a) — the line under *Coded data*, said as its description too. The *Ratings* sheet
+ * follows that box (#1813 (e) — no box of its own), so unticking it to leave the passages out
+ * also leaves the ratings out, and nothing on screen said so. The server writes the sheet only
+ * when an ACTIVE code declares a rating scale (`export_excel.py`'s `scaled_codes`), so the line
+ * is shown only then — and not while the codebook is unanswered, which would be a guess.
+ */
+const CODED_DATA_RATINGS_NOTE = 'Also writes the Ratings sheet'
+
+const SUB_OPTIONS: readonly [keyof ExportState, string][] = [
+  ['codedData', 'Coded data'],
+  ['codeMatrix', 'Code matrix'],
+  ['cooccurrence', 'Co-occurrence'],
+  ['codebook', 'Codebook'],
+  ['memos', 'Memos'],
+  ['notes', 'Notes'],
+  ['quotes', 'Quotes'],
+  ['sources', 'Sources'],
+  ['audit', 'Audit'],
 ]
+
+const SUB_OPTION_KEYS: (keyof ExportState)[] = SUB_OPTIONS.map(([key]) => key)
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-export function ExportDialog({ open, onOpenChange, projectId, projectName }: ExportDialogProps) {
+export function ExportDialog({ open, onOpenChange, projectId, projectName, datasetCount }: ExportDialogProps) {
   const [state, setState] = useState<ExportState>(defaultState)
+  // #1764 OT-3: a KNOWN zero only — an unanswered count leaves the boxes as they were,
+  // and the server's own sentence still answers (list-load-state §1: ask the answer).
+  const noDatasets = datasetCount === 0
+  const noDatasetsId = useId()
+  /** What the press will actually ask for: the boxes, less the files that cannot be made. */
+  const asks = useCallback(
+    (key: keyof ExportState) => state[key] && !(noDatasets && DATASET_FILE_KEYS.has(key)),
+    [state, noDatasets],
+  )
 
   // #1530 D95/D96 (1.5.9) — blind mode reaches the files. It is CLIENT state, so a file holds
   // only what its request asks for: while blind mode WITHHOLDS (the fail-closed act, #964 —
@@ -128,16 +172,24 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
   // one to scope to must not fall back to every coder.
   const waitingForScope = !settled || (withholding && self == null)
   const statusId = useId()
+  const storageCheckId = useId()
 
   // Slab 5: the .mmproject include-media decision needs the real footprint.
   // Default = include when the media total is small (≤1 GB), exclude above —
   // the user's explicit choice (includeMediaChoice) always wins.
-  const { data: storage } = useQuery({
+  const { data: storage, isError: storageFailed } = useQuery({
     queryKey: ['project-storage', projectId],
     queryFn: () => projectsApi.storage(projectId),
     enabled: open && !!projectId,
     staleTime: 60_000,
   })
+  // #1813 (e) — the *Include recordings* box is the only place a researcher leaves recordings
+  // out, and it is decided by this answer. Before it, the box was simply absent and the export
+  // went WITH recordings (driven 2026-11-26f: 37 MB with six media members while the size was
+  // unanswered, and after it failed). So the export waits for the answer, and a failed answer
+  // still shows the box, with no size.
+  const storagePending = open && !!projectId && storage === undefined && !storageFailed
+  const storageUnknown = storage === undefined && storageFailed
   // #974: the limit that governs whether this export can happen at all — a
   // DIFFERENT question from the media footprint above, which blocks nothing.
   // A separate call deliberately: this one is a ~250 ms COUNT, and folding it
@@ -152,6 +204,16 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
   const [includeMediaChoice, setIncludeMediaChoice] = useState<boolean | null>(null)
   const includeMedia = includeMediaChoice ?? defaultIncludeMedia(storage?.media_bytes)
   const [subOptionsExpanded, setSubOptionsExpanded] = useState(false)
+  const subOptionsId = useId()
+  // #1841 (a): the codebook the workbenches already hold (active codes, as the server reads).
+  const { data: codesData } = useQuery({
+    queryKey: ['codes', projectId],
+    queryFn: () => codesApi.list(projectId),
+    enabled: open && !!projectId,
+  })
+  const writesRatings = codesData?.codes.some(code => code.magnitude_scale != null) === true
+  const subOptionNote = (key: keyof ExportState) =>
+    key === 'codedData' && writesRatings ? CODED_DATA_RATINGS_NOTE : undefined
   const [exporting, setExporting] = useState(false)
 
   const toggle = useCallback((key: keyof ExportState) => {
@@ -174,7 +236,7 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
     })
   }, [])
 
-  const hasAnySelected = Object.values(state).some(v => v)
+  const hasAnySelected = (Object.keys(state) as (keyof ExportState)[]).some(asks)
 
   const handleExport = useCallback(async () => {
     // D96: the button is `aria-disabled` while the scope is unknown, which changes what it
@@ -193,6 +255,12 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
       if (state.fullExport) {
         const options: ExportOptions = {
           coded_data: state.codedData,
+          // #1813 (e): the *Ratings* sheet — each rated application, written right after
+          // *Coded Data* — follows that box. It was sent by nothing, so it rode every workbook
+          // whatever was ticked; a box of its own could be the only thing asked for on a project
+          // with no rating scale, where the server writes no sheet and refuses in words about the
+          // code matrix (the fresh review's find).
+          ratings: state.codedData,
           matrix: state.codeMatrix,
           cooccurrence: state.cooccurrence,
           codebook: state.codebook,
@@ -233,7 +301,7 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
       }
 
       // Datasets Excel
-      if (state.datasetsExcel) {
+      if (asks('datasetsExcel')) {
         // #1608 — the participant table's rating columns roll up every coder's ratings.
         pending.push(exportApi.datasetsExcel(projectId, coderScope))
         await delay(200)
@@ -285,7 +353,7 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
       }
 
       // Statistical Software - R Data Export
-      if (state.rDataExport) {
+      if (asks('rDataExport')) {
         // #820: no hand-rolled anchor, no `alert()`. `exportApi.rData` routes
         // through `downloadFromApi` like every other export, so it carries the
         // export timeout, the server's Content-Disposition filename, and the
@@ -304,7 +372,23 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
   // `projectName` is a dependency: the project loads after the layout first renders, and a
   // handler that captured the first render's `undefined` named the file without the project
   // (found by driving #1528). The scope is one too — a reveal must reach the next export.
-  }, [state, projectId, projectName, onOpenChange, waitingForScope, coderScope, self, user?.username])
+  }, [state, asks, projectId, projectName, onOpenChange, waitingForScope, coderScope, self, user?.username])
+
+  /**
+   * #1764 OT-3 — a dataset file's box on a project with none: OFF and saying why,
+   * focusable (`aria-disabled`, the reason as its description) because the remedy is
+   * on another screen — `frontend-a11y.md`'s *blocked by the absence of a data shape*
+   * arm. The guard on the change is the load-bearing half.
+   */
+  const datasetBoxProps = (key: 'datasetsExcel' | 'rDataExport') => (noDatasets
+    ? {
+        checked: false,
+        onCheckedChange: () => {},
+        'aria-disabled': true as const,
+        'aria-describedby': noDatasetsId,
+        className: MODE_DISABLED_CLASS,
+      }
+    : { checked: state[key], onCheckedChange: () => toggle(key) })
 
   // Determine indeterminate state for fullExport checkbox
   const allSubOn = SUB_OPTION_KEYS.every(k => state[k])
@@ -353,9 +437,15 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
                 <Button
                   variant="outline"
                   size="sm"
-                  className="gap-2"
+                  className="gap-2 aria-disabled:opacity-50"
                   disabled={exporting}
+                  // #1813 (e): waits for the size read — focusable and saying why (a precondition
+                  // still being READ, `dialog-focus.md` §4's `confirmWaiting`), the guard below
+                  // being what refuses.
+                  aria-disabled={storagePending || undefined}
+                  aria-describedby={storagePending ? storageCheckId : undefined}
                   onClick={async () => {
+                    if (storagePending) return
                     setExporting(true)
                     try {
                       await projectPortabilityApi.exportProject(projectId, includeMedia)
@@ -384,7 +474,12 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
                     {describeCeiling(exportCeiling).figure} — {describeCeiling(exportCeiling).consequence}
                   </p>
                 )}
-                {(storage?.media_bytes ?? 0) > 0 && (
+                {/* Always mounted (a live region must be in the tree while empty — #1763's
+                    review), costing no gap when empty. */}
+                <p id={storageCheckId} role="status" className="text-[11px] text-mm-text-muted mt-1 empty:mt-0 ml-0.5">
+                  {storagePending ? 'Checking the size of this project’s recordings…' : ''}
+                </p>
+                {(storageUnknown || (storage?.media_bytes ?? 0) > 0) && (
                   <div className="flex items-start gap-2 mt-2 ml-0.5">
                     <Checkbox
                       id="export-include-media"
@@ -393,7 +488,7 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
                     />
                     <div>
                       <Label htmlFor="export-include-media" className="text-xs font-normal cursor-pointer">
-                        Include recordings &amp; media ({formatBytes(storage!.media_bytes)})
+                        Include recordings &amp; media ({storage ? formatBytes(storage.media_bytes) : 'size not known'})
                       </Label>
                       {!includeMedia && (
                         <p className="text-[11px] text-mm-text-muted mt-0.5">
@@ -480,12 +575,17 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
                   >
                     Full Export (Excel)
                   </Label>
+                  {/* #1842 (b): named by what it opens, and only `aria-expanded` holds the state.
+                      It was *"Expand sub-options"* / *"Collapse sub-options"* beside
+                      `aria-expanded` — the state said twice, and a name that changes on a press
+                      (#770's class). */}
                   <button
                     type="button"
                     onClick={() => setSubOptionsExpanded(prev => !prev)}
                     className="p-0.5 rounded hover:bg-mm-bg text-mm-text-secondary transition-colors"
-                    aria-label={subOptionsExpanded ? 'Collapse sub-options' : 'Expand sub-options'}
+                    aria-label="Full Export sheets"
                     aria-expanded={subOptionsExpanded}
+                    aria-controls={subOptionsExpanded ? subOptionsId : undefined}
                   >
                     {subOptionsExpanded
                       ? <ChevronDown className="h-3.5 w-3.5" />
@@ -494,32 +594,30 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
                   </button>
                 </div>
                 {subOptionsExpanded && (
-                  <div className="ml-6 mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5">
-                    {([
-                      ['codedData', 'Coded data'],
-                      ['codeMatrix', 'Code matrix'],
-                      ['cooccurrence', 'Co-occurrence'],
-                      ['codebook', 'Codebook'],
-                      ['memos', 'Memos'],
-                      ['notes', 'Notes'],
-                      ['quotes', 'Quotes'],
-                      ['sources', 'Sources'],
-                      ['audit', 'Audit'],
-                    ] as [keyof ExportState, string][]).map(([key, label]) => (
-                      <div key={key} className="flex items-center gap-2">
+                  <div id={subOptionsId} className="ml-6 mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5" data-testid="export-sub-options">
+                    {SUB_OPTIONS.map(([key, label]) => { const note = subOptionNote(key); return (
+                      <div key={key} className="flex items-start gap-2">
                         <Checkbox
                           id={key}
                           checked={state[key]}
                           onCheckedChange={() => toggle(key)}
+                          aria-describedby={note ? `${key}-note` : undefined}
                         />
-                        <Label
-                          htmlFor={key}
-                          className="text-xs text-mm-text-secondary cursor-pointer select-none"
-                        >
-                          {label}
-                        </Label>
+                        <div className="min-w-0">
+                          <Label
+                            htmlFor={key}
+                            className="text-xs text-mm-text-secondary cursor-pointer select-none"
+                          >
+                            {label}
+                          </Label>
+                          {note && (
+                            <p id={`${key}-note`} className="text-[11px] text-mm-text-muted mt-0.5">
+                              {note}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                    ))}
+                    ) })}
                   </div>
                 )}
               </div>
@@ -568,18 +666,19 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
             </h3>
             <div className="space-y-2 ml-1">
               <div className="flex items-center gap-2">
-                <Checkbox
-                  id="datasetsExcel"
-                  checked={state.datasetsExcel}
-                  onCheckedChange={() => toggle('datasetsExcel')}
-                />
+                <Checkbox id="datasetsExcel" {...datasetBoxProps('datasetsExcel')} />
                 <Label
                   htmlFor="datasetsExcel"
-                  className="text-sm text-mm-text cursor-pointer select-none"
+                  className={`text-sm cursor-pointer select-none ${noDatasets ? 'text-mm-text-muted' : 'text-mm-text'}`}
                 >
                   Datasets Excel (with Data Dictionary)
                 </Label>
               </div>
+              {noDatasets && (
+                <p id={noDatasetsId} className="text-xs text-mm-text-secondary ml-6">
+                  {NO_DATASETS_SENTENCE}
+                </p>
+              )}
             </div>
           </section>
 
@@ -665,20 +764,18 @@ export function ExportDialog({ open, onOpenChange, projectId, projectName }: Exp
             </h3>
             <div className="space-y-1 ml-1">
               <div className="flex items-center gap-2">
-                <Checkbox
-                  id="rDataExport"
-                  checked={state.rDataExport}
-                  onCheckedChange={() => toggle('rDataExport')}
-                />
+                <Checkbox id="rDataExport" {...datasetBoxProps('rDataExport')} />
                 <Label
                   htmlFor="rDataExport"
-                  className="text-sm text-mm-text cursor-pointer select-none"
+                  className={`text-sm cursor-pointer select-none ${noDatasets ? 'text-mm-text-muted' : 'text-mm-text'}`}
                 >
                   R Data Export (.csv + .R setup script)
                 </Label>
               </div>
               <p className="text-xs text-mm-text-secondary ml-6">
-                Analysis-ready data with factor levels and variable labels for R/RStudio
+                {noDatasets
+                  ? `Analysis-ready data for R/RStudio. ${NO_DATASETS_SENTENCE}`
+                  : 'Analysis-ready data with factor levels and variable labels for R/RStudio'}
               </p>
             </div>
           </section>

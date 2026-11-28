@@ -122,7 +122,7 @@ const row = (identifier: string) =>
 async function withdrawP001() {
   fireEvent.click(row('P001'))
   await screen.findByRole('heading', { level: 2, name: 'P001' })
-  fireEvent.click(screen.getByRole('button', { name: "Remove P001's data (withdrawal request)" }))
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw P001 — remove their data' }))
   const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
   await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
   fireEvent.click(confirm)
@@ -267,7 +267,7 @@ describe('#1474 — what the act costs the Participants page itself', () => {
     await screen.findByText('P001')
     fireEvent.click(row('P001'))
     await screen.findByRole('heading', { level: 2, name: 'P001' })
-    fireEvent.click(screen.getByRole('button', { name: "Remove P001's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw P001 — remove their data' }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     // Counted BEFORE the press: the act's own refetches start inside its success handler.
@@ -303,7 +303,7 @@ describe('#1474 — what the act costs the Participants page itself', () => {
     await screen.findByRole('heading', { level: 2, name: 'P002' })
     const before = getDetail.mock.calls.filter(([, id]) => id === 2).length
     // Withdraw P001 from their ROW's action while P002's panel is open.
-    fireEvent.click(within(row('P001')).getByRole('button', { name: /Remove P001's data/ }))
+    fireEvent.click(within(row('P001')).getByRole('button', { name: /^Withdraw P001 / }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(confirm)
@@ -343,7 +343,7 @@ describe('#1474 — a withdrawal that fails', () => {
     await screen.findByText('P001')
     fireEvent.click(row('P001'))
     await screen.findByRole('heading', { level: 2, name: 'P001' })
-    fireEvent.click(screen.getByRole('button', { name: "Remove P001's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw P001 — remove their data' }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     const detailBefore = getDetail.mock.calls.filter(([, id]) => id === 1).length

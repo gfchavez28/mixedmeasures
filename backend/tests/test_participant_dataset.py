@@ -52,6 +52,7 @@ from app.routers.dataset import (
 )
 from app.routers.recode import (
     apply_value_labels_endpoint,
+    bulk_set_missing_values,
     bulk_type_update,
     copy_to,
     create_definition,
@@ -60,6 +61,7 @@ from app.routers.recode import (
 from app.schemas.dataset import ColumnHeaderUpdate
 from app.schemas.recode import (
     ApplyValueLabelsRequest,
+    BulkMissingValuesUpdate,
     BulkTypeUpdateRequest,
     CopyToRequest,
     MissingValuesUpdate,
@@ -692,6 +694,124 @@ class TestTheToolsOwnColumnsAreAlsoLocked:
         ))
         assert project.query(DatasetColumn).filter(
             DatasetColumn.id == column.id).one().column_name == "PDG"
+
+    def test_a_BULK_missing_declaration_SKIPS_a_managed_column(self, project):
+        """#1745 — the sixth door. The single declaration refuses a managed column
+        (`test_missing_values_are_refused`), but the bulk one skipped only computed,
+        open-text and identifier columns, so *Also apply these missing values to the
+        other columns* wrote `99` onto the score columns: every participant whose
+        score was 99 would have dropped out of every analysis, silently.
+
+        ⚠️ A SKIP, not a 409 — the bulk door's outcomes are per column by design
+        (#798), and the researcher's own column in the same selection must still
+        get its declaration.
+        """
+        dataset, managed = self._managed_column(project)
+        ordinary = DatasetColumn(
+            dataset_id=dataset.id, column_text="Tenure",
+            column_type=ColumnType.NUMERIC, sequence_order=3, display_order=3,
+            source="manual",
+        )
+        project.add(ordinary)
+        project.flush()
+        managed_id, ordinary_id = managed.id, ordinary.id
+
+        resp = bulk_set_missing_values(
+            1, dataset.id,
+            BulkMissingValuesUpdate(
+                column_ids=[ordinary_id, managed_id],
+                rules=[{"kind": "discrete", "value": "99"}],
+            ),
+            _user(project), project,
+        )
+
+        assert [r.column_id for r in resp.applied] == [ordinary_id]
+        assert [s.column_id for s in resp.skipped] == [managed_id]
+        assert resp.skipped[0].reason == pd.managed_column_refusal(
+            managed, pd.ACTION_MISSING_VALUES), (
+            "the skip must carry the predicate's own sentence, not a second wording"
+        )
+        stored = project.query(DatasetColumn).filter(
+            DatasetColumn.id == managed_id).one().missing_values
+        assert stored is None, f"the score column was given rules: {stored!r}"
+        assert project.query(DatasetColumn).filter(
+            DatasetColumn.id == ordinary_id).one().missing_values is not None
+
+
+class TestEveryRuleWriterAsksTheColumnGate:
+    """#1745 — count the doors that write a COLUMN'S RULES by what they write.
+
+    #926 gated four doors in `routers/recode.py` and `copy_to` was found as a
+    fifth; the bulk missing-values door was a sixth and wrote onto the tool's own
+    score columns for ten weeks. So this walks every router module for a function
+    that calls a rule writer — the missing-values and value-labels services, or a
+    `RecodeDefinition(` constructed on an existing column — and requires it to ask
+    `_refuse_if_managed_column` (refuse) or `managed_column_refusal` (skip).
+
+    ⚠️ `derive_column` is deliberately NOT a writer here: it makes a NEW column
+    from a managed one, which is the refusal's own suggested way out.
+    """
+
+    WRITERS = ("apply_missing_declaration", "apply_value_labels", "RecodeDefinition")
+    GATE_CALLS = ("_refuse_if_managed_column", "managed_column_refusal")
+
+    @staticmethod
+    def _callee(call: ast.Call) -> str | None:
+        return getattr(call.func, "id", getattr(call.func, "attr", None))
+
+    def _writers(self, source: str, module: str) -> dict[str, bool]:
+        found: dict[str, bool] = {}
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = {
+                self._callee(n) for n in ast.walk(node) if isinstance(n, ast.Call)
+            }
+            if any(w in calls for w in self.WRITERS):
+                found[f"{module}::{node.name}"] = any(g in calls for g in self.GATE_CALLS)
+        return found
+
+    def _scan(self) -> dict[str, bool]:
+        from tests.guard_support import app_files
+
+        found: dict[str, bool] = {}
+        for path in app_files("routers", floor=30, sentinels=("routers/recode.py",)):
+            found.update(self._writers(path.read_text(encoding="utf-8"), path.stem))
+        return found
+
+    def test_the_scan_finds_the_known_doors(self):
+        """Population self-check: the five doors known on 2026-11-22."""
+        found = self._scan()
+        for door in (
+            "recode::create_definition", "recode::copy_to",
+            "recode::apply_value_labels_endpoint", "recode::set_missing_values",
+            "recode::bulk_set_missing_values",
+        ):
+            assert door in found, f"the scan no longer finds {door} — it has gone blind"
+
+    def test_the_predicate_actually_discriminates(self):
+        planted = (
+            "def ungated(db, col):\n"
+            "    apply_missing_declaration(db, col, [])\n"
+            "def gated(db, col):\n"
+            "    if managed_column_refusal(col, 'missing_values'):\n"
+            "        return\n"
+            "    apply_value_labels(db, col, [], None)\n"
+            "def unrelated(db, col):\n"
+            "    derive_column(db, col)\n"
+        )
+        assert self._writers(planted, "planted") == {
+            "planted::ungated": False, "planted::gated": True,
+        }
+
+    def test_every_rule_writer_asks_the_column_gate(self):
+        missing = sorted(name for name, gated in self._scan().items() if not gated)
+        assert not missing, (
+            f"{missing} write a column's missing values, value labels or recode "
+            "rules without asking whether the tool maintains the column. Call "
+            "`_refuse_if_managed_column` (one column: 409) or skip on "
+            "`managed_column_refusal` (a per-column bulk door)."
+        )
 
 
 class TestPortability:

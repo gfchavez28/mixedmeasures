@@ -18,6 +18,405 @@ features, and 1.3.1, 1.5.2 and 1.5.4–1.5.7 changed existing behaviour.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-28
+
+### Added
+
+- **Build a joint display step by step.** *Step by step*, in a joint display's header, opens
+  five steps named for the Pillar Integration Process (Johnson, Grove & Clarke 2019) and its
+  extension (Gauly, Ulahannan & Grove 2024), to open in any order: **Listing** shows every code
+  with material in each code strand's sources (universal and inactive codes aside, as in the
+  display's builder) and every variable of each survey strand, with the
+  constructs each is on, and counts what is on no construct yet (a count, never a requirement);
+  **Matching** places an item on a construct, or on a new construct named after it; **Checking**
+  lists what the app can count — a strand with nothing on a construct, and why; a pair with
+  nothing on either side; a fit not recorded; a meta-inference not written; numbers that moved —
+  and leaves the peer debrief to a person; **Pillar building** holds each construct's fit and
+  meta-inference, the same fields as the open construct; **Write-up** opens the Report view. The
+  app suggests no match, fit or inference. Every change is saved to the display as you make it,
+  and Undo on the canvas takes it back; nothing about the walkthrough itself is saved. On a very
+  large project the listing can take a minute or more.
+- **The worked example opens inside the app.** With no projects yet, the project list
+  offers *Open the example project*: Ferncrest, a fictional school district's evaluation
+  of a new math curriculum, rebuilt for this release. Its codes sit on what each passage
+  says, and it carries quotes, memos, a rated code, a second coder on two focus groups,
+  teachers linked to their fidelity records, and a joint display on the Canvas. The
+  project list used to point to a 1.0.0 file on the website. The example's two coders
+  are fictional, and their coding is shown to you in the example when it opens; because
+  they join the app's list of coders, your other projects then open in blind mode too
+  (#1772).
+- **A *Joint display* button on the Canvas toolbar** opens the joint display builder,
+  which could be reached only by typing `/joint`. In the Spatial view it says it works
+  in the Writing view.
+- **Export from the coding workbenches.** Their compact top bar now has an *Export
+  project data* button, which opens the Export dialog; it had none, and no shortcut
+  opened it. The full top bar's *Export* button takes the same accessible name.
+
+### Changed
+
+- **On Linux, the app now tells you about a new version instead of installing it.**
+  Settings → Software update, and the update icon at the top of the window, say which
+  version is available and link to the releases page; download it there and use it in
+  place of your AppImage. The AppImage is not signed, so the app no longer replaces
+  itself with a download it cannot verify. Windows and macOS still update themselves,
+  checking each update's signature first.
+- **The app checks that it is talking to its own engine before it opens.** If another
+  program on the computer answers at the address the app uses, the app says so and
+  does not open, and it sends that program nothing.
+- **Release builds install exactly the package versions that were tested,** checked
+  against recorded hashes, and the build no longer includes test tools.
+- **A backup is checked before it is kept.** Its copy of the database must pass the
+  check a restore makes; one that fails is not written and replaces no older backup,
+  and Settings and the top bar say so until a backup passes. This covers automatic
+  backups, the backup on quitting, *Backup now*, *Download Backup* and the backup taken
+  before a withdrawal, which then does not go ahead. The backup taken before a restore
+  is not checked, so a restore is never blocked. On a large project the check adds time
+  to each backup: about 14 seconds on a 546 MB database, about 21 when it is encrypted.
+- **Settings says what encryption does not cover.** On an encrypted install, *Data
+  protection* now says that imported documents and recordings, and the safety copies
+  taken before a merge or an overwrite, are not encrypted; SECURITY.md and the README
+  say the same.
+- **The recovery key's messages no longer promise an import the app does not have.**
+  The recovery-key file and two startup errors said to import or restore the key; they
+  now say this version cannot import it yet, to keep the file, and how to get help. A
+  key file saved by an earlier version keeps its old wording. Importing a key is #1742.
+- **The Docker Compose setup serves only the computer it runs on** (`127.0.0.1`); it
+  published its port on every network. The desktop app is not affected.
+- **The datasets Excel export heads each column with the variable's name** — the
+  heading from your file, or the SPSS variable name — instead of `C001`, `C002`….
+  A survey code the app read from your file (a LimeSurvey code such as `G01Q03`)
+  still heads its column.
+  The Data Dictionary sheet has two new last columns: *Data sheet heading*, beside each
+  variable's code, and *Rule column heading*, the data sheet's heading for the column a
+  recode rule's row describes. ⚠️ A script that reads this workbook's columns by their old `C001`
+  headings needs updating; one that reads them by position does not, and the R export
+  is unchanged.
+- **Merging a colleague's copy: the bulk buttons fill in, and never replace.**
+  *Collapse near-exact matches* (it was *Collapse exact matches*) and *Link close
+  matches* act only on codes still set to *Add as new*, so one no longer undoes the
+  other or a choice made by hand; *Add all as new* still resets every code. A button
+  with nothing to change says why, and each code's note uses the buttons' words: an
+  exact, near-exact (95% or more) or close name match.
+- **Importing a document *By Blank Line* keeps page numbers and headings,** and the
+  preview says when it gives the same passages as *By Paragraph* — always, for a .txt
+  file, whose paragraphs are already separated by blank lines.
+- **A frequency chart's categories can be put in order of size.** Chart Options'
+  *Scale order* is now *Category order*, with a third choice, *Most common first*, for
+  a variable whose categories have no order of their own, such as a school. Categories
+  with the same count keep their usual order, and on a frequency table the cumulative
+  columns then add up from the largest. It is not offered while a variable whose
+  answers have an order of their own is selected (a rating scale, or a number such as
+  an age), nor on a Cross-Tab, and a Canvas chart saved with it returns to the usual
+  order once its variable is changed to such a type.
+- **Chart Options offers only what the chart in front of you can use.** Where an
+  option cannot act, it is not shown or a line says why. On the Quantitative page:
+  *Variable sort* with one variable and no grouping, *Line overlay* with a grouping,
+  *Axis range* on a log scale, the font sizes nothing on the chart reads, per-response
+  colours on a heatmap or a grouped chart, *Per-variable n* where none is drawn,
+  *Error bars* on a frequency bar chart (they were never drawn there), *Group by* for
+  a Group Aggregate, which cannot be split by group, and, under Comparisons, the
+  table's *Color Palette* and *Bonferroni adjustment* (which only ever applied to
+  Correlations). On the Qualitative page: *Sort* with one code, *Totals row* on the
+  Summary Table (it always shows its totals), *Chart N* on the Timeline, and on
+  Comparisons the palette with the table and the effect size with the bar chart.
+- **The saturation curve draws as soon as sources are chosen.** It counts every code,
+  so it no longer waits for one to be ticked, and says that ticking codes does not
+  narrow it. A saved curve is named *All codes*.
+- **The Qualitative page's header button is named *Frequencies CSV*,** the file it has
+  always written, and the Comparisons view's own button *Comparison CSV*.
+- **Each window and tab is titled with its page and project,** then *Mixed Measures*,
+  instead of *Mixed Measures* everywhere. A workbench is titled by its kind
+  (*Conversation*), not by the source's name.
+- **On the Participants page, *Withdraw* carries its word and its own colour,** so it no
+  longer looks like the grey *Delete* bin beside it. Its accessible name now begins with
+  *Withdraw*.
+- **The comparison table shows the test first.** The statistic, p-value and effect size
+  sit right after the variable, before each group's columns, and the test's name is
+  above the table, so with many groups the result is on the first screen. A Canvas
+  export keeps its order: each group, then the test.
+- **Cohen's d says it uses the pooled standard deviation.** Comparisons print *d (pooled
+  SD)*, on screen and in Canvas exports, and the comparison table's heading says *d on
+  the pooled SD*. The comparison CSV's `d` column is unchanged.
+- **A failed save says why.** A save with no message of its own now shows the engine's
+  reason when it gave one; *Something went wrong. Please try again.* when it gave none;
+  and *Mixed Measures did not answer, so this change may not have been saved.* when no
+  answer came. Undo and Redo say the same (they said *Action failed*).
+- **Formula errors are in plain words.** A computed variable's formula is refused with
+  what is wrong and where — an unclosed `[`, `(` or `"`, a missing comma in `IF`, a
+  single `=` (use `==`), two comparisons in a row (join them with `AND`) — counting
+  characters from 1. The formula help shows `==`, `!=`, `<=` and `>=` as the characters
+  to type (code text is no longer drawn with joined symbols anywhere in the app), and a
+  formula that cannot run on the first rows says so in red, no longer under *Valid*.
+- **The Overview's *Export Project…* opens the Export dialog,** where recordings can be
+  left out; it always included them.
+- **Qualitative Descriptives offers *Select all N sources*** when codes are chosen and no
+  source is, and opens the Sources panel to show them.
+- **A search or filter that hides a selected item deselects it, and says how many**
+  (*Deselected 2 hidden clips.*), in the conversation, document and observation
+  workbenches and in Text Coding, so a merge or a code shortcut can no longer act on
+  something you cannot see. Moving to another conversation, document or observation
+  also clears the selection, and an undo or redo made after the move no longer selects
+  anything in the new one; a code shortcut could code a turn chosen in the previous
+  one.
+
+### Fixed
+
+- **A project file from someone else is checked before anything is written:**
+  - a `.mmproject` file holding a value this version does not recognise is refused
+    whole, naming the value. It used to import, after which the project list would not
+    load and the project could not be deleted; an install that already imported such a
+    file still needs a restore;
+  - a project file can no longer make *Open original* or a recording's playback read a
+    file outside the app's data folder;
+  - a project file, backup, Word document or Excel workbook is refused before a part of
+    it is read when that part is larger than the app's limit for it, claims to be smaller
+    than it is, or is compressed in a way the app never writes — such a file could make
+    the engine take gigabytes of memory merely by being chosen;
+  - a project file holding a number that is not finite (*Infinity*, *NaN*) is refused
+    whole, naming the field. It used to import, after which that dataset's Data view
+    would not load;
+  - when you choose a copy of a project you already have, such a file is refused as soon
+    as it is checked, before the steps of a merge or an overwrite, not at their end.
+
+- **Appending to a numeric variable with value labels on only some of its codes** now
+  keeps each new number, and gives a labelled code its label; declaring a missing value
+  on such a variable no longer blanks the numbers of its unlabelled codes. This covers
+  numeric, percentage, nominal and binary variables; ordinal ones are #1730. Numbers an
+  earlier version already blanked are not restored by the update.
+- **An append says which derived variables it did not fill.** A variable made with
+  *Create as new variable…* holds a copy, so the new records are empty in it; the
+  results now name it and link to its source. Refilling it is #1733.
+- **Typing a code into a value-labelled variable you made keeps its number.** On a
+  hand-made variable with value labels, a number typed into the Data view's grid was
+  stored with no number, so it left every mean and test. A typed cell is now stored as an
+  appended one is: a labelled code takes its label, any other number keeps itself
+  (ordinal variables are #1730). A yes/no variable whose two answers were relabelled
+  offers its own labels. Cells typed in an earlier version keep what they stored.
+  Opening such a cell to edit it shows its number; the editor opened empty, so the cell
+  could not be cleared from it.
+- **The participant table's tool-maintained score columns no longer take missing-value
+  rules** through *Also apply these missing values to the other N columns*, and the rules
+  an earlier version wrote there are removed when this version opens the install or a
+  restored backup, or imports a project file that carries them — those scores count
+  again, and the results saved over them are marked out of date. The Variables view's
+  note on such a column says why it takes none (an empty cell already means no usable
+  rating); it said anything set there would be overwritten by the next refresh.
+- **Import Dataset no longer offers value labels on an Identifier or free-text column**
+  (on an identifier they changed its type, and the import failed with a general error),
+  and when the link column cannot be used the message names it and what to change.
+
+- **Text Coding's first visit no longer stalls.** It could wait up to 5 seconds, and on
+  about four in ten new projects it hit a server error it retried silently.
+- **Text Coding past its first page of texts:** *By Text* loads the column on screen, so
+  *Next column* no longer shows "No texts found. Try adjusting your filters." and the
+  count and *Load more* are that column's; *By Record* counts every record and shows
+  each record's answers together; and an empty table blames the filters only when one
+  is set.
+- **Documents:**
+  - a document that cannot load says why, with *Retry*; it said "Loading document..."
+    forever;
+  - *Go to source* from the Quote Board, Reconciliation or Search opens a document at
+    the passage, selected, clearing a search or the quoted-only filter that hides it; it
+    opened at the top. A note found by Search still opens the document at the top;
+  - the row menu's *Quote* / *Unquote* follows the whole passage: on a passage with only
+    part of it quoted it said *Unquote*, and pressing it made a quote.
+- ***Jump to uncoded* says what it checked.** Under a filter or a search, or in Text
+  Coding with only some texts loaded, it said everything was coded; it now says, for
+  example, *No uncoded participant segments match the filter; 23 are hidden by it.*
+- **Horizontal bar charts name every category;** some went unnamed, often the rare ones.
+- **The saturation curve's *Chart N* is its own number of sources,** in the Qualitative
+  view and on the Canvas; it showed the previous chart's count, or nothing.
+- **A joint display names the dataset when two datasets have a variable of the same
+  name:** *Compare groups by* and *Also show* read, for example, *School (nominal) —
+  Teachers*, so a chosen *School* can be told from the others once the list is closed.
+- **Observations:**
+  - under a search, *Merge with Next* / *Previous* is unavailable when the clip it would
+    merge with is hidden by the search, and says so; it merged the hidden clip;
+  - in Observation Import, a name changed after *Preview clips* is kept;
+  - a link to a clip — a search result, a quote's *Go to source*, a note — selects the
+    clip when the observation's recording is not on this computer (a project file
+    exported without its recordings arrives so); it did nothing.
+- **Export dialog:**
+  - *Quotes* follows *Full Export (Excel)* like the other sheets, and with only *Quotes*
+    ticked *Export Selected* writes the file; it did nothing;
+  - *Code matrix* or *Co-occurrence* alone, on a project with no codes or nothing for
+    the matrix to count, says why, instead of an error or a file holding only its
+    *Scope* sheet;
+  - on a project with no datasets, *Datasets Excel* and *R Data Export* are unavailable
+    and say why;
+  - *Export Project (.mmproject)* waits while the size of the project's recordings is
+    checked, and if that check fails it still offers *Include recordings & media*, with
+    the size not known; it exported the recordings, with no box to leave them out;
+  - the workbook's *Ratings* sheet is left out with *Coded data*; it was in every
+    workbook, whichever sheets were ticked. On a project with a rating scale, *Coded data*
+    says that it also writes the *Ratings* sheet.
+- **Restoring a backup turns blind mode back on in every project.** A reveal of
+  colleagues' work made before the restore could carry over to a project of the restored
+  backup, showing its colleagues' coding with no reveal on its record. Reveal again to see
+  it; that reveal is recorded.
+- **Search:** *Quoted only* is unavailable while no kind it narrows (passages, survey
+  answers) is ticked; the filters hidden while an operator such as `segments:` is typed
+  no longer narrow the results; and the last kind left ticked says it must stay.
+- **Settings:** the video option beside *Backup now* reads *Include video in the
+  download*; it applies only to *Download Backup*.
+- **Missing values:** the *Filter observed values* box stays while you type, and says
+  when nothing matches; it disappeared, with what was typed.
+- **Coding workbenches:**
+  - in a conversation, unticking a speaker now hides them; it showed only that speaker.
+    The last speaker shown cannot be unticked;
+  - in a document, *Add Memo* in the code panel opens the Memos panel to show its form;
+  - a note on a passage that has since been merged or split no longer selects that hidden
+    passage when clicked, in a conversation or a document; it says the passage is not
+    shown. A code shortcut pressed next coded the hidden passage, where nobody could see
+    it, and the engine now refuses a coding on such a passage;
+  - a link to a passage or clip that has since been merged or split — a search result, a
+    quote's *Go to source*, a note's link — says it is not shown, in a conversation, a
+    document or an observation; it opened with nothing selected and nothing said. In a
+    conversation or an observation already open, a further link now opens its passage or
+    clip (after the first link, later ones did nothing), and in a document a link to a
+    paragraph it has opened before opens it again;
+  - *Add Note to Quoted Segment* with the Notes panel closed opens it and links the note
+    to the quote. The note was saved linked to nothing;
+  - in Text Coding, a row menu's *Apply Code* acts on that row;
+  - a document or observation search that matches nothing says so, with *Clear*;
+  - a frozen observation's clip start and end times are read-only and say why;
+  - *Theater* makes the video larger; at some window sizes it made it smaller;
+  - Text Coding's *Demographics* and *Other texts* are unavailable, and say why, when
+    there is nothing to add.
+- **List pages and Memos & Notes:**
+  - a list's sort is offered only when the list holds two or more items, and *Most* /
+    *Least coded* read "(all equal)" while every item ties;
+  - the Participants page offers *No linked sources* only when it would narrow the list;
+  - a Notes chip for a kind with no notes says so and offers *Show all N notes*;
+  - an archived note is marked and can be restored from Memos & Notes; a restore had
+    done nothing, so an archived note could not come back. One whose passage was merged
+    or split since stays on that passage, shows on it again if the merge or split is
+    undone, and the message says so — so a participant's withdrawal still counts it
+    among the notes to review;
+  - a note can be written on a quote whose earlier note was archived. It failed with
+    *Something went wrong* every time; the new note takes the quote, and the archived one
+    stays under *Show archived* as a note on the passage;
+  - in Text Coding, undoing *Delete note* brings the same note back. It wrote a copy, so
+    after an undo and a redo the note was listed twice;
+  - the engine no longer lets a note be attached to a passage outside the note's own
+    conversation, document or observation, which no screen asks for but a direct request
+    could — another project's passage included;
+  - a memo group's or type's focus is named *Focus on…*, and dims the rest, headers
+    included;
+  - a note's name chip focuses that speaker or record, not the whole conversation; to a
+    screen reader it says its name once, and the kind chip beside it is named for what it
+    does (*Focus on Conversation notes*) and says when that focus is on;
+  - withdrawing a participant: the confirmation's details name *Downloaded* backups among
+    those replaced over time (they named only *Automatic* and *On quit*), and when Mixed
+    Measures does not answer, the failure says the change may not have been saved
+    instead of *Nothing was changed*, since the withdrawal may have finished.
+
+- **Canvas:**
+  - a change made from a dialog or a joint display's own buttons — every step of *Step by
+    step*, *Save meta-inference*, a fit — is saved even when you leave the Writing view,
+    open the Spatial view or follow a link within a few seconds. It was saved about 3
+    seconds after the change, and lost if the view closed first;
+  - a deleted section brought back by Undo after a participant's withdrawal comes back
+    with its joint displays' "numbers moved" records cleared, as the withdrawal cleared
+    every other display's; they still held that person's figures;
+  - restoring a snapshot shows the restored writing at once. The Writing view kept the
+    text from before the restore, and the next keystroke saved it over the restored
+    section, and on a canvas with several sections sometimes into a different one. Changes not
+    yet saved when you restore are kept in the automatic *Pre-restore* snapshot. A restore
+    also clears the canvas's undo history, and says so: *Undo* after a restore could delete
+    a different section than the one it named;
+  - to a screen reader, each Outline item names its section, what its *Q* and *N* marks
+    show and how many materials it holds; it read the letters, the number and the quote
+    previews as one name. *Hide color bars* says its name once.
+
+- **Qualitative views now follow the page's own controls:**
+  - the Quote Board follows the *Coding layer* and the coder filter: each quote's codes,
+    the group it sits under and what its code filter finds are the chosen layer's and
+    coders' (a quote nobody in view coded sits under *Uncoded excerpts*). On the default
+    *Coders* layer it no longer mixes in the consensus layer's codes or a model's. Where
+    your own coding is not on the board (another layer, or a filter without you), its
+    codes can be read but not changed there;
+  - *Hide from Board* lists only the codes a quote on the board carries;
+  - Co-occurrence counts the codes ticked in the Lens (every code when none is ticked),
+    on screen and in its CSV, and asks for a second code when one is ticked. A
+    co-occurrence chart already on a Canvas keeps showing every code; one added from now
+    on follows its ticks;
+  - Content › *By Source* shows the codes ticked in the Lens and follows the coder
+    filter, and says so when no code is ticked. The participant filter does not apply
+    to it, and it now says that too;
+  - in blind mode, the *Machine* layer shows the model's coding, on every view; it showed
+    none, because each view asked for your own coding within the model's. Colleagues'
+    coding stays hidden, and the note that a view counts only your own coding no longer
+    shows on the *Consensus* and *Machine* layers, where it was not true;
+  - on the *Consensus* layer, the Quote Board reads each quote's codes without going
+    through every consensus coding on the computer, which made a large board slow.
+
+
+- **Chart options that now do what they say:**
+  - *Color palette* sets the colour of an ungrouped vertical bar chart and line chart
+    (both always drew blue, which the default palette still gives);
+  - *Data labels* appear on a grouped vertical bar chart;
+  - a heatmap's cell numbers follow the *Data* font size, not the *Label* size (a
+    saved heatmap whose *Label* size was changed to resize its numbers now needs the
+    *Data* size set instead);
+  - the Qualitative bar chart's *Sort* orders its codes under *Group by* too;
+  - a Frequency Table under *Variable sort* keeps its cumulative columns and orders
+    its groups;
+  - the note under a chart says per-variable sample sizes are shown only when they
+    are;
+  - a link that asks for a Group Aggregate grouped by a variable now draws the chart
+    and drops the grouping, instead of showing an error.
+
+- **Import wizards no longer offer a choice that cannot act on the file in hand:**
+  - *Import codings* says when the project has no text column to put codings on,
+    instead of opening an empty list;
+  - *Import Dataset* is unavailable when every column is skipped, and says why; and
+    unticking a column it skipped as survey-platform metadata now keeps it — it was
+    still left out of the import;
+  - *Append records*: changing the file encoding after a file was refused reads it
+    again, and the *Windows-1252* choice now works — since 1.0 it had been refused as
+    unsupported.
+
+- **The arrow keys in a small switch move keyboard focus with the choice** — the
+  Qualitative page's *Coding layer*, Memos & Notes' *Memos / Both / Notes*, the Codebook
+  toolbar and the rest. Focus stayed on the option you left (on Memos & Notes it moved to
+  the panel below), so a screen reader announced nothing. The Export dialog's sheet list
+  toggle is named *Full Export sheets* whether it is open or closed.
+
+- **A link, bookmark or reload that opens the Qualitative page on the *Consensus* or
+  *Machine* layer stays on that layer.** It was switched to *Coders* before the page had
+  checked whether the layer was there. If the check cannot be made, the page keeps the
+  layer and says so.
+
+- **More controls act where they are offered, or say why they cannot:**
+  - in the Qualitative view's *Exports*, *Comparison CSV* says it needs a *Compare By*
+    variable and can be reached with Tab; it was unavailable with no reason, beside
+    *Co-occurrence CSV*, which says why it waits;
+  - on a Canvas in the Spatial view, *Hide color bars* and *Outline* say they work in the
+    Writing view (they changed nothing in Spatial), and the outline is hidden there until
+    you return. The Spatial view's own *Materials* toggle is now named *Previews*, and
+    says when no section has a material to preview;
+  - in the Variables view, the type filter lists only the types the dataset has, with a
+    count each. A variable the filter hides leaves the selection that *Change* acts on,
+    the panel says when the variable open in it is hidden by the filter, and a table with
+    no variables says so;
+  - a new rule over a variable whose every answer is counted as missing, or that has no
+    answers yet, says there is nothing to map, and can no longer be saved empty;
+  - *Flip Values* says when there is nothing to flip (fewer than two different values),
+    and a value that is not a number now keeps its value instead of becoming blank;
+  - *Show in participant profile* is no longer offered on an identifier column, which no
+    profile shows;
+  - in Variable Groups, pressing a dataset's colour dot while every dot is hidden now shows
+    that dataset's colour, as its label says; it used to hide it for good;
+  - in the Codebook, *Move to…* is offered only when there is a category to move into,
+    Esc cancels a move even when the tree does not have focus, and *Hide all codes in…* is offered
+    only when it would hide a code;
+  - the Ratings page shows its per-code buttons only when there are two or more codes to
+    choose between;
+  - in the Variables view, a formula save that fails says so once, in the engine's words
+    or that Mixed Measures did not answer; it said it twice, and a lost connection as
+    *Failed to fetch*. A formula's own errors still show in the dialog as you type.
+
 ## [1.7.0] - 2026-11-19
 
 ### Upgrade notes
@@ -4344,7 +4743,8 @@ plus a Linux AppImage, are attached to the release on the
 - At-rest database encryption (SQLCipher) and a layered backup system in packaged
   desktop builds.
 
-[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.5.8...v1.6.0
 [1.5.8]: https://github.com/gfchavez28/mixedmeasures/compare/v1.5.7...v1.5.8

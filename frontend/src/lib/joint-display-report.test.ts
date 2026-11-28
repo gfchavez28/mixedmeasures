@@ -214,6 +214,8 @@ describe('the report table (D174)', () => {
     expect(n).toContain(NOTE_RATING_TEXT)
     expect(n).not.toContain(RATING_BASIS_TEXT)
     expect(n).toContain('Differences are High − Low')
+    // #1782 (F-10): d's denominator is said — the group comparison's `pooled_cohens_d`.
+    expect(n).toContain("d is Cohen's d on the pooled SD")
     expect(n).toContain('a coded difference is in percentage points, with no interval. No significance tests are reported for these differences.')
     expect(n).toContain(FORMED_GROUPS_HELP)
     expect(n).toContain('1 bound item is no longer in this project and is left out.')

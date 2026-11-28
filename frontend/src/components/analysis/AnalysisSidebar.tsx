@@ -44,12 +44,14 @@ import {
   HEATMAP_LABELS,
   PALETTE_LABELS,
   COLOR_PALETTES,
+  type CategoryOrder,
   type ChartType,
   type ChartFormatting,
   type SortOrder,
   type LabelMode,
   type GroupOrganization,
 } from '@/lib/chart-data'
+import type { ComparisonChartType } from '@/lib/comparison-chart-types'
 import ChartOptionsPanel from '@/components/ChartOptionsPanel'
 import { ColumnPicker, type PickerMode } from '@/components/ColumnPicker'
 import { DataQualitySidebar } from '@/components/analysis/DataQualityTab'
@@ -204,7 +206,10 @@ export interface AnalysisSidebarProps {
   sortOrder: SortOrder
   display: string
   scaling: string
-  scaleOrder: 'natural' | 'reversed'
+  /** #1737 — the EFFECTIVE *Category order* (`effectiveCategoryOrder`). */
+  scaleOrder: CategoryOrder
+  /** #1737 — a variable with an ordered scale is selected, so *Most common first* is withheld. */
+  selectionHasOrderedScale: boolean
   groupingColumnId: number | null
   groupingColumnId2: number | null
   groupingMode: 'column' | 'dataset'
@@ -274,6 +279,8 @@ export interface AnalysisSidebarProps {
 
   // R&C tab sidebar
   rcView: 'correlations' | 'comparisons'
+  /** #1757 AQ-18 — which Comparisons output is shown; the Table reads no palette. */
+  rcChartType: ComparisonChartType
   corrType: 'pearson' | 'spearman'
   sigLevelsRaw: string
   bonferroniOn: boolean
@@ -323,7 +330,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     selectedColumnIds, selectedDomainIds,
     domainsFull, metricsList, onCreateScoreMetric, isCreatingScoreMetric,
     selectedMetrics, hasAnySelection, isComputing,
-    chartType, metricType, sortOrder, display, scaling, scaleOrder,
+    chartType, metricType, sortOrder, display, scaling, scaleOrder, selectionHasOrderedScale,
     groupingColumnId, groupingColumnId2, groupingMode,
     excludeValues, hiddenResponseOptions,
     formatting, showCI, showChartN, showGroupN, showVariableN, showSampleSizes,
@@ -341,7 +348,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     onHiddenResponseOptionsChange, onTitleChange, onSubtitleChange, onFootnoteChange,
     onShowErrorBandChange, onLineStyleChange, onLineOverlayChange,
     onHiddenGroupValuesChange, onGroupOrganizationChange, onProportionConfigChange,
-    rcView, corrType, sigLevelsRaw, bonferroniOn, corrMatrixData,
+    rcView, rcChartType, corrType, sigLevelsRaw, bonferroniOn, corrMatrixData,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
     compareBy, compareBy2, testType, nonparametric, excludeGroups, rcPalette,
     comparisonData, analysisColumnsData, hasComparisonSelection, hasRcSelection,
@@ -674,6 +681,8 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               display={display}
               scaling={scaling}
               scaleOrder={scaleOrder}
+              selectionHasOrderedScale={selectionHasOrderedScale}
+              variableCount={selectedMetrics.length}
               groupingColumnId={groupingColumnId}
               excludeValues={excludeValues}
               hiddenResponseOptions={hiddenResponseOptions}
@@ -1160,6 +1169,10 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                 </div>
               </AccordionSection>
 
+              {/* #1757 AQ-18: the Table reads no palette — only the dumbbell, box, Q–Q
+                  and grouped-bar outputs are drawn in one — and the palette is this
+                  section's only row, so the section goes with it. */}
+              {rcChartType !== 'comparison_table' && (
               <AccordionSection
                 name="appearance"
                 label="Appearance"
@@ -1185,6 +1198,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                   </Select>
                 </div>
               </AccordionSection>
+              )}
               <AccordionSection
                 name="annotations"
                 label="Annotations"
@@ -1218,16 +1232,10 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                       </label>
                     )
                   })}
-                  <label className="flex items-center gap-2 text-xs text-mm-text cursor-pointer mt-2 pt-2 border-t border-mm-border-subtle">
-                    <input
-                      type="checkbox"
-                      checked={bonferroniOn}
-                      onChange={() => setUrlParam('bonferroni', bonferroniOn ? '' : '1')}
-                      className="rounded border-mm-border-medium"
-                    />
-                    <span>Bonferroni adjustment</span>
-                  </label>
-                </div>
+                  {/* #1757 AQ-17: no *Bonferroni adjustment* here. Only the correlation
+                      query reads it (`AnalysisView`'s `bonferroni`), so on Comparisons it
+                      flipped a hidden Correlations setting and changed nothing on screen;
+                      it stays on the Correlations view, where it acts. */}                </div>
               </AccordionSection>
             </OptionsAccordion>
           )}

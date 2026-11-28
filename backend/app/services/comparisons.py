@@ -238,6 +238,14 @@ def _classify_effect_epsilon_squared(eps2: float) -> str:
 #: on its wire.
 CI_METHOD_HEDGES_OLKIN_D = "hedges_olkin_d"
 
+#: #1782 (F-10) — the `effect_size_basis` of a `cohens_d`: the POOLED standard deviation
+#: (`statistical_tests.py::pooled_cohens_d`, the one implementation). Cohen's d has more
+#: than one denominator in use, and the t it sits beside is Welch's, which pools nothing,
+#: so the result states it and the client names it from this, never from the type
+#: (`frontend/src/lib/group-comparison-display.ts::EFFECT_BASES`, held equal by
+#: `tests/test_effect_size_basis_1782.py`). A different denominator takes a NEW value.
+EFFECT_SIZE_BASIS_POOLED_SD = "pooled_sd"
+
 
 def _cohens_d_ci(d: float, n1: int, n2: int) -> tuple[float, float]:
     """Compute 95% CI for Cohen's d using Hedges & Olkin formula.
@@ -745,6 +753,9 @@ def _run_t_test(
         "p": round(float(p_value), 6),
         "effect_size": round(cohens_d, 4),
         "effect_size_type": "cohens_d",
+        # #1782 (F-10): the denominator this d was computed on, stated beside it —
+        # beside a WELCH t, which pools nothing (`statistics.md` §2's 17th member).
+        "effect_size_basis": EFFECT_SIZE_BASIS_POOLED_SD,
         "effect_size_label": _classify_effect_cohens_d(cohens_d),
         "effect_size_ci_lower": ci_lower,
         "effect_size_ci_upper": ci_upper,
@@ -916,7 +927,8 @@ def _run_mann_whitney(
     return {
         "test_type": "mann_whitney_u",
         "statistic": round(float(u_stat), 4),
-        "df": float(n1 + n2 - 2),
+        # #1735: no "df" — a rank-sum U has no degrees of freedom (R's
+        # `wilcox.test` reports none). It carried n1 + n2 − 2, a t-test's.
         "p": round(float(p_value), 6),
         # D58 — chosen by the data, so stated (the fifteenth stated-basis member).
         "p_method": p_method,

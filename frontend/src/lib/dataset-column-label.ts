@@ -14,7 +14,9 @@
  *
  * Deliberately NOT routed here (separate, intentional policies): R/Excel exports
  * use `column_text` as the variable label; the crosswalk shows `column_code`
- * (the machine identifier) + `column_text`.
+ * (the machine identifier) + `column_text`. The datasets workbook's data-sheet
+ * HEADING follows this order on the server since #1779, except that a code the
+ * researcher's file brought heads its column (`export_excel.py::variable_heading`).
  */
 
 export interface ColumnLabelFields {

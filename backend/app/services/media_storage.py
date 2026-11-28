@@ -10,6 +10,7 @@ id from colliding with a conversation id under the same project directory
 from pathlib import Path
 
 from ..config import get_media_dir
+from ..models.conversation import MEDIA_FORMATS
 
 # Owner kinds (singular — match the audit entity_type, not the URL prefix).
 CONVERSATION = "conversation"
@@ -61,6 +62,31 @@ def media_owner_dir(project_id: int, owner_kind: str, owner_id: int) -> Path:
     return get_media_dir() / str(project_id) / media_owner_segment(owner_kind, owner_id)
 
 
+def original_file_name(media_format: str | None) -> str | None:
+    """``original.{fmt}``, or None for a format outside `MEDIA_FORMATS` (#1723).
+
+    🔴 **The format is a PATH COMPONENT, so it is refused here, not cleaned.** A
+    `.mmproject` once carried `x/../../../../SECRET.txt` in this column and the stream
+    served a file outside the data folder. A member of a fixed set of short extensions
+    cannot climb out of a folder, which makes this stronger than a resolve-and-contain
+    check (no symlink or drive-letter case to reason about). Every reader and writer of
+    a recording's path goes through this or `original_media_path`.
+    """
+    if media_format not in MEDIA_FORMATS:
+        return None
+    return f"original.{media_format}"
+
+
+def original_media_path(
+    project_id: int, owner_kind: str, owner_id: int, media_format: str | None
+) -> Path | None:
+    """The owner's recording path, or None when its format is not one we store (#1723)."""
+    name = original_file_name(media_format)
+    if name is None:
+        return None
+    return media_owner_dir(project_id, owner_kind, owner_id) / name
+
+
 def media_file_stat(
     project_id: int, owner_kind: str, owner_id: int, media_format: str | None
 ) -> tuple[int | None, str | None]:
@@ -73,9 +99,9 @@ def media_file_stat(
     re-export that ``media_filename`` can't detect, so the client can cache-bust
     the stream URL and reload mounted media.
     """
-    if not media_format:
+    path = original_media_path(project_id, owner_kind, owner_id, media_format)
+    if path is None:
         return None, None
-    path = media_owner_dir(project_id, owner_kind, owner_id) / f"original.{media_format}"
     try:
         st = path.stat()
         return st.st_size, f"{st.st_mtime_ns}-{st.st_size}"

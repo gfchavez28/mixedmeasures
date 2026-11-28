@@ -29,10 +29,12 @@ from ..services.backup import (
     MANUAL_BACKUP_MAX_COUNT,
     BackupNameError,
     DatabaseBusyError,
+    DatabaseDamagedError,
     RestoreError,
     RestoreNotStarted,
     create_backup,
     cleanup_old_backups,
+    damaged_database_way_back,
     find_backup,
     get_backup_status,
     list_backups,
@@ -133,6 +135,17 @@ def _busy_backup_refusal(e: DatabaseBusyError, *, nothing: str) -> HTTPException
     ))
 
 
+def _damaged_backup_refusal(backup_dir: Path, *, nothing: str) -> HTTPException:
+    """#1738: the copy of the database failed its check, so nothing was written and
+    no older backup was rotated out. 409, as a busy database is: the request is
+    sound and the database's state refuses it. A retry fails the same way until the
+    database is replaced, so the sentence ends on the way back, not on "try again"."""
+    return HTTPException(409, (
+        f"The database failed its integrity check, so the backup was not saved. "
+        f"{nothing} {damaged_database_way_back(backup_dir)}"
+    ))
+
+
 async def _stream_upload_to_temp(file: UploadFile, max_size: int = MAX_UPLOAD_SIZE) -> Path:
     """Stream an uploaded backup to a staging file with a size limit.
 
@@ -225,6 +238,8 @@ async def backup_now(
         raise HTTPException(404, str(e))
     except DatabaseBusyError as e:
         raise _busy_backup_refusal(e, nothing="Nothing was saved.")
+    except DatabaseDamagedError:
+        raise _damaged_backup_refusal(backup_dir, nothing="No older backup was replaced.")
     except Exception as e:
         logger.error("Manual backup failed: %s", e)
         raise HTTPException(500, BACKUP_WRITE_FAILED)
@@ -756,6 +771,10 @@ def backup_create(
         raise HTTPException(404, str(e))
     except DatabaseBusyError as e:
         raise _busy_backup_refusal(e, nothing="Nothing was saved or downloaded.")
+    except DatabaseDamagedError:
+        raise _damaged_backup_refusal(
+            backup_dir, nothing="Nothing was downloaded, and no older backup was replaced.",
+        )
     except Exception as e:
         logger.error("Backup creation failed: %s", e)
         raise HTTPException(500, BACKUP_WRITE_FAILED)

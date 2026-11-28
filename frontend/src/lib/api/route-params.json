@@ -629,6 +629,7 @@
    "conversation_ids",
    "document_ids",
    "exclude_facilitator",
+   "layer_scope",
    "participant_ids",
    "source",
    "text_column_ids"
@@ -987,6 +988,7 @@
   "query": [
    "column_ids",
    "dataset_ids",
+   "group_by_record",
    "hide_empty",
    "limit",
    "offset",

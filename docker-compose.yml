@@ -41,8 +41,12 @@ services:
   nginx:
     image: nginx:alpine
     container_name: mixedmeasures-nginx
+    # This computer only (#1740). The engine has no login and answers only a request
+    # addressed to localhost (its Host check), so a port open to the network served
+    # anyone there who sent `Host: localhost` and nobody else. Opening it to a network
+    # needs authentication first.
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:

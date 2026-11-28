@@ -56,6 +56,8 @@ on:
       - '.github/scripts/ci-areas.py'
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'SECURITY.md'
+      - 'docker-compose.yml'
   pull_request:
     paths:
       - 'backend/**'
@@ -65,6 +67,8 @@ on:
       - '.github/scripts/ci-areas.py'
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'SECURITY.md'
+      - 'docker-compose.yml'
   # A hand-started run tests EVERY area — RELEASING §3 starts one before every sync:
   #     gh workflow run ci.yml --ref main
   workflow_dispatch:
@@ -143,12 +147,12 @@ jobs:
         with:
           python-version: "3.12"          # matches backend/.python-version
           cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
+          cache-dependency-path: backend/requirements-dev-lock.txt
 
-      # requirements-dev.txt starts with `-r requirements.txt`, so this single
-      # install pulls in production deps + pytest + pip-audit + pyinstaller.
+      # #1345: the hashed dev lock — production deps, PyInstaller, pytest and pip-audit,
+      # each at the version the release build freezes (`test_requirements_locks_1345.py`).
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+        run: pip install --require-hashes -r requirements-dev-lock.txt
 
       # The ONLY check that catches a model edit made without a chained migration:
       # the test suite builds schema via create_all() and never runs the baseline
@@ -219,8 +223,11 @@ jobs:
           MM_REQUIRE_R: "1"
         run: python -m pytest tests/ -q
 
-      # HARD gate since 2026-08-09 (was advisory). Scoped to requirements.txt so it
-      # audits production deps only, not dev/tooling transitives.
+      # HARD gate since 2026-08-09 (was advisory). Scoped to the BUILD lock (#1345, was
+      # requirements.txt) — every package the release build installs, pinned and hashed,
+      # on every platform (`audit_lock.py` strips the markers a bare `pip-audit -r` would
+      # evaluate here and skip), the build tools included on purpose (they run beside the
+      # signing secrets), and no test tool.
       #
       # Why promote it: release.yml runs the IDENTICAL command as a blocking gate, so
       # advisory-here only ever meant "learn at cut time instead of at push". A
@@ -247,7 +254,7 @@ jobs:
       # ⚠️ This is DELIBERATELY NOT mirrored in release.yml — see the note there.
       - name: Dependency audit (HARD gate, production deps)
         if: ${{ !cancelled() }}
-        run: pip-audit -r requirements.txt
+        run: python scripts/audit_lock.py requirements-build-lock.txt
 
   # ── Frontend: lint + vitest + production build + dep audit ──────────────────
   frontend:

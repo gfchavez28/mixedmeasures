@@ -15,6 +15,29 @@ export class ApiError extends Error {
   }
 }
 
+// ── A request that got no answer (#1776) ──────────────────────────────
+
+/**
+ * `fetch` REJECTS only when no response arrived: the engine is stopped, the
+ * connection dropped, or the request's signal fired (the client's timeout,
+ * a hand abort). Every answer — a refusal, a crash's plain-text 500 — RESOLVES
+ * and becomes an `ApiError` below. So a rejection is marked here, at the one
+ * place that knows, and `error-utils.ts::isUnanswered` reads the mark: a plain
+ * `Error` thrown inside an undo entry ("Nothing was recorded to restore") has
+ * no status either, and must not read as "the engine did not answer".
+ *
+ * ⚠️ The error itself is re-thrown, never wrapped — its `name` is how
+ * `isRequestTimeout` tells a timeout (#957), and callers compare it.
+ */
+export const UNANSWERED_MARK = 'mmUnanswered'
+
+function markUnanswered(e: unknown): unknown {
+  if (e && typeof e === 'object') {
+    try { Object.defineProperty(e, UNANSWERED_MARK, { value: true }) } catch { /* frozen: leave it */ }
+  }
+  return e
+}
+
 // ── CSRF token ────────────────────────────────────────────────────────
 
 let csrfToken: string | null = null
@@ -115,13 +138,21 @@ async function request<T>(
     ? (timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal)
     : timeoutSignal
 
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: isFormData ? body : (body !== undefined && body !== null ? JSON.stringify(body) : undefined),
-    credentials: 'include',
-    signal: combinedSignal,
-  })
+  // Serialised BEFORE the try: a body JSON cannot hold (a circular object, a BigInt) is
+  // a bug in the caller, and must never read as "the engine did not answer" (#1776's review).
+  const sentBody = isFormData ? body : (body !== undefined && body !== null ? JSON.stringify(body) : undefined)
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: sentBody,
+      credentials: 'include',
+      signal: combinedSignal,
+    })
+  } catch (e) {
+    throw markUnanswered(e)
+  }
 
   if (!response.ok) {
     const respHeaders = headersToRecord(response.headers)

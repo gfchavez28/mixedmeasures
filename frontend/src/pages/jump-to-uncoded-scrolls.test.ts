@@ -26,6 +26,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { stripComments } from '@/lib/strip-comments'
 
 const SRC = join(__dirname, '..')
 
@@ -70,10 +71,33 @@ describe('#825 — the jump affordance scrolls its list', () => {
       const body = jumpHandler(file)
       expect(body.length, `${file}: no handleJumpToNextUncoded body found`).toBeGreaterThan(200)
       // It really is the jump handler and not some other block: it advances the
-      // selection, and it says so when there is nothing left to jump to.
+      // selection, and it says so when there is nothing left to jump to —
+      // through the one sentence-maker since #1747.
       expect(body, `${file}: slice does not look like the jump handler`)
-        .toMatch(/are coded'\)/)
+        .toMatch(/nothingUncodedMessage\(/)
     }
+  })
+
+  it('#1747: no jump handler states "all coded" itself — only through `nothingUncodedMessage`', () => {
+    // Each used to end a fruitless walk over the FILTERED or LOADED list with a
+    // sentence about the whole source. The helper takes what was walked; a
+    // hand-written "… are coded" beside it is the claim wider than the walk.
+    // Comment-stripped (the handlers' own comments quote the old sentence).
+    for (const { file } of WORKBENCHES) {
+      const body = stripComments(jumpHandler(file))
+      expect(body, `${file}: the stripped slice lost the handler`).toMatch(/nothingUncodedMessage\(/)
+      expect(body, `${file}: a hand-written "all coded" claim`).not.toMatch(/are coded['"`]/)
+    }
+    // The observation workbench's `u` walk (frozen clips) is not a
+    // `handleJumpToNextUncoded`; it is held by its own page tests (#1747 FROZEN).
+    const obs = stripComments(readFileSync(join(SRC, 'pages/ObservationWorkbench.tsx'), 'utf8'))
+    expect(obs).toMatch(/coverageJumpRef\.current = [\s\S]*?nothingUncodedMessage\(/)
+    expect(obs).not.toMatch(/'Every clip is coded'/)
+  })
+
+  it('#1747 falsifier: the "all coded" predicate fires on the shape it bans', () => {
+    expect(stripComments("    toast('All segments are coded')\n")).toMatch(/are coded['"`]/)
+    expect(stripComments("    // toast('All segments are coded')\n")).not.toMatch(/are coded['"`]/)
   })
 
   it('every one of them reaches a scroller', () => {

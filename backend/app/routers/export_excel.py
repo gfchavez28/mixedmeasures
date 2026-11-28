@@ -7,7 +7,7 @@ from sqlalchemy import and_, func, or_
 import io
 import json
 from datetime import datetime
-from collections import defaultdict
+from collections import Counter, defaultdict
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
@@ -30,6 +30,7 @@ from ..models.excerpt import Excerpt, segment_has_any_quote_filter
 from ..models.analysis_domain import AnalysisDomain, AnalysisDomainMember
 from ..models.equivalence_group import EquivalenceGroup
 from ..services.grouping import MISSING_GROUP_LABEL
+from ..services.dataset_import import default_column_code, is_importer_numbering  # #1779
 from ..services.recode import compute_value
 from ..services.missing_values import (
     column_missing_rules,
@@ -90,6 +91,19 @@ AUDIT_TRAIL_SHEET_LIMIT = 1000
 SCOPED_CODING_SHEETS = ("Coded Data", "Ratings", "Code-Source Matrix", "Code Co-occurrence")
 EVERY_CODER_SHEETS = ("Codebook",)
 NOT_CODING_SHEETS = ("Memos", "Notes", "Quotes", "Sources")
+
+#: #1764 OT-2 — a workbook whose chosen sheets all came out empty: only the sheets that
+#: need codes were asked for. Worded from the sheets' own conditions (`codes` = the active
+#: codes; the matrix's axis = interviews, documents and clips), never from whether a code
+#: is APPLIED — the review caught a first sentence that was false for a survey-only project.
+NOTHING_TO_EXPORT_NO_CODES = (
+    "Nothing to export: this project has no codes yet, so the Code matrix and "
+    "Co-occurrence sheets would be empty. Choose another sheet as well."
+)
+NOTHING_TO_EXPORT_NO_MATRIX_SOURCES = (
+    "Nothing to export: the Code matrix counts codes in interviews, documents and "
+    "observation clips, and this project has none yet. Choose another sheet as well."
+)
 
 
 @router.get("/excel")
@@ -852,6 +866,18 @@ def export_study_excel(
                 ),
             )
 
+    # #1764 OT-2: the sheets that need codes (the matrix, co-occurrence, ratings) are
+    # written only when there is something to put in them, so a request for those alone
+    # on a project with no codes — or none on a source — built a workbook with no sheet.
+    # openpyxl refuses to save one ("At least one sheet must be visible"), a 500; while
+    # blind the *Scope* sheet below hid it, and the file held nothing but that. Refused in
+    # words instead, before the *Scope* sheet, so both reach the same sentence.
+    if not wb.sheetnames:
+        raise HTTPException(
+            status_code=400,
+            detail=NOTHING_TO_EXPORT_NO_CODES if not codes else NOTHING_TO_EXPORT_NO_MATRIX_SOURCES,
+        )
+
     # ==================== Last sheet: Scope (#1530 D97) ====================
     # Only when a coder scope was asked. APPENDED after every other sheet, so no
     # sheet moves (`pd.read_excel` reads sheet 0 by default). It says, sheet by
@@ -919,6 +945,99 @@ def export_study_excel(
     )
 
 
+# ==================== Data-sheet headings (#1779) ====================
+#
+# A data sheet opened as `Record, Participant, C001, C002…`: every heading was the
+# variable's code, and a CSV or `.xlsx` import makes one up from the column's
+# position when the file brings none. Decided 2026-11-24: a heading is the name the
+# app shows, except a code the researcher's FILE brought, which a script may key on.
+# ⚠️ The R export names its variables from the code and is deliberately untouched
+# (changing it breaks scripts written against it — its own decision, #1784).
+
+_LEADING_HEADINGS = ("Record", "Participant")
+
+
+def _one_line(text: str | None) -> str:
+    """Heading text as the cell will hold it: XML-illegal characters cleaned (#1485)
+    on ONE line, trimmed — so uniqueness is judged on what is written, not on raw
+    text a control character makes look different."""
+    return xml_safe_text(text or "", line_break=" ").strip()
+
+
+def _brought_code(column: DatasetColumn) -> str | None:
+    """The column's code when the researcher's file brought it, else ``None``.
+
+    An IMPORTED column whose code is the importer's own numbering for its position
+    (`dataset_import.is_importer_numbering`) carries no name; a column the app made
+    carries the app's code (manual ``M001``, derived ``D001``, computed ``C1``) or
+    none (a managed participant-table column). Only a code that came in with the
+    file — a LimeSurvey ``G01Q03``, the one shape the import recognises — is one a
+    script may know the variable by. The test is the POSITION, not a pattern:
+    ``C001`` on the tenth column was given, not numbered.
+    """
+    code = _one_line(column.column_code)
+    if not code or (column.source or "imported") != "imported":
+        return None
+    if is_importer_numbering(code, column.sequence_order):
+        return None
+    return code
+
+
+def variable_heading(column: DatasetColumn) -> str:
+    """A variable's data-sheet heading before any collision suffix: a code its file
+    brought, else the name the app shows (`column_name`, else the question text —
+    `lib/dataset-column-label.ts::columnDisplayLabel`'s order)."""
+    return (
+        _brought_code(column)
+        or _one_line(column.column_name)
+        or _one_line(column.column_text)
+        or _one_line(column.column_code)
+        or default_column_code(column.sequence_order)
+    )
+
+
+def resolve_variable_headings(columns) -> dict[int, str]:
+    """``{column id: heading}`` for one data sheet, unique IGNORING CASE (SPSS reads
+    variable names case-blind, so ``Age`` and ``AGE`` cannot both arrive).
+
+    - A code the file brought keeps its BARE form — it is kept so a script finds it.
+    - A NAME shared with another column, with a kept code, or with a leading heading
+      takes the column's code in brackets — every column sharing it, so none silently
+      owns the bare name — and only a code the dictionary shows (never a made-up
+      one). A column with no code keeps the bare name if it is free, else takes a
+      counter; so does one whose suffixed heading is still taken.
+    - Decided in IMPORT order (`sequence_order`, then id), so reordering the Data
+      view never changes which twin a heading names.
+    """
+    ordered = sorted(columns, key=lambda c: (c.sequence_order, c.id))
+    brought = {c.id: _brought_code(c) for c in ordered}
+    base = {c.id: brought[c.id] or variable_heading(c) for c in ordered}
+    taken = {h.casefold() for h in _LEADING_HEADINGS}
+    out: dict[int, str] = {}
+
+    def claim(cid: int, heading: str) -> None:
+        candidate, n = heading, 2
+        while candidate.casefold() in taken:
+            candidate, n = f"{heading} ({n})", n + 1
+        taken.add(candidate.casefold())
+        out[cid] = candidate
+
+    for c in ordered:  # kept codes first, bare
+        if brought[c.id]:
+            claim(c.id, base[c.id])
+    names = Counter(base[c.id].casefold() for c in ordered if not brought[c.id])
+    for c in ordered:
+        if brought[c.id]:
+            continue
+        heading = base[c.id]
+        clashes = names[heading.casefold()] > 1 or heading.casefold() in taken
+        code = _one_line(c.column_code)
+        if clashes and code and code.casefold() != heading.casefold():
+            heading = f"{heading} ({code})"
+        claim(c.id, heading)
+    return out
+
+
 @router.get("/datasets-excel")
 def export_datasets_excel(
     project_id: int,
@@ -957,6 +1076,9 @@ def export_datasets_excel(
     worksheets = []
     # Track data for Data Dictionary sheet
     dict_rows = []
+    # #1779 — every variable's data-sheet heading, for the dictionary and the
+    # metrics sheets, which name a variable the way its sheet heads it.
+    heading_by_column_id: dict[int, str] = {}
 
     # Excel disallows / \ : * ? [ ] in sheet titles (and a 31-char cap).
     _SHEET_INVALID = ("/", "\\", ":", "*", "?", "[", "]")
@@ -979,7 +1101,8 @@ def export_datasets_excel(
         ws.title = _sanitize_sheet_title(dataset.name)
         worksheets.append(ws)
 
-        # Load columns (skip SKIP type), ordered by sequence_order
+        # Load columns (skip SKIP type), in the Data view's order (`Dataset.columns`:
+        # display_order, then sequence_order)
         withheld = withheld_rating_column_ids(db, dataset, scope)  # #1608
         any_withheld = any_withheld or bool(withheld)
         withheld_all |= withheld  # #1615 — the metrics below read these too
@@ -998,13 +1121,31 @@ def export_datasets_excel(
         # Each entry: (header_text, is_recode, column, recode_definition_or_None)
         col_defs = []
         # Leading columns
-        col_defs.append(("Record", False, None, None))
-        col_defs.append(("Participant", False, None, None))
+        for leading in _LEADING_HEADINGS:
+            col_defs.append((leading, False, None, None))
+
+        # #1779 — headed by name (a code the file brought stays), unique on the sheet.
+        headings = resolve_variable_headings(columns)
+        heading_by_column_id.update(headings)
+        taken = {h.casefold() for h in _LEADING_HEADINGS} | {
+            h.casefold() for h in headings.values()
+        }
+
+        def _rule_heading(text: str) -> str:
+            # A rule's column follows its variable's heading — `<heading> [numeric]`
+            # for the primary, `<heading> [<rule name>]` for another. A variable
+            # already holding those exact words keeps them and the rule's takes a
+            # counter (the dictionary's rule rows name the VARIABLE's heading).
+            candidate, n = text, 2
+            while candidate.casefold() in taken:
+                candidate, n = f"{text} ({n})", n + 1
+            taken.add(candidate.casefold())
+            return candidate
 
         for column in columns:
             # Raw value column
-            col_defs.append((column.column_code or f"C{column.sequence_order + 1:03d}",
-                             False, column, None))
+            heading = headings[column.id]
+            col_defs.append((heading, False, column, None))
 
             # Primary recode column (value_numeric)
             primary_def = None
@@ -1015,14 +1156,17 @@ def export_datasets_excel(
                 else:
                     non_primary_defs.append(rd)
 
+            # #1813 (d): each rule column's heading AS WRITTEN (a counter included), for the
+            # dictionary's appended "Rule column heading".
+            rule_heading_by_def: dict[int, str] = {}
             if primary_def:
-                code = column.column_code or f"C{column.sequence_order + 1:03d}"
-                col_defs.append((f"{code} [numeric]", True, column, primary_def))
+                rule_heading_by_def[primary_def.id] = _rule_heading(f"{heading} [numeric]")
+                col_defs.append((rule_heading_by_def[primary_def.id], True, column, primary_def))
 
             # Non-primary recode columns
             for rd in non_primary_defs:
-                code = column.column_code or f"C{column.sequence_order + 1:03d}"
-                col_defs.append((f"{code} [{rd.name}]", True, column, rd))
+                rule_heading_by_def[rd.id] = _rule_heading(f"{heading} [{_one_line(rd.name)}]")
+                col_defs.append((rule_heading_by_def[rd.id], True, column, rd))
 
             # Collect data dictionary rows
             if not primary_def and not non_primary_defs:
@@ -1045,6 +1189,8 @@ def export_datasets_excel(
                     "recode_name": "",
                     "recode_type": "",
                     "mapping": "",
+                    "heading": heading,
+                    "rule_heading": "",
                 })
             else:
                 all_defs = ([primary_def] if primary_def else []) + non_primary_defs
@@ -1074,6 +1220,12 @@ def export_datasets_excel(
                         "recode_name": rd.name + (" (primary)" if rd.is_primary else ""),
                         "recode_type": rd.recode_type.value if hasattr(rd.recode_type, 'value') else str(rd.recode_type),
                         "mapping": mapping_str,
+                        # The VARIABLE's heading (it joins the raw column); its rule's
+                        # column is headed `<heading> [<rule>]` on the sheet — with a
+                        # counter when a variable already holds those words, so that
+                        # heading rides its own column (#1813 (d)).
+                        "heading": heading,
+                        "rule_heading": rule_heading_by_def[rd.id],
                     })
 
         # Write header row. Column codes flow into headers; defang.
@@ -1180,9 +1332,14 @@ def export_datasets_excel(
     # which the single most important interpretive fact about a column — which
     # of its codes are non-answers — was absent, and (since the cells are now
     # blanked to match R) unrecoverable from the data sheet.
+    # #1779: "Data sheet heading" is APPENDED, so no column a script reads by
+    # position moves; it joins each sheet's headings back to their codes.
+    # #1813 (d): "Rule column heading" is appended after it — a rule row's own column on the
+    # data sheet, as written there (a counter when a variable already holds the words, which
+    # the variable's heading cannot join back to); blank on a variable with no rule.
     dict_headers = ["Dataset", "Code", "Column label", "Type", "Scale Labels",
                      "Missing Values", "Source", "Recode Name", "Recode Type",
-                     "Mapping"]
+                     "Mapping", "Data sheet heading", "Rule column heading"]
     for col_idx, header in enumerate(dict_headers, 1):
         cell = ws_dict.cell(row=1, column=col_idx, value=header)
         cell.fill = header_fill
@@ -1200,6 +1357,8 @@ def export_datasets_excel(
         excel_set_safe(ws_dict.cell(row=row_idx, column=8), row_data["recode_name"])
         ws_dict.cell(row=row_idx, column=9, value=row_data["recode_type"])
         excel_set_safe(ws_dict.cell(row=row_idx, column=10), row_data["mapping"])
+        excel_set_safe(ws_dict.cell(row=row_idx, column=11), row_data["heading"])
+        excel_set_safe(ws_dict.cell(row=row_idx, column=12), row_data["rule_heading"])
     # #1615 — a saved metric over a withheld column (its input, a variable group holding
     # one, or a column that decides its groups) was computed over every coder's ratings,
     # and its sheets print the numbers; while blind it is left out with them, and
@@ -1572,12 +1731,12 @@ def export_datasets_excel(
                 grp_col_ids.add(m.grouping_column_id_2)
         grp_col_name_map = {}
         if grp_col_ids:
-            grp_col_rows = (
-                db.query(DatasetColumn.id, DatasetColumn.column_code, DatasetColumn.column_name)
-                .filter(DatasetColumn.id.in_(grp_col_ids))
-                .all()
-            )
-            grp_col_name_map = {cid: (ccode or cname or f"Col {cid}") for cid, ccode, cname in grp_col_rows}
+            # #1779 — the grouping variable is named as its data sheet heads it
+            # (it read the code, `C003`, beside an Input Source named by name).
+            grp_cols = db.query(DatasetColumn).filter(DatasetColumn.id.in_(grp_col_ids)).all()
+            grp_col_name_map = {
+                c.id: heading_by_column_id.get(c.id) or variable_heading(c) for c in grp_cols
+            }
 
         if grouped:
             ws_grouped = wb.create_sheet(safe_sheet_name("Grouped Metrics"))

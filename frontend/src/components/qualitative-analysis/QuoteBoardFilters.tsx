@@ -151,8 +151,9 @@ export default function QuoteBoardFilters({
         </button>
       )}
 
-      {/* Codes section */}
-      {codes.length > 0 && (
+      {/* Codes section. #1758 (AL-26): `codes` are the ones a quote carries, so with none the
+          section goes — unless *Uncoded excerpts* is hidden, which must stay undoable here. */}
+      {(codes.length > 0 || hideUncoded) && (
         <div>
           <div className="text-[10px] font-semibold text-mm-text-faint uppercase tracking-wider mb-1.5">Codes</div>
           <div className="space-y-0.5">

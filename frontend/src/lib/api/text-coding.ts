@@ -23,6 +23,9 @@ export interface TextQueryParams {
   /** #844: one page. Omit and the server serves `TEXT_PAGE_SIZE`. */
   limit?: number
   offset?: number
+  /** #1755: By Record — each record's texts arrive together, so a page holds
+   * whole records (under a seed, in the order the shuffle first reaches them). */
+  group_by_record?: boolean
 }
 
 export interface TextCodingResponse {

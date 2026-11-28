@@ -144,6 +144,10 @@ export default function SourceListToolbar({
                 </button>
               )}
             </div>
+            {/* #1761 LP-1: one source has nothing to sort — only the search shows.
+                `count` is the WHOLE list's length on all four pages, so a search
+                that matches one keeps the sort: the choice outlives the search. */}
+            {count >= 2 && (
             <Select
               value={choiceValue({ key: sortBy, dir: sortDir })}
               onValueChange={(v) => {
@@ -159,10 +163,13 @@ export default function SourceListToolbar({
               </SelectTrigger>
               <SelectContent>
                 {sortChoices.map(c => (
-                  <SelectItem key={choiceValue(c)} value={choiceValue(c)}>{c.label}</SelectItem>
+                  <SelectItem key={choiceValue(c)} value={choiceValue(c)} disabled={c.disabledReason !== undefined}>
+                    {c.disabledReason ? `${c.label} (${c.disabledReason})` : c.label}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            )}
           </>
         )}
         {actions}

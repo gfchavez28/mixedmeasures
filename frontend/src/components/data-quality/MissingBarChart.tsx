@@ -79,6 +79,7 @@ export default function MissingBarChart({ variables, sortBy = 'pct_missing' }: M
         />
         <YAxis
           type="category"
+          interval={0} // #1734: name every variable; 28 px rows fit an 11 px label
           dataKey="name"
           width={140}
           tick={{ fontSize: 11, fill: textColor }}

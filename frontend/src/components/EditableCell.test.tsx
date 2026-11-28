@@ -501,4 +501,29 @@ describe('#914 — every cell editor names the variable it edits', () => {
     renderEditor({ column_type: 'nominal', column_name: 'dept' })
     expect(screen.getByRole('textbox', { name: 'Edit dept' })).toBeTruthy()
   })
+
+  /**
+   * #1796: the binary editor offered a fixed Yes / No. After *Value labels*
+   * renames the two answers (0 = Absent, 1 = Present) the column's rule numbers
+   * only those words, so choosing the offered "Yes" stored no number. It offers
+   * the column's own labels now, and Yes / No only for a column that has none.
+   */
+  const offered = () =>
+    screen.getAllByRole('option').map(o => o.textContent).filter(t => t !== '—')
+
+  it('binary → offers the variable’s own labels after they are renamed', () => {
+    renderEditor({ column_type: 'binary', scale_labels: ['Absent', 'Present'], scale_values: [0, 1] })
+    expect(offered()).toEqual(['Absent', 'Present'])
+  })
+
+  it('binary → offers Yes / No for a variable with no labels', () => {
+    renderEditor({ column_type: 'binary', scale_labels: null })
+    expect(offered()).toEqual(['Yes', 'No'])
+  })
+
+  it('binary → a code no label covers is still offered', () => {
+    // Only 1 = Present declared: 0 must stay choosable (the 11-26c review).
+    renderEditor({ column_type: 'binary', scale_labels: ['Present'], scale_values: [1] })
+    expect(offered()).toEqual(['Present', '0'])
+  })
 })

@@ -76,8 +76,9 @@ interface QuoteBoardViewProps {
   focusedCodeId?: number | null
   onSendToCanvas?: (excerptId: number, canvasId: number, canvasName: string) => void
   onSendToNewCanvas?: (excerptId: number, canvasName: string) => void
-  /** #1531 D99 — blind mode's CLAIM (`useBlindMode().blind`): drives the one notice. The SCOPE
-   *  (the act) arrives in `filterParams.coder_ids`, built by the page from `withholding`. */
+  /** #1531 D99 — blind mode's CLAIM (`useBlindMode().blind`, false under Consensus since #1758):
+   *  drives the one notice. The SCOPE (the act) arrives in `filterParams` — `coder_ids` the page's
+   *  effective scope (the viewer while withholding, else its coder filter) and `layer_scope`. */
   blind: boolean
   /** The roster has answered (or the coder revealed): the read is server-scoped by the blind
    *  state, so the fallback query waits for it as the page's does (#964). */
@@ -316,8 +317,9 @@ function exportCsv(excerpts: QuotedExcerptItem[], scope: string | null) {
   })
   // CRLF + BOM per lib/csv.ts — the two deviations this writer carried since it
   // was written (Excel needs the BOM to read UTF-8 names correctly).
-  // #1531 D97: while blind the *codes* and *categories* columns are the viewer's own, and the
-  // file says so on its first line — the analysis files' convention (`frequencyFileScope`).
+  // #1531 D97: while blind the *codes* and *categories* columns are the viewer's own — since
+  // #1758 the board's layer and coder filter decide them too — and the file says so on its first
+  // line, the analysis files' convention (`frequencyFileScope`).
   // Nothing reads this file back, so a line above the header breaks no reader.
   const csv = [...(scope ? [escapeCsvField(scope)] : []), headers.join(','), ...rows].join('\r\n')
   const blob = new Blob([UTF8_BOM + csv], { type: 'text/csv;charset=utf-8;' })

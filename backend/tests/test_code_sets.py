@@ -1705,19 +1705,23 @@ class TestPortability:
         import app.services.project_portability as pp
 
         source = _pathlib.Path(pp.__file__).read_text(encoding="utf-8")
-        # The blanked set is an inline tuple in `import_project`, not a named
-        # constant, so this reads the block rather than importing one. ⚠️ The
-        # self-check first: a scan whose anchor has moved passes by finding
-        # nothing, which is the failure mode a guard must not have.
+        # Since #1813 (a) the blanked set is a named constant, `MERGE_BLANKED_KEYS`, which
+        # `blank_for_merge` empties (validate's refusal reads the same list). ⚠️ The
+        # self-check first: the merge block must still CALL it, or the constant is a list
+        # nothing applies — a scan whose anchor moved passes by finding nothing.
         assert 'if import_mode == "merge":' in source, "the merge block moved"
-        block = source.split('if import_mode == "merge":', 1)[1].split(":\n", 1)[0]
-        assert '"code_equivalence_groups"' in block, (
-            "the anchor no longer covers the blanked keys — this scan is blind"
+        block = source.split('if import_mode == "merge":', 1)[1].split("\n\n", 1)[0]
+        assert "blank_for_merge(data)" in block, "the merge no longer blanks through blank_for_merge"
+        assert "code_equivalence_groups" in pp.MERGE_BLANKED_KEYS, (
+            "the blanked list lost a key it always held — read it before trusting this scan"
         )
-        assert '"code_sets"' in block, (
+        assert "code_sets" in pp.MERGE_BLANKED_KEYS, (
             "a merge must blank `code_sets`, or a colleague's codebook STRUCTURE "
             "is imported as well as their coding"
         )
+        data = {"code_sets": [{"name": "x"}]}
+        pp.blank_for_merge(data)
+        assert data["code_sets"] == []
 
     @pytest.mark.parametrize("action", ["new", "link"])
     def test_a_DIVERGENT_set_member_arrives_in_NO_set_through_a_merge(self, db_session, tmp_path, action):

@@ -1,6 +1,6 @@
 /**
  * Joint display slice 2, round-2 combine (Q1): the PAGE hosts every display dialog (D213) — the
- * case view (r5-2) beside the builder and the pin picker. Each request kind opens its own dialog
+ * case view (r5-2) and the guided flow (r6-3) beside the builder and the pin picker. Each request kind opens its own dialog
  * and no other. The dialogs themselves are tested in their own files; here they are markers.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import '@testing-library/jest-dom/vitest'
 vi.mock('./CaseView', () => ({ default: (p: { rowKey: string }) => <div>case view for {p.rowKey}</div> }))
 vi.mock('./JointDisplayBuilder', () => ({ default: () => <div>the builder</div> }))
 vi.mock('./PinPicker', () => ({ default: () => <div>the pin picker</div> }))
+vi.mock('./GuidedFlow', () => ({ default: (p: { displayKey: string }) => <div>guided flow for {p.displayKey}</div> }))
 
 import DisplayDialogHost from './DisplayDialogHost'
 import { useDisplayDialogs, type DisplayDialogRequest } from './display-store'
@@ -34,6 +35,20 @@ describe('the page hosts each display dialog (Q1, D213)', () => {
     expect(screen.queryByText('case view for r1')).toBeNull()
     fireEvent.click(screen.getByText('open'))
     expect(screen.getByText('case view for r1')).toBeInTheDocument()
+    expect(screen.queryByText('the builder')).toBeNull()
+    expect(screen.queryByText(/guided flow for/)).toBeNull()
+  })
+
+  it('a guided request opens the guided flow (r6-3), and nothing else', () => {
+    render(
+      <DisplayDialogHost projectId={1}>
+        <Opener request={{ kind: 'guided', displayKey: 'k', display, scope: displayCoderScope(false, 1), scopeReady: true, self: 1, withholding: false, coderName: () => null }} />
+      </DisplayDialogHost>,
+    )
+    expect(screen.queryByText('guided flow for k')).toBeNull()
+    fireEvent.click(screen.getByText('open'))
+    expect(screen.getByText('guided flow for k')).toBeInTheDocument()
+    expect(screen.queryByText(/case view for/)).toBeNull()
     expect(screen.queryByText('the builder')).toBeNull()
   })
 })

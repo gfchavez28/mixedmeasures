@@ -73,6 +73,8 @@ AREAS: dict[str, tuple[str, ...]] = {
     "backend": (
         "backend/**",
         "frontend/src/**",              # 21 test files read the client's mirrors; two scan all of src
+        "frontend/public/examples/**",  # test_example_project_1771 imports the shipped worked
+                                        #   example on every run (#1771)
         "frontend/package.json",        # test_version_agreement: the nine version sites, which include
         "frontend/package-lock.json",   #   both lockfiles' own version fields and CITATION.cff
         "electron/*.js",                # test_backup_snapshot, test_startup_fatal read the shell's modules
@@ -80,6 +82,8 @@ AREAS: dict[str, tuple[str, ...]] = {
         "electron/package-lock.json",
         "CHANGELOG.md",                 # test_version_agreement
         "CITATION.cff",
+        "docker-compose.yml",           # test_docker_compose_loopback_1740: its port stays on
+                                        #   this computer (#1740)
         ".github/workflows/**",         # test_r_oracle_availability reads ci.yml and release.yml by a
                                         # name the scan cannot see (a loop variable), so the folder
     ),
@@ -96,6 +100,8 @@ AREAS: dict[str, tuple[str, ...]] = {
     "electron": (
         "electron/**",
         ".github/workflows/**",         # build-config.test.js reads every workflow file
+        "SECURITY.md",                  # key-manager.test.js: no text promises a recovery-key
+                                        #   import while none exists (#1120)
     ),
 }
 
@@ -733,7 +739,7 @@ def self_test() -> int:
 
     # check_workflow: a job that would skip on a crashed plan must be reported.
     minimal = ["backend/**", "frontend/**", "electron/**", ".github/workflows/**", ".github/scripts/ci-areas.py",
-               "CHANGELOG.md", "CITATION.cff"]
+               "CHANGELOG.md", "CITATION.cff", "SECURITY.md", "docker-compose.yml"]
     wf = ("on:\n  push:\n    branches: [main]\n    paths:\n" + "".join(f"      - '{p}'\n" for p in minimal)
           + "  pull_request:\n    paths:\n" + "".join(f"      - '{p}'  # why\n" for p in minimal)
           + "jobs:\n  plan:\n    if: ${{ !(github.event.repository.private && github.event_name == 'push') }}\n"

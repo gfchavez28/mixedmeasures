@@ -43,10 +43,14 @@ from app.models.observation import Observation
 from app.models.speaker import Speaker
 from app.routers.excerpts import list_quoted_excerpts
 from app.routers.helpers import visible_segment_filter
+from app.services.coding_layers import layer_scope_filter
 
 PID = 15390
 DEPTH = 50          # expression-tree depth on the test connection (SQLite's own: 1,000)
 SELECTIN_BATCH = 500  # SQLAlchemy's selectinload chunk — the most any statement here may bind
+# #1758: the chips' loader carries the board's layer clause, whose own binds are a CONSTANT
+# (read off the clause, never written down), so a batch binds its 500 ids plus these.
+LAYER_BINDS = max(len(layer_scope_filter(s).compile().params) for s in (None, "consensus", "machine"))
 TURNS = 60          # conversation turns, every one quoted
 PARAS = 30          # document paragraphs, every one quoted
 
@@ -230,7 +234,7 @@ def test_at_the_real_limit_and_no_bind_per_quote(db_session):
     finally:
         event.remove(engine, "before_cursor_execute", _count)
     assert binds, "the listener saw no statement"            # the counter is live
-    assert max(binds) <= SELECTIN_BATCH, max(binds)
+    assert max(binds) <= SELECTIN_BATCH + LAYER_BINDS, max(binds)
     assert resp.total_excerpts == 1100
     assert all(i.context_before == f"t{int(i.text[1:]) - 1}" for i in resp.excerpts)
 

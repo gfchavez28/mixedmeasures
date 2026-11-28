@@ -1,7 +1,10 @@
 import asyncio
 import errno
+import hashlib
+import hmac
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
@@ -119,7 +122,11 @@ async def _auto_backup_turn(settings) -> float:
     short delay, for the same reason. It returned the full interval — including when
     the restore it yielded to then gave up after its drain wait and changed nothing.
     """
-    from .services.backup import AUTO_BACKUP_BUSY_RETRY_SECONDS, DatabaseBusyError
+    from .services.backup import (
+        AUTO_BACKUP_BUSY_RETRY_SECONDS,
+        DatabaseBusyError,
+        DatabaseDamagedError,
+    )
     interval = settings.auto_backup_interval_hours * 3600
     retry = min(interval, AUTO_BACKUP_BUSY_RETRY_SECONDS)
     try:
@@ -143,6 +150,11 @@ async def _auto_backup_turn(settings) -> float:
             e, retry / 60,
         )
         return retry
+    except DatabaseDamagedError as e:
+        # #1738: nothing written, nothing rotated out, and the folder's record makes
+        # Settings and the top bar say so. The FULL interval, not the busy retry:
+        # damage does not clear by waiting, and each check reads the whole database.
+        logger.error("Auto-backup not taken, and no older backup replaced: %s", e)
     except Exception as e:
         logger.warning("Auto-backup failed: %s", e)
     return interval
@@ -265,6 +277,7 @@ def _shutdown_backup():
         SHUTDOWN_BACKUP_BUSY_WAIT_SECONDS,
         SHUTDOWN_BACKUP_MAX_COUNT,
         DatabaseBusyError,
+        DatabaseDamagedError,
         cleanup_old_backups,
         create_backup,
     )
@@ -283,9 +296,12 @@ def _shutdown_backup():
                 logger.warning("Shutdown backup skipped: a restore was still running")
                 return
             try:
-                # #1025: a short wait — the desktop shell kills the backend 5 s
-                # after asking it to stop, and a refused copy is better than one
-                # that silently lacks the session's last work.
+                # #1025: a short wait — the quit waits on this backup, and a refused
+                # copy is better than one that silently lacks the session's last
+                # work. ⚠️ The shell's 5 s kill never fires on macOS or Linux
+                # (#1142), so the backup is not cut short there; it holds the quit,
+                # #1738's check included (`SHUTDOWN_BACKUP_BUSY_WAIT_SECONDS`'
+                # comment, #1812 (c)).
                 info = create_backup(
                     db_path, docs_dir, media_dir, backup_dir, "shutdown",
                     include_video=False,
@@ -299,6 +315,9 @@ def _shutdown_backup():
             logger.info("Shutdown backup completed")
     except DatabaseBusyError as e:
         logger.warning("Shutdown backup not taken: %s", e)
+    except DatabaseDamagedError as e:
+        # #1738: the folder's record carries it to the next launch's screen.
+        logger.error("Shutdown backup not taken, and no older backup replaced: %s", e)
     except Exception as e:
         logger.warning("Shutdown backup failed: %s", e)
 
@@ -431,7 +450,7 @@ _startup_settings = get_settings()
 app = FastAPI(
     title="Mixed Measures",
     description="Mixed-methods research analysis platform",
-    version="1.7.0",
+    version="1.8.0",
     lifespan=lifespan,
     docs_url="/docs" if _startup_settings.enable_api_docs else None,
     redoc_url="/redoc" if _startup_settings.enable_api_docs else None,
@@ -614,7 +633,34 @@ app.add_middleware(SecurityHeadersMiddleware)
 # on the machine can't reach the loopback port and pull the decrypted data the server
 # returns (which would silently void at-rest encryption on shared machines). Inert when
 # the env var is unset — dev `uvicorn` and the test suite set no token.
-app.add_middleware(LoopbackTokenMiddleware, token=os.environ.get("MM_LOOPBACK_TOKEN", ""))
+_LOOPBACK_TOKEN = os.environ.get("MM_LOOPBACK_TOKEN", "")
+app.add_middleware(LoopbackTokenMiddleware, token=_LOOPBACK_TOKEN)
+
+
+# #1743 — the engine PROVES it holds this launch's token before the shell opens its window.
+#
+# The shell checks the saved port is free, then lets it go, and this process binds it only
+# after its whole startup (seconds; up to 30 minutes in a database update). Another program
+# listening there in that gap used to pass the startup probe — any 200 from /health — and get
+# the app window and the token. Now the shell sends a fresh random challenge with each probe
+# and accepts only an answer carrying HMAC-SHA256(token, HEALTH_PROOF_PREFIX + challenge):
+# a program without the token cannot compute it, and the token itself never travels.
+#
+# Hand-mirrored in `electron/backend-process.js` (HEALTH_PROOF_PREFIX, healthProof); both
+# sides are pinned to one fixed vector computed by `openssl`, and
+# `test_health_proof_1743.py` reads the shell's prefix so the two cannot drift.
+HEALTH_PROOF_PREFIX = "mm-health-proof:"
+# The shell sends 16 random bytes as hex. Anything else gets no proof: the engine must never
+# sign words a caller chose freely.
+_HEALTH_CHALLENGE = re.compile(r"[0-9a-f]{32}")
+
+
+def health_proof(token: str, challenge: str) -> str:
+    return hmac.new(
+        token.encode("utf-8"),
+        (HEALTH_PROOF_PREFIX + challenge).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 # Outermost middleware (added last = runs first), so a bad Host is rejected before
 # anything else executes. "testserver" is allowed only on a :memory: database —
@@ -675,11 +721,14 @@ app.include_router(media.router, prefix="/api/projects/{project_id}/conversation
 
 
 @app.get("/health")
-async def health_check():
+async def health_check(challenge: str | None = None):
     import shutil
     from sqlalchemy import text
 
     checks: dict[str, str] = {}
+    # #1743: only with a launch token (the packaged app) and a well-formed challenge.
+    if _LOOPBACK_TOKEN and challenge is not None and _HEALTH_CHALLENGE.fullmatch(challenge):
+        checks["proof"] = health_proof(_LOOPBACK_TOKEN, challenge)
 
     # DB connectivity
     try:

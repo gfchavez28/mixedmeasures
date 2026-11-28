@@ -13,8 +13,9 @@ import { useCallback, useEffect, useState } from 'react'
  *   build whose preload doesn't expose `updates`;
  * - the bridge exists but main registered no handlers (electron-updater failed
  *   to load), so every invoke rejects.
- * An UNSUPPORTED install (dev run, read-only AppImage) is NOT null — it reports
- * `state.supported === false` so the UI can point at the release page (D9).
+ * An UNSUPPORTED install (dev run, Linux not started from its AppImage) is NOT
+ * null — it reports `state.supported === false` so the UI can point at the release
+ * page (D9). A Linux AppImage is supported but `notifyOnly` (#1446).
  */
 export function useDesktopUpdates() {
   const bridge = window.mmDesktop?.updates ?? null

@@ -493,6 +493,24 @@ def canvas_quote_counts(db: Session, project_id: int, *, act: str,
     return counts
 
 
+def clear_record_drift_stamps(doc) -> int:
+    """#1806 — clear the drift stamps' figures in a DELETED section's record, as a withdrawal
+    newer than that delete cleared every live one (`clear_drift_stamps`, D357): ``hash`` and
+    ``cells`` go, ``cleared: "withdrawal"`` says why, the date and scope stay. The record lives
+    only in the page's undo history, which no withdrawal reaches (#1301), so the restore does it.
+
+    Rewrites ``doc`` in place and returns how many it cleared. Fail-closed as the walk: a display
+    it cannot read raises `CanvasScrubError` (the restore asks `holds_canvas_quotes` first, which
+    answers such a display as holding a quote, so the restore is refused before this runs).
+    """
+    stamps = _drift_stamps(doc, where="a deleted section", act=ACT_WITHDRAWAL)
+    for stamp in stamps:
+        for key in _DRIFT_FIGURE_KEYS:
+            stamp.pop(key, None)
+        stamp["cleared"] = DRIFT_CLEARED_BY_WITHDRAWAL
+    return len(stamps)
+
+
 def count_drift_stamps(db: Session, project_id: int, *, act: str,
                        copies: _Copies | None = None) -> int:
     """#1674 D357 — the report's count of the drift stamps a withdrawal will clear: EVERY stamp

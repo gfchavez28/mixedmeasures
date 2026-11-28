@@ -105,6 +105,9 @@ export default function DatasetsListPage() {
     mutationFn: (name: string) => datasetsApi.create(projectId, { name }),
     onSuccess: (ds) => {
       queryClient.invalidateQueries({ queryKey: ['datasets', projectId] })
+      // #1764 OT-3 review: the project's `dataset_count` — the rail's count, and since
+      // OT-3 what the Export dialog's two dataset boxes read — stayed 0 for its 60 s cache.
+      queryClient.invalidateQueries({ queryKey: ['project', projectId] })
       setBlankOpen(false)
       setBlankName('')
       toast.success(`"${ds.name}" created`)
@@ -120,6 +123,7 @@ export default function DatasetsListPage() {
     onSuccess: (ds) => {
       queryClient.invalidateQueries({ queryKey: ['datasets', projectId] })
       queryClient.invalidateQueries({ queryKey: ['project-summary', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['project', projectId] })  // #1764 OT-3 review
       navigate(`/projects/${projectId}/datasets/${ds.id}`)
     },
     onError: (err: Error) => toast.error(

@@ -460,3 +460,118 @@ class TestFiltersMovedIntoSql:
 
         assert res.total_texts == 2  # both columns, one record
         assert res.total_rows == 1
+
+
+class TestGroupByRecord1755:
+    """#1755 — By Record pages by RECORD: a record's texts arrive together.
+
+    The By Record view derives its records from the texts loaded so far. Under
+    the default column-major order a page of 200 held the FIRST question's
+    answers for 200 records, so with two questions every card showed one answer,
+    the count read "1 of 200" over 260 records, and the rest never appeared
+    until every page of the first question had loaded (measured on a copy, the
+    2026-11-22 controls round). `group_by_record` orders the page so each
+    record's texts are contiguous — and under the saved shuffle keeps the
+    records in the order they FIRST APPEAR in it, so a review order already
+    worked through is the same order of records (§4 of
+    `text-coding-read-path.md`).
+    """
+
+    BOTH = f"{COL_A},{COL_B}"
+
+    @staticmethod
+    def _row(vid: int) -> int:
+        # 910000+i and 920000+i both belong to row 91000+i (the fixture's rule).
+        return 91000 + vid % 10000
+
+    def _assert_records_contiguous(self, ids, row_of):
+        seen, last = set(), None
+        for vid in ids:
+            row = row_of(vid)
+            if row != last:
+                assert row not in seen, f"record {row} came back after another record"
+                seen.add(row)
+                last = row
+
+    def test_the_default_order_splits_a_record_across_the_walk(self, corpus):
+        """Discrimination: column-major interleaves records, so the grouping
+        assertions below could fail."""
+        ids = _walk_pages(corpus, page_size=17, column_ids=self.BOTH)
+        with pytest.raises(AssertionError):
+            self._assert_records_contiguous(ids, self._row)
+
+    def test_grouped_pages_keep_each_records_texts_together(self, corpus):
+        ids = _walk_pages(corpus, page_size=17, column_ids=self.BOTH, group_by_record=True)
+
+        assert len(ids) == len(set(ids)) == len(SUBSTANTIVE) + N_ROWS
+        self._assert_records_contiguous(ids, self._row)
+        rows = list(dict.fromkeys(self._row(v) for v in ids))
+        assert rows == sorted(rows), "records are not in identifier order"
+
+    def test_grouping_moves_no_total(self, corpus):
+        plain = _call(corpus, column_ids=self.BOTH)
+        grouped = _call(corpus, column_ids=self.BOTH, group_by_record=True)
+        for f in ("total_texts", "non_empty_texts", "coded_texts", "total_rows", "coded_rows"):
+            assert getattr(grouped, f) == getattr(plain, f), f
+
+    def test_a_grouped_shuffle_keeps_the_records_first_appearance_order(self, corpus):
+        shuffled = _walk_pages(corpus, page_size=23, column_ids=self.BOTH, random_seed=4242)
+        grouped = _walk_pages(corpus, page_size=23, column_ids=self.BOTH, random_seed=4242,
+                              group_by_record=True)
+
+        assert sorted(grouped) == sorted(shuffled)
+        self._assert_records_contiguous(grouped, self._row)
+        # Records in the order the plain shuffle first reaches them…
+        assert list(dict.fromkeys(self._row(v) for v in grouped)) == \
+            list(dict.fromkeys(self._row(v) for v in shuffled))
+        # …and within a record, its texts in the shuffle's own order.
+        position = {v: n for n, v in enumerate(shuffled)}
+        for row in {self._row(v) for v in grouped}:
+            mine = [v for v in grouped if self._row(v) == row]
+            assert mine == sorted(mine, key=position.__getitem__)
+
+    def test_a_grouped_shuffle_is_still_a_shuffle(self, corpus):
+        grouped = _walk_pages(corpus, page_size=50, column_ids=self.BOTH, random_seed=99999,
+                              group_by_record=True)
+        plain = _walk_pages(corpus, page_size=50, column_ids=self.BOTH, group_by_record=True)
+        assert grouped != plain
+
+    NOID_DATASET = 9150
+    NOID_A = 9151
+    NOID_B = 9152
+
+    @pytest.fixture
+    def no_identifiers(self, corpus):
+        """Two questions over records with NO identifier — every row ties on it,
+        so only the row's own id can keep a record's texts together."""
+        db = corpus
+        db.add(Dataset(id=self.NOID_DATASET, project_id=PROJECT, name="No IDs, two questions"))
+        for col, seq in ((self.NOID_A, 0), (self.NOID_B, 1)):
+            db.add(DatasetColumn(
+                id=col, dataset_id=self.NOID_DATASET, column_code=f"N{seq}", column_name=f"N{seq}",
+                column_text=f"No id {seq}", column_type=ColumnType.OPEN_TEXT,
+                sequence_order=seq, display_order=seq,
+            ))
+        db.flush()
+        for i in range(40):
+            db.add(DatasetRow(id=95000 + i, dataset_id=self.NOID_DATASET, row_identifier=None))
+            db.add(DatasetValue(id=950000 + i, row_id=95000 + i, column_id=self.NOID_A,
+                                value_text=f"first {i}"))
+            db.add(DatasetValue(id=960000 + i, row_id=95000 + i, column_id=self.NOID_B,
+                                value_text=f"second {i}"))
+        db.flush()
+        return db
+
+    def test_records_with_no_identifier_still_group(self, no_identifiers):
+        ids = _walk_pages(no_identifiers, page_size=7, group_by_record=True,
+                          column_ids=f"{self.NOID_A},{self.NOID_B}")
+        assert len(ids) == len(set(ids)) == 80
+        self._assert_records_contiguous(ids, lambda v: 95000 + v % 10000)
+
+    def test_the_grouped_ordering_ends_in_a_unique_key_and_groups_by_row(self):
+        for sort_by in ("column_asc", "column_desc", "record_asc", "record_desc"):
+            clauses = [str(c) for c in _text_order_clauses(sort_by, group_by_record=True)]
+            assert "dataset_values.id" in clauses[-1], sort_by
+            row = next(n for n, c in enumerate(clauses) if "dataset_rows.id" in c)
+            seq = next(n for n, c in enumerate(clauses) if "sequence_order" in c)
+            assert row < seq, f"{sort_by}: the row must be decided before the column"

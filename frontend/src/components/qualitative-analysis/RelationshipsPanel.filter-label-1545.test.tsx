@@ -1,5 +1,5 @@
 /**
- * #1545 (1.6.0) — the comparison view's own *Export CSV* hands the route the panel's description
+ * #1545 (1.6.0) — the comparison view's own *Comparison CSV* (*Export CSV* until #1758) hands the route the panel's description
  * of the chosen filter values (`participant_filter_label`) beside the ids, so the file's scope line
  * names them; with no filter it sends neither. The page's *Exports* doors:
  * `pages/QualitativeAnalysisView.filter-files-1545.test.tsx`. Harness: the #1323 door test's.
@@ -44,7 +44,8 @@ function exportWith(participantIds: number[], participantFilterLabel: string | u
       />
     </MemoryRouter>,
   )
-  fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+  // #1758 (AL-16): named for its file.
+  fireEvent.click(screen.getByRole('button', { name: 'Comparison CSV' }))
   expect(csv).toHaveBeenCalledTimes(1)
   return csv.mock.calls[0][1] as Record<string, string>
 }

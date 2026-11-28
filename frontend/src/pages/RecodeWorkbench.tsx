@@ -4,6 +4,7 @@ import { FOCUS_RING, SELECTED_ROW, SELECTED_SEGMENT, SELECTED_TINT } from '@/lib
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { toast } from 'sonner'
+import { reportsItsOwnFailure } from '@/lib/query-client'
 import { Star, WandSparkles, Copy, Plus, Trash2, ArrowUpDown, ChevronDown, ChevronRight, Link2, TriangleAlert, Undo2, Redo2, LoaderCircle } from 'lucide-react'
 import { useElapsedSeconds } from '@/hooks/useElapsedSeconds'
 import { ANNOUNCE_EVERY_SECONDS, elapsedOnlyNote, stillWorkingMessage } from '@/lib/elapsed-progress'
@@ -35,6 +36,7 @@ import { useDeriveVariable } from '@/hooks/useDeriveVariable'
 import { useDeleteVariable } from '@/hooks/useDeleteVariable'
 import { useRecomputeColumn } from '@/hooks/useRecomputeColumn'
 import { useBulkTypeChange } from '@/hooks/useBulkTypeChange'
+import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
 import { DeleteVariableDialog } from '@/components/DeleteVariableDialog'
 import { ValueFrequenciesPanel } from '@/components/ValueFrequenciesPanel'
 import RekeyDefinitionsDialog from '@/components/RekeyDefinitionsDialog'
@@ -43,12 +45,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { COLUMN_TYPES, TYPE_BADGE_CLASSES } from '@/lib/dataset-constants'
+import { typeFilterOptions, variableListEmptyText } from '@/lib/variable-type-filter'
 import { listboxKeyIntent } from '@/lib/listbox-keys'
 import { TypeBadge } from '@/components/TypeBadge'
 import { CopyToDialog } from '@/components/CopyToDialog'
 import { CopyToEquivalentsDialog } from '@/components/CopyToEquivalentsDialog'
 import { compareValueLabels } from '@/lib/chart-data'
-import { reflectReverseValue, recodeMappingPayload } from '@/lib/recode-utils'
+import { flipBlockedReason, reflectReverseValue, recodeMappingPayload } from '@/lib/recode-utils'
+import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import RecodeRangeRows from '@/components/RecodeRangeRows'
 import {
   buildRangePayload,
@@ -167,7 +171,8 @@ export function getSeedBasis(
 
 // ── Scale Map Editor ─────────────────────────────────────────────────────────
 
-function ScaleMapEditor({
+/** Exported for its tests (#1762 DW-7's Flip wiring); mounted by the rule card and the new-rule form. */
+export function ScaleMapEditor({
   mapping,
   excludeValues,
   onChange,
@@ -214,17 +219,22 @@ function ScaleMapEditor({
     }
   }
 
+  const flipReason = flipBlockedReason(mapping, excludeValues)
   const handleFlip = () => {
     const numericEntries = entries.filter(([label]) => !excludeValues.includes(label))
-    const values = numericEntries.map(([, v]) => Number(v))
+    // A value that is not a number keeps its value, as an excluded one does — and counts for
+    // neither end, which is `flipBlockedReason`'s reading: `Number('x')` is NaN, and Math.max
+    // over a NaN made EVERY flipped value NaN (#1762's review; it predates the gate).
+    const values = numericEntries.map(([, v]) => Number(v)).filter(Number.isFinite)
     const max = Math.max(...values)
     const min = Math.min(...values)
     const flipped: Record<string, number | string> = {}
     for (const [label, val] of entries) {
-      if (excludeValues.includes(label)) {
+      const n = Number(val)
+      if (excludeValues.includes(label) || !Number.isFinite(n)) {
         flipped[label] = val
       } else {
-        flipped[label] = max + min - Number(val)
+        flipped[label] = max + min - n
       }
     }
     onChange(flipped, excludeValues)
@@ -248,9 +258,22 @@ function ScaleMapEditor({
     <div>
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs text-mm-text-muted font-medium">Mapping</span>
-        <Button variant="outline" size="sm" onClick={handleFlip} className="text-xs h-7">
-          <ArrowUpDown className="w-3 h-3 mr-1" />
-          Flip Values
+        {/* #1762 (DW-7) — offered, and SAYS why, where it cannot act: the mapping's own
+            values are the state, and the researcher can change them right here. */}
+        <Button
+          variant="outline"
+          size="sm"
+          className={`text-xs h-7 ${MODE_DISABLED_CLASS}`}
+          {...modeDisabledProps<HTMLButtonElement>({
+            label: 'Flip Values',
+            blockedReason: flipReason,
+            onActivate: handleFlip,
+          })}
+        >
+          <ArrowUpDown className="w-3 h-3 mr-1" aria-hidden="true" />
+          {/* The hover words sit on the label, not the button: a `title` beside the
+              button's `aria-label` becomes its description and repeats the name. */}
+          <span title={flipReason ? `Flip Values: ${flipReason}` : undefined}>Flip Values</span>
         </Button>
       </div>
       <table className="w-full text-sm border-collapse">
@@ -1025,6 +1048,10 @@ export function NewDefinitionForm({
    * changes what a control announces and nothing about what it does.
    */
   const seedKnown = seedLoad.status === 'ready'
+  // #1762 (DW-6) — a Scale Map or Category Group over a variable with no answer to map: no
+  // response row and no band editor can render (both live in the preview, which needs a
+  // response), so a created rule could only be empty. Decided once the seed has answered.
+  const nothingToMap = seedKnown && labels.length === 0 && (type === 'scale_map' || type === 'category_group')
 
   // Rebuild draft mapping when type, source, or label inputs change
   /* eslint-disable react-hooks/set-state-in-effect -- rebuild draft mapping from recode type/source */
@@ -1221,9 +1248,15 @@ export function NewDefinitionForm({
               />
             )}
           </div>
-        ) : labels.length === 0 && (type === 'scale_map' || type === 'category_group') ? (
-          <div className="text-xs text-mm-text-muted bg-mm-surface rounded p-3 border border-dashed">
-            No response values found. Use the input below to add labels manually.
+        ) : nothingToMap ? (
+          // #1762 (DW-6) — it said "Use the input below to add labels manually" with no
+          // input on screen, and Create saved a rule mapping nothing (the server has no
+          // minimum). The sentence sits directly before Create, so it is the reason a
+          // reader meets in order.
+          <div className="text-xs text-mm-text-muted bg-mm-surface rounded p-3 border border-dashed" data-testid="nothing-to-map">
+            {(frequenciesData?.total ?? 0) > 0
+              ? 'Every answer to this variable is counted as missing, so there is nothing for a rule to map.'
+              : 'This variable has no answers yet, so there is nothing for a rule to map.'}
           </div>
         ) : labels.length === 0 ? (
           <div className="text-xs text-mm-text-faint bg-mm-surface rounded p-3 border border-dashed">
@@ -1238,6 +1271,7 @@ export function NewDefinitionForm({
             !seedKnown || !name.trim() || isCreating
             || (type === 'reverse' && !sourceDefId)
             || !draftRangeCheck.ok
+            || nothingToMap
           }
           // #963 — a disabled control says why. The seed arm is a TRANSIENT
           // precondition, so it keeps native `disabled` (`lib/mode-disabled.ts`'s
@@ -1248,7 +1282,7 @@ export function NewDefinitionForm({
               ? (seedLoad.status === 'failed'
                 ? 'This variable’s rules and responses could not be loaded'
                 : 'Loading this variable’s rules and responses')
-              : undefined
+              : nothingToMap ? 'There is nothing for a rule to map' : undefined
           }
           className="h-7 text-xs"
         >
@@ -1358,7 +1392,6 @@ export default function RecodeWorkbench() {
   const [detailsColumn, setDetailsColumn] = useState<DatasetColumn | null>(null)
   const [detailsError, setDetailsError] = useState<string | null>(null)
   const [formulaColumn, setFormulaColumn] = useState<DatasetColumn | null>(null)
-  const [formulaError, setFormulaError] = useState<string | null>(null)
 
   // Inline header editing
   const [headerEditing, setHeaderEditing] = useState<'name' | 'text' | null>(null)
@@ -1476,6 +1509,9 @@ export default function RecodeWorkbench() {
       queryClient.invalidateQueries({ queryKey: ['dataset-columns', pid, did] })
       queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, did] })
     },
+    // Every call runs inside an undo entry, and `useHistory` toasts the failure
+    // (undo-history.md: one reporter per failure) — #1776.
+    onError: reportsItsOwnFailure,
   })
 
   const startHeaderEdit = useCallback((field: 'name' | 'text', currentValue: string) => {
@@ -1565,10 +1601,14 @@ export default function RecodeWorkbench() {
       queryClient.invalidateQueries({ queryKey: ['dataset-columns', pid, did] })
       queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, did] })
       setFormulaColumn(null)
-      setFormulaError(null)
       toast.success('Formula updated')
     },
-    onError: (err: unknown) => setFormulaError(extractApiError(err, 'Failed to update formula')),
+    // #1811 (c) — every call runs through `useHistory` (the save and its undo and redo), whose
+    // toast says a failure in `saveFailureMessage`'s words (the engine's reason, or "did not
+    // answer"). This save also wrote it inline under the dialog through `extractApiError` — the
+    // failure said twice, and a no-answer as the transport's "Failed to fetch". The dialog's live
+    // preview still shows a formula's own errors inline before Save; the dialog stays open.
+    onError: reportsItsOwnFailure,
   })
 
   // #1174 — shared with the Data view, and it refreshes the saved statistics'
@@ -1603,7 +1643,6 @@ export default function RecodeWorkbench() {
 
   const handleEditFormula = useCallback((column: DatasetColumn) => {
     setFormulaColumn(column)
-    setFormulaError(null)
   }, [])
 
   const handleOpenDetails = useCallback((column: DatasetColumn) => {
@@ -1620,6 +1659,29 @@ export default function RecodeWorkbench() {
     if (typeFilter === 'all') return allColumns
     return allColumns.filter(q => q.column_type === typeFilter)
   }, [allColumns, typeFilter])
+
+  // #1762 (DW-4) — the filter offers the types this dataset HAS, each with its count
+  // (`lib/variable-type-filter.ts`, where the rule and its reasons live).
+  const offeredTypes = useMemo(
+    () => typeFilterOptions(allColumns.map(c => c.column_type), typeFilter),
+    [allColumns, typeFilter],
+  )
+  const listEmptyText = columnsKnown
+    ? variableListEmptyText(allColumns.length, filteredColumns.length, typeFilter)
+    : null
+  const filteredIds = useMemo(() => new Set(filteredColumns.map(c => c.id)), [filteredColumns])
+  const allColumnIds = useMemo(() => new Set(allColumns.map(c => c.id)), [allColumns])
+  // #1762 (DW-4) — a variable the filter hides leaves the bulk set (#1766's rule: a
+  // selection holds only what the list shows): *Change* changed the type of variables the
+  // researcher could no longer see.
+  const bulkSelectedIds = useMemo(() => [...bulkSelected], [bulkSelected])
+  useDropHiddenSelection({
+    shownIds: filteredIds,
+    knownIds: allColumnIds,
+    selectedIds: bulkSelectedIds,
+    onSelectionChange: ids => setBulkSelected(new Set(ids)),
+    units: { one: 'variable', many: 'variables' },
+  })
 
   const selectedColumn = allColumns.find(q => q.id === selectedColumnId)
 
@@ -2190,11 +2252,19 @@ export default function RecodeWorkbench() {
               className="w-full h-8 text-sm border rounded px-2 bg-mm-surface text-mm-text border-mm-border-subtle"
             >
               <option value="all">All types</option>
-              {COLUMN_TYPES.map(t => (
-                <option key={t} value={t}>{t}</option>
+              {offeredTypes.map(({ type: t, count }) => (
+                <option key={t} value={t}>{`${t} (${count})`}</option>
               ))}
             </select>
           </div>
+
+          {/* #1762 (DW-4, DW-10) — an empty list says why, once the list has answered:
+              outside the listbox, whose children are options. */}
+          {listEmptyText && (
+            <p className="px-3 py-3 text-xs text-mm-text-muted" data-testid="variable-list-empty">
+              {listEmptyText}
+            </p>
+          )}
 
           {/* Bulk toolbar */}
           {bulkSelected.size > 0 && (
@@ -2333,10 +2403,21 @@ export default function RecodeWorkbench() {
         <div className="flex-grow overflow-y-auto p-4 bg-mm-surface">
           {!selectedColumn ? (
             <div className="text-center text-mm-text-muted mt-12">
-              Select a column from the left panel
+              {/* #1762 (DW-10) — over an empty table this pointed at a list with nothing
+                  in it; the Data view said "This table is empty". */}
+              {columnsKnown && allColumns.length === 0
+                ? 'This table has no variables yet.'
+                : 'Select a column from the left panel'}
             </div>
           ) : (
             <div className="max-w-2xl">
+              {/* #1762 (DW-4) — the pane keeps a variable the type filter now hides; say
+                  so, or the list beside it reads as having lost it. */}
+              {!filteredIds.has(selectedColumn.id) && (
+                <p className="mb-3 text-xs text-mm-text-muted" data-testid="variable-hidden-by-filter">
+                  {`This variable is not in the list: the type filter shows ${typeFilter} variables only.`}
+                </p>
+              )}
               {/* Question header */}
               <div className="mb-6">
                 {headerEditing === 'name' ? (
@@ -2819,7 +2900,7 @@ export default function RecodeWorkbench() {
 
       <ColumnFormDialog
         open={!!formulaColumn}
-        onOpenChange={(o) => { if (!o) { setFormulaColumn(null); setFormulaError(null) } }}
+        onOpenChange={(o) => { if (!o) setFormulaColumn(null) }}
         onSubmit={(data) => {
           if (!formulaColumn) return
           // Undo parity with the Data view, which has recorded this edit since
@@ -2838,7 +2919,8 @@ export default function RecodeWorkbench() {
           })
         }}
         isSubmitting={formulaMutation.isPending}
-        submitError={formulaError}
+        // #1811 (c): a failed save is said by the history toast alone.
+        submitError={null}
         initial={formulaColumn}
         title="Computed variable details"
         mode="computed"

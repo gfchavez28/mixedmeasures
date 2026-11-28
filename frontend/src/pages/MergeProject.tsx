@@ -39,9 +39,11 @@ import {
 } from '@/lib/merge-coder-mapping'
 import {
   defaultCodeDecisions, applyBulkCode, buildCodeMapping, codeDecisionSummary,
-  bestCandidate, combinedLabel, buildMergePlan, MERGE_LINK_BAR,
-  type LocalCodeLite, type MergeReviewRow,
+  bestCandidate, combinedLabel, buildMergePlan, MERGE_LINK_BAR, MERGE_COLLAPSE_BAR,
+  bulkCodeTargets, nameMatchKind, namePercent, BULK_CODE_BLOCKED,
+  type BulkCodeAction, type LocalCodeLite, type MergeReviewRow,
 } from '@/lib/merge-code-mapping'
+import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -781,17 +783,26 @@ export function ConfirmStep(p: ConfirmStepProps) {
 
 // ── Reconcile-codes step (J3-2b) ─────────────────────────────────────────────
 
+/** The bulk toolbar. "Collapse near-exact matches" was "Collapse exact matches",
+ *  over a 95% bar while the row note said "Exact" only from 99% (#1763 IW-16). */
+const BULK_BUTTONS: { action: BulkCodeAction; label: string }[] = [
+  { action: 'new', label: 'Add all as new' },
+  { action: 'collapse', label: 'Collapse near-exact matches' },
+  { action: 'link', label: 'Link close matches' },
+]
+
 interface ReconcileStepProps {
   previews: MergeCodePreview[]
   localCodes: LocalCodeLite[]
   decisions: Record<string, CodeMappingDecision>
   onSetDecision: (uuid: string, d: CodeMappingDecision) => void
-  onBulk: (action: 'new' | 'collapse' | 'link') => void
+  onBulk: (action: BulkCodeAction) => void
   onBack: () => void
   onContinue: () => void
 }
 
-function ReconcileStep(p: ReconcileStepProps) {
+/** Exported for its render test (#1763 IW-15/16), as `ConfirmStep` is. */
+export function ReconcileStep(p: ReconcileStepProps) {
   const summary = codeDecisionSummary(p.decisions)
   const confidentCount = p.previews.filter(pr => bestCandidate(pr)?.confident).length
 
@@ -823,12 +834,40 @@ function ReconcileStep(p: ReconcileStepProps) {
       <div className="flex items-center justify-between flex-wrap gap-2 rounded-md border border-mm-surface-border bg-mm-surface-hover px-3 py-2">
         <span className="text-xs text-mm-text-muted">
           <strong className="text-mm-text">{p.previews.length}</strong> to decide
-          {confidentCount > 0 && <> · <strong className="text-mm-text">{confidentCount}</strong> close name match{confidentCount === 1 ? '' : 'es'}</>}
+          {/* #1763 (review): "close name matches" counted the exact and near-exact
+              rows too, while the row notes now keep "close" for 70–94%. */}
+          {confidentCount > 0 && <> · <strong className="text-mm-text">{confidentCount}</strong> with a name match</>}
         </span>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => p.onBulk('new')}>Add all as new</Button>
-          <Button variant="outline" size="sm" onClick={() => p.onBulk('collapse')}>Collapse exact matches</Button>
-          <Button variant="outline" size="sm" onClick={() => p.onBulk('link')}>Link close matches</Button>
+          {BULK_BUTTONS.map(({ action, label }) => {
+            const blocked = bulkCodeTargets(action, p.previews, p.decisions).length === 0
+            const reason = BULK_CODE_BLOCKED[action]
+            // #1763 IW-15/16: a bulk button that would change no row says so
+            // instead of doing nothing (*Add all as new* on arrival, when every
+            // row already is). The FOCUSABLE arm of `modeDisabledProps`, not a
+            // native `disabled`: pressing one can make its own target set empty,
+            // and Chrome blurs a focused button that becomes disabled (#1407).
+            // The reason is in the NAME for a reader and in a hover title for the
+            // eye — on the aria-hidden text, never the button, whose title Chrome
+            // would expose as a description repeating the name (#1261's rule).
+            return (
+              <Button
+                key={action}
+                variant="outline"
+                size="sm"
+                className={MODE_DISABLED_CLASS}
+                {...modeDisabledProps<HTMLButtonElement>({
+                  label,
+                  blockedReason: blocked ? reason : null,
+                  onActivate: () => p.onBulk(action),
+                })}
+              >
+                <span aria-hidden="true" title={blocked ? `${reason[0].toUpperCase()}${reason.slice(1)}.` : undefined}>
+                  {label}
+                </span>
+              </Button>
+            )
+          })}
         </div>
       </div>
 
@@ -846,7 +885,7 @@ function ReconcileStep(p: ReconcileStepProps) {
               const d = p.decisions[pr.uuid]
               const action = d?.action ?? 'new'
               const best = bestCandidate(pr)
-              const pct = best ? Math.round(best.similarity * 100) : 0
+              const pct = best ? namePercent(best.similarity) : 0
               const target = d && d.action !== 'new' ? d.target_code_id : undefined
               // candidates first (ranked), then the rest of the codebook.
               const candIds = new Set(pr.candidates.map(c => c.code_id))
@@ -868,9 +907,10 @@ function ReconcileStep(p: ReconcileStepProps) {
                           <div className="mt-1.5 inline-flex items-start gap-1 text-xs text-primary">
                             <Sparkles className="w-3.5 h-3.5 flex-none mt-px" aria-hidden="true" />
                             <span>
-                              {pct >= 99
+                              {/* #1763 IW-16: the words the bulk buttons use. */}
+                              {nameMatchKind(best.similarity) === 'exact'
                                 ? <><strong>Exact name match</strong> — your “{best.name}”.</>
-                                : <><strong>Close name match</strong> — your “{best.name}” ({pct}% of characters).</>}
+                                : <><strong>{nameMatchKind(best.similarity) === 'near-exact' ? 'Near-exact' : 'Close'} name match</strong> — your “{best.name}” ({pct}% of characters).</>}
                               {' '}Consider Collapse or Link.
                             </span>
                           </div>
@@ -919,7 +959,7 @@ function ReconcileStep(p: ReconcileStepProps) {
                                 <SelectLabel>Closest by name</SelectLabel>
                                 {pr.candidates.map(c => (
                                   <SelectItem key={c.code_id} value={String(c.code_id)}>
-                                    {c.name} · name {Math.round(c.similarity * 100)}%
+                                    {c.name} · name {namePercent(c.similarity)}%
                                   </SelectItem>
                                 ))}
                               </SelectGroup>
@@ -976,8 +1016,10 @@ function ReconcileStep(p: ReconcileStepProps) {
       <p className="text-xs text-mm-text-muted">
         Match % compares the code <strong>names only</strong> (character similarity) — not how
         or where each code was applied. It's a hint for finding the same concept, never a claim
-        that the coding agrees. Bulk Collapse acts on near-exact names (≥95%, since it removes a
-        code); bulk Link on close names (≥{Math.round(MERGE_LINK_BAR * 100)}%).
+        that the coding agrees. Each bulk button acts on matches at least as close as its name:
+        Collapse on near-exact and exact names (≥{Math.round(MERGE_COLLAPSE_BAR * 100)}%, since it
+        removes a code), Link on every match of {Math.round(MERGE_LINK_BAR * 100)}% or more. Both act
+        only on codes still set to Add as new; <em>Add all as new</em> resets every code.
       </p>
 
       <div className="flex items-center justify-between gap-2 pt-1">

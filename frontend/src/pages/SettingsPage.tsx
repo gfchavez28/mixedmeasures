@@ -31,7 +31,7 @@ import SafetyCopiesSection from '@/components/SafetyCopiesSection'
 import BackupHistorySection from '@/components/BackupHistorySection'
 import RestoreBackupDialog, { type RestoreSource } from '@/components/RestoreBackupDialog'
 import {
-  backupFileRefusal, backupFreshness, backupsAheadSentence, backupTitle, nextBackupPhrase, scheduleSentences,
+  backupFileRefusal, backupFreshness, backupsAheadSentence, backupTitle, checkFailureSentence, nextBackupPhrase, scheduleSentences,
 } from '@/lib/backup-history'
 import { fileLimitLabel } from '@/lib/upload-limits'
 import { resetCoderRoster, ALL_CODERS_QUERY_KEY } from '@/hooks/useCoders'
@@ -45,6 +45,8 @@ import { MMBACKUP_ACCEPT } from '@/lib/mm-formats'
 import { isMachineCoder } from '@/lib/coding-layers'
 import { describeProvenance, editMachineCoderHint } from '@/lib/machine-coder'
 import MachineCoderDialog from '@/components/MachineCoderDialog'
+import { documentTitle } from '@/lib/page-title'
+import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: 'Light', icon: Sun },
@@ -126,6 +128,7 @@ function TextSizeControl() {
 }
 
 export default function SettingsPage() {
+  useDocumentTitle(documentTitle('Settings'))  // #1770
   const { isDark, mode, setTheme, toggleTheme } = useTheme()
 
   return (
@@ -330,10 +333,14 @@ export function SecuritySection() {
               ? 'At-rest encryption is on'
               : 'At-rest encryption is off'}
           </p>
+          {/* #1739: the claim names what it does not cover — a merge or overwrite
+            * leaves a full, unencrypted `.mmproject` safety copy in the backup folder,
+            * kept until deleted. In step with SECURITY.md's *Only the database is
+            * encrypted* and the README's two limits. */}
           <p className="text-sm text-mm-text-muted mt-0.5">
             {encryptionEnabled
-              ? 'Your database is encrypted on this device, with the key held in your operating-system keychain.'
-              : 'Your database is stored unencrypted on this device. Encryption turns on automatically in the installed desktop app when a system keychain is available.'}
+              ? 'Your database is encrypted on this device, with the key held in your operating-system keychain. Imported documents and recordings, and the safety copies taken before a merge or an overwrite, are not encrypted.'
+              :'Your database is stored unencrypted on this device. Encryption turns on automatically in the installed desktop app when a system keychain is available.'}
           </p>
         </div>
       </div>
@@ -368,6 +375,9 @@ export function SecuritySection() {
  * same look `CodeSetPicker` uses for its saving state. */
 const BUSY_BUTTON_CLASS = 'aria-busy:cursor-wait aria-busy:opacity-50'
 
+/** #1764 OT-13 — what the box beside *Download Backup* acts on, in its own words. */
+const INCLUDE_VIDEO_LABEL = 'Include video in the download'
+
 /** Exported for its test (`BackupSection.test.tsx`); the page is its only mount. */
 export function BackupSection() {
   const queryClient = useQueryClient()
@@ -388,6 +398,10 @@ export function BackupSection() {
     queryKey: ['backup-status'],
     queryFn: backupApi.status,
     staleTime: 60_000,
+    // #1738: an automatic backup refused while this page is open is said here. The
+    // TopRail badge — the only other poller, at the same interval — is not mounted
+    // on Settings, which is outside the project layout.
+    refetchInterval: 5 * 60_000,
   })
   const schedule = scheduleSentences(status)
 
@@ -409,6 +423,8 @@ export function BackupSection() {
       // is refused with "try again when that task has finished", and a full disk
       // says to free space. The bare "Failed to create backup" said neither.
       toast.error(serverDetailMessage(err) || 'The backup could not be created.', { duration: 10_000 })
+      // #1738: a refusal can leave a record the status carries — say it now.
+      queryClient.invalidateQueries({ queryKey: ['backup-status'] })
     },
   })
 
@@ -425,6 +441,8 @@ export function BackupSection() {
     onError: (err: Error) => {
       // Held longer than the default: it is a sentence to act on (#1025).
       toast.error(serverDetailMessage(err) || 'The snapshot could not be taken.', { duration: 10_000 })
+      // #1738: a refusal can leave a record the status carries — say it now.
+      queryClient.invalidateQueries({ queryKey: ['backup-status'] })
     },
   })
 
@@ -540,6 +558,14 @@ export function BackupSection() {
 
       {/* Status line — freshness + next-auto */}
       <div className="mb-4" aria-live="polite">
+        {/* #1738: a backup refused because the database failed its check. FIRST, and
+            beside the freshness line rather than instead of it: the earlier backups
+            are what the sentence sends the researcher to. One string, #1067 (c). */}
+        {status?.last_check_failure && (
+          <p className="text-sm font-medium text-amber-600 dark:text-amber-400 mb-1">
+            {checkFailureSentence(status.last_check_failure, status.backup_count)}
+          </p>
+        )}
         {/* #1199: three answers, through `backupFreshness` — "No backups yet" keys on
             the COUNT, because a null time now also means "every backup is dated
             later than this computer's clock", which the list below contradicts. */}
@@ -623,14 +649,17 @@ export function BackupSection() {
         </Button>
 
         {/* Slab 5: downloads default to FULL (video included); the auto
-          * rotation above is always video-less. */}
+          * rotation above is always video-less.
+          * #1764 OT-13: it sits in the row with *Backup now*, which it does not act on,
+          * and its words were "Include video" — only its accessible name said "in the
+          * downloaded backup". The visible words say it now, and name it (the wrapping
+          * label), so the name and the words cannot part again. */}
         <label className="flex items-center gap-1.5 text-xs text-mm-text-secondary cursor-pointer select-none">
           <Checkbox
             checked={includeVideo}
             onCheckedChange={(v) => setIncludeVideo(v === true)}
-            aria-label="Include video recordings in the downloaded backup"
           />
-          Include video
+          {INCLUDE_VIDEO_LABEL}
         </label>
 
         {/* #1162: refuses while EITHER door's check runs (one preview at a time),

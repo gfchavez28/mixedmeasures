@@ -22,8 +22,10 @@ import TimedAnalytics, {
 } from '@/components/qualitative-analysis/TimedAnalytics'
 import type { TimedLens } from '@/lib/timed-analytics'
 import type { ListLoad } from '@/lib/list-status'
+import { Button } from '@/components/ui/button'
 import type { QualValueMode, QualDenominatorMode } from '@/lib/qual-analysis-types'
 import { filterNotAppliedNote } from '@/lib/participant-filter'
+import { activeTickedCount, chartNeedsCodeSelection, saturationCodesNote } from '@/lib/qual-comparison'
 
 function getMetricDescription(
   valueMode: QualValueMode,
@@ -65,9 +67,14 @@ export interface DescriptivesSidebarProps {
   demoFilters: DemographicFilter[]
   onValueModeChange: (mode: QualitativeAnalysisState['valueMode']) => void
   onOrientationChange: (orient: QualitativeAnalysisState['orientation']) => void
+  /**
+   * #1757 AL-6 — the codes (or categories) and sources the figure draws, from its own
+   * answer; `undefined` while it is outstanding. REQUIRED, so the mount decides.
+   */
+  drawnAxis: { codes: number; sources: number } | undefined
 }
 
-export function DescriptivesSidebar({ qa, axisEntities, demoFilters, onValueModeChange, onOrientationChange }: DescriptivesSidebarProps) {
+export function DescriptivesSidebar({ qa, axisEntities, demoFilters, onValueModeChange, onOrientationChange, drawnAxis }: DescriptivesSidebarProps) {
   const [chartOptionsOpen, setChartOptionsOpen] = useState(false)
 
   return (
@@ -114,6 +121,7 @@ export function DescriptivesSidebar({ qa, axisEntities, demoFilters, onValueMode
             onFootnoteChange={qa.setDescFootnote}
             showChartN={qa.showChartN}
             onShowChartNChange={qa.setShowChartN}
+            drawnAxis={drawnAxis}
           />
         </div>
       )}
@@ -129,6 +137,14 @@ export interface DescriptivesContentProps {
   hasQualSelection: boolean
   hasCodeSelection: boolean
   hasSourceSelection: boolean
+  /**
+   * #1767 (F-5) — the one action that fills an empty source selection: every
+   * source the sidebar's mode lists, and the Sources panel opened so the ticks
+   * show. `null` while the source lists are unanswered or the mode lists none
+   * (list-load-state §3: no act on a list before it answers). REQUIRED, so a new
+   * mount decides it.
+   */
+  selectAllSources: { count: number; select: () => void } | null
   conversationSourceCount: number
   descriptivesN: number | null
   sourceFreqData: SourceFrequenciesResponse | undefined
@@ -152,7 +168,7 @@ export interface DescriptivesContentProps {
 export function DescriptivesContent(props: DescriptivesContentProps) {
   const {
     qa, codes,
-    hasQualSelection, hasCodeSelection, hasSourceSelection,
+    hasQualSelection, hasCodeSelection, hasSourceSelection, selectAllSources,
     conversationSourceCount, descriptivesN,
     sourceFreqData, sourceFreqLoading,
     saturationData, saturationLoading,
@@ -161,6 +177,15 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
     timedLens, multiCoder, coderMap,
   } = props
   const notApplied = filterNotAppliedNote(qa.chartType, qa.participantIds.length > 0)
+  // #1758 (AL-3): Saturation counts every code, so it draws once sources are chosen and says
+  // so while the Lens holds fewer codes than it offers; every other chart needs both.
+  const needsCodes = chartNeedsCodeSelection(qa.chartType)
+  const ready = needsCodes ? hasQualSelection : hasSourceSelection
+  const codesMissing = needsCodes && !hasCodeSelection
+  const codesNote = saturationCodesNote(
+    qa.chartType, activeTickedCount(qa.selectedCodeIds, codes), codes.filter(c => c.is_active).length,
+    qa.codeMode === 'categories',
+  )
 
   return (
     <div className="space-y-3">
@@ -181,18 +206,37 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
         </p>
       )}
 
-      {!hasQualSelection ? (
+      {!ready ? (
         <div className="text-center py-16">
           <p className="text-mm-text-muted">
-            {!hasCodeSelection && !hasSourceSelection
+            {codesMissing && !hasSourceSelection
               ? 'No codes or sources selected.'
-              : !hasCodeSelection
+              : codesMissing
                 ? 'No codes selected.'
                 : 'No sources selected.'}
           </p>
-          <p className="text-sm text-mm-text-faint mt-1">
-            Select codes and sources from the sidebar to visualize.
-          </p>
+          {/* #1767 (F-5): the Sources panel starts collapsed at the foot of the
+              sidebar, so "select … from the sidebar" sent a first-time user looking
+              for it. A missing SOURCE selection gets the act itself; the codes are
+              the panel the page opens with, so they keep the sentence. */}
+          {!hasSourceSelection && selectAllSources ? (
+            <div className="mt-3 flex flex-col items-center gap-1.5">
+              <Button size="sm" onClick={selectAllSources.select}>
+                {selectAllSources.count === 1 ? 'Select the 1 source' : `Select all ${selectAllSources.count} sources`}
+              </Button>
+              <p className="text-xs text-mm-text-faint">
+                {/* Drove it with no codes chosen either: the line spoke of sources only. */}
+                {codesMissing ? 'Choose codes in the Lens, and sources under ' : 'Or choose some under '}
+                <span className="font-medium">Sources</span>, at the bottom of the sidebar.
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-mm-text-faint mt-1">
+              {needsCodes
+                ? 'Select codes and sources from the sidebar to visualize.'
+                : 'Select sources from the sidebar to visualize.'}
+            </p>
+          )}
         </div>
       ) : (
       <>
@@ -205,8 +249,15 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
           title={qa.descTitle}
           subtitle={qa.descSubtitle}
           footnote={qa.descFootnote}
-          // The descriptives N counts segments/texts — not this chart's unit.
-          chartN={qa.chartType === 'timeline' ? undefined : descriptivesN ?? undefined}
+          // The descriptives N counts segments/texts — not the timeline's unit.
+          // #1756: nor Saturation's, whose unit is the source it walks — and
+          // `descriptivesN` comes from the source-frequencies query, which is
+          // disabled for Saturation and keyed without the chart type, so there
+          // it is the PREVIOUS chart's cached passage count. Saturation states
+          // its own, from its own answer (none while that is outstanding).
+          chartN={qa.chartType === 'timeline' ? undefined
+            : qa.chartType === 'saturation' ? saturationData?.total_sources
+            : descriptivesN ?? undefined}
           showChartN={qa.showChartN}
         >
         {qa.chartType === 'timeline' ? (
@@ -300,6 +351,12 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
         {notApplied && (
           <p className="text-xs text-mm-text-muted px-1 mt-2" data-testid="filter-not-applied">
             {notApplied}
+          </p>
+        )}
+        {/* #1758 (AL-3): the Lens's codes do not narrow the curve — said, beside the filter's line. */}
+        {codesNote && (
+          <p className="text-xs text-mm-text-muted px-1 mt-2" data-testid="codes-not-applied">
+            {codesNote}
           </p>
         )}
       </div>

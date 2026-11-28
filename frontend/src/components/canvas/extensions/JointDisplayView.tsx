@@ -27,7 +27,7 @@ import { useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
 import { useIsFetching, useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, ListChecks, Pencil, Trash2 } from 'lucide-react'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { useAuth } from '@/lib/auth-context'
 import { useBlindMode } from '@/hooks/useBlindMode'
@@ -49,7 +49,7 @@ import {
   type BaselineScope, type JointDisplay as JointDisplayModel, type JointDisplayRow,
 } from '@/lib/joint-display'
 import {
-  CODED_COUNT_BASIS_TEXT, NOT_SUMMARISABLE_TEXT, OBSERVATION_BASIS_TEXT, OBSERVATION_LINE_TEXT, SURVEY_CELL_BASIS_TEXT, TEXT_CODES_BASIS_TEXT, RATING_BASIS_TEXT, RATING_WITHHELD_TEXT, RATED_LINE_TAG, SERVER_VOCABULARY as V, fitTerm, fitVocabulary,
+  CODED_COUNT_BASIS_TEXT, GUIDED_OPEN_TEXT, NOT_SUMMARISABLE_TEXT, OBSERVATION_BASIS_TEXT, OBSERVATION_LINE_TEXT, SURVEY_CELL_BASIS_TEXT, TEXT_CODES_BASIS_TEXT, RATING_BASIS_TEXT, RATING_WITHHELD_TEXT, RATED_LINE_TAG, SERVER_VOCABULARY as V, fitTerm, fitVocabulary,
   attributionUnusableNote, computeQueueText, inactiveCodeText, notMeasuredText, otherDatasetVariablesText, pinsOutsideGroupsText,
 } from '@/lib/joint-display-vocabulary'
 import {
@@ -62,7 +62,9 @@ import { boundResultIds } from '@/lib/joint-display-results'
 import ConstructDetail, { type FactsState } from '../joint-display/ConstructDetail'
 import ReportView from '../joint-display/ReportView'
 import { formatWrittenDate, todayIso } from '../joint-display/display-helpers'
-import { registerDisplayApplier, useDisplayDialogs, useKeptState } from '../joint-display/display-store'
+import {
+  registerDisplayApplier, storedView, storeView, useDisplayDialogs, useKeptState, viewKeptKey, type DisplayView,
+} from '../joint-display/display-store'
 import { useDisplayResults, type DisplayResultsState } from '../joint-display/useDisplayResults'
 import { useMisfitReads, type MisfitRead } from '../joint-display/useMisfitReads'
 import { misfitReportFacts } from '@/lib/joint-display-cases'
@@ -70,10 +72,9 @@ import { useReportBreakout } from '../joint-display/useReportBreakout'
 import { noCodingNote, noCodingScope, withNoCodingLabel } from '@/lib/coding-completeness'
 import { withheldAttributionColumn, withheldAttributionNote } from '@/lib/blind-rating-columns'
 
-type DisplayView = 'compact' | 'report'
-
-/** D176.3 — remembered in the browser, keyed by the display; per viewer, never in the document. */
-const viewStorageKey = (displayKey: string) => `mm-joint-display-view:${displayKey}`
+// D176.3 — the Compact | Report choice is remembered in the browser, keyed by the display; per
+// viewer, never in the document. The helpers live in `display-store` since joint display slice 2
+// (r6-8: the guided flow's Write-up switches the view through the same key).
 
 /**
  * #1690 (D376) — the open construct's box inside its `colSpan` cell: width 0 so its content adds
@@ -81,22 +82,6 @@ const viewStorageKey = (displayKey: string) => `mm-joint-display-view:${displayK
  * Exported for its technique test; jsdom computes no layout, so the drive is the measurement.
  */
 export const DETAIL_CELL_BOX = 'w-0 min-w-full'
-
-function storedView(displayKey: string): DisplayView {
-  try {
-    return displayKey && localStorage.getItem(viewStorageKey(displayKey)) === 'report' ? 'report' : 'compact'
-  } catch {
-    return 'compact'
-  }
-}
-
-function storeView(displayKey: string, view: DisplayView) {
-  try {
-    if (!displayKey) return
-    if (view === 'report') localStorage.setItem(viewStorageKey(displayKey), 'report')
-    else localStorage.removeItem(viewStorageKey(displayKey))
-  } catch { /* a blocked store keeps the choice for the page's life only */ }
-}
 
 export default function JointDisplayView({ node, updateAttributes, deleteNode, selected, editor, extension }: NodeViewProps) {
   const { projectId } = useProjectLayout()
@@ -173,7 +158,7 @@ export default function JointDisplayView({ node, updateAttributes, deleteNode, s
   const stateScope: string = (extension?.options as { stateScope?: string } | undefined)?.stateScope ?? ''
   const stateKey = stateScope ? `${stateScope}:${displayKey}` : displayKey
   const [open, setOpen] = useKeptState<Set<string>>(`jd-open:${stateKey}`, () => new Set())
-  const [view, setViewKept] = useKeptState<DisplayView>(`jd-view:${stateKey}`, () => storedView(displayKey))
+  const [view, setViewKept] = useKeptState<DisplayView>(viewKeptKey(stateKey), () => storedView(displayKey))
   const setView = useCallback((next: DisplayView) => {
     setViewKept(next)
     if (!stateScope) storeView(displayKey, next)
@@ -270,6 +255,16 @@ export default function JointDisplayView({ node, updateAttributes, deleteNode, s
             )}
             {isEditable && (
               <>
+                {/* Joint display slice 2 (r6-3, D316): the guided flow, hosted by the page (D213) like Edit.
+                    Offered once the view's scope has SETTLED: the request carries the scope as it is
+                    at the press, so a press before blind mode settled asked nothing, ever (2026-11-24e
+                    review). Absence before then makes no claim (`list-load-state.md` §5). */}
+                {canOpenDialogs && scopeReady && (
+                  <button type="button" onClick={() => openDialog({ kind: 'guided', displayKey, display, scope, scopeReady, self, withholding, coderName })}
+                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-xs text-mm-text-muted hover:text-mm-text hover:bg-mm-bg whitespace-nowrap">
+                    <ListChecks className="w-3.5 h-3.5" aria-hidden />{GUIDED_OPEN_TEXT}
+                  </button>
+                )}
                 {canOpenDialogs && (
                   <button type="button" onClick={() => openDialog({ kind: 'edit', displayKey, display })} aria-label="Edit joint display"
                     className="p-1 rounded text-mm-text-muted hover:text-mm-text hover:bg-mm-bg">

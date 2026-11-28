@@ -16,6 +16,16 @@ const RECOVERY_KEY_FILE_NAME = 'mixed-measures-recovery-key.txt'
 const SQLITE_PLAINTEXT_HEADER = Buffer.from('SQLite format 3\x00')
 
 /**
+ * Where a key error sends the researcher for help (#1120, 2026-11-21) — the crash
+ * dialog's own sentence (`fatal-error.js::migrationTimeoutMessage`, and the backend's
+ * `database.py` guidance), word for word, so the dialog never says it two ways.
+ * It replaced "restore from your recovery key": no version can import one yet.
+ */
+const HELP_SENTENCE =
+  'For help, email contact@mixedmeasures.com with this message (Copy details copies ' +
+  'it), but never your recovery key or your database.'
+
+/**
  * Classify the database file at dbFilePath: 'absent' | 'plaintext' | 'encrypted'.
  *
  * A plaintext SQLite file starts with the 16-byte "SQLite format 3\0" header; an
@@ -117,9 +127,14 @@ function resolveKey({ safeStorage, keyFilePath, dbFilePath, fs, randomBytes }) {
     try {
       keyHex = safeStorage.decryptString(fs.readFileSync(keyFilePath))
     } catch (e) {
+      // #1120 (2026-11-21): it said "Restore from your recovery key", and no version
+      // can import one (`importRecoveryKey` has no caller). The help sentence is
+      // `fatal-error.js::migrationTimeoutMessage`'s, word for word.
       const err = new Error(
         'The stored encryption key could not be decrypted (the system keyring may ' +
-        'have changed). Restore from your recovery key to open your data.',
+        'have changed), so your encrypted data cannot be opened. Your data is still on ' +
+        'this computer, unchanged. If you saved a recovery key, keep that file: this ' +
+        'version of Mixed Measures cannot import it yet. ' + HELP_SENTENCE,
       )
       err.code = 'KEY_DECRYPT_FAILED'
       throw err
@@ -155,7 +170,8 @@ function resolveKey({ safeStorage, keyFilePath, dbFilePath, fs, randomBytes }) {
       'This device has an encrypted Mixed Measures database, but its stored ' +
       'encryption key file is missing (it may have been deleted, or the app data ' +
       'was partially restored from another machine). A newly generated key cannot ' +
-      'open the existing data — restore using your recovery key. ' +
+      'open the existing data. If you saved a recovery key, keep that file: this ' +
+      'version of Mixed Measures cannot import it yet. ' + HELP_SENTENCE + ' ' +
       // #1185: it said to move "the database file" aside, which leaves the old
       // projects' documents, recordings and backups where a fresh start reuses them.
       startFreshAdvice(dbFilePath),
@@ -199,9 +215,10 @@ function exportRecoveryKey({ safeStorage, keyFilePath, fs }) {
  * #1120: moving to another computer is a project file's job, not this key's — the
  * encryption plan decided that backups stay on the machine that made them and that
  * `.mmproject` is the way between machines (SECURITY.md says the same). The file
- * used to name a new machine as a reason to keep it. The "import this key when
- * prompted" line stays: the at-startup import that makes it true is 1.5.8's, and a
- * file saved now is read after that.
+ * used to name a new machine as a reason to keep it. It also said "reinstall Mixed
+ * Measures and import this key when prompted", for an at-startup import decided for
+ * 1.5.8 that no release has carried; since 2026-11-21 it says the import does not
+ * exist yet (#1120). Files saved before that keep the old sentence.
  */
 function recoveryKeyFileContents(keyHex) {
   return [
@@ -215,7 +232,9 @@ function recoveryKeyFileContents(keyHex) {
     'Export Project (.mmproject) for each project, then Import Project on the',
     'other computer.',
     '',
-    'To recover: reinstall Mixed Measures and import this key when prompted.',
+    'This version of Mixed Measures cannot import this key yet. Keep the file',
+    'anyway: without it, your encrypted data cannot be opened once the keychain',
+    'is lost. For help, email contact@mixedmeasures.com, but never send this key.',
     '',
     `Recovery key: ${keyHex}`,
     '',

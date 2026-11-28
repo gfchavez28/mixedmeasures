@@ -18,12 +18,15 @@ import {
   computeStackedBarChartN,
   computeFreqBarChartN,
   resolveGroupTextColors,
+  type CategoryOrder,
   type ChartType,
   type ChartFormatting,
   type GroupOrganization,
   type SortOrder,
   shapeHistogramBars,
   describeHistogramBasis,
+  drawsVariableN,
+  isGroupedMetrics,
 } from '@/lib/chart-data'
 import { Button } from '@/components/ui/button'
 import ChartExportWrapper from '@/components/charts/ChartExportWrapper'
@@ -81,7 +84,8 @@ export interface AnalysisChartRendererProps {
 
   // Response/scale options
   hiddenResponseOptions: string[]
-  scaleOrder: 'natural' | 'reversed'
+  /** #1737 — *Category order*; the page passes the EFFECTIVE order (never count order over an ordinal variable). */
+  scaleOrder: CategoryOrder
   hiddenGroupValues: string[]
   groupOrganization: GroupOrganization
   responseLabels: string[]
@@ -186,7 +190,13 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
 
   const exportFilename = chartTitle || 'chart'
 
-  const varyingFootnote = '* Not all records have values for every variable. Per-variable sample sizes shown where they differ.'
+  // #1757 AQ-9: the footnote says per-variable sample sizes are shown only where the
+  // chart draws them — it said so with *Per-variable n* off (the default) and on a
+  // grouped vertical bar, which draws none.
+  const varyingFootnote = '* Not all records have values for every variable.'
+    + (showVariableN !== 'off' && drawsVariableN(chartType, isGroupedMetrics(orderedMetrics))
+      ? ' Per-variable sample sizes shown where they differ.'
+      : '')
 
   // Check if CI data is missing on any selected metrics (need recompute).
   //
@@ -296,7 +306,6 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
     </div>
   ) : null
 
-  const reverseScale = scaleOrder === 'reversed'
   // Compute WCAG-safe group text colors from all group values for consistent coloring
   const allGroupValsForColors = getGroupValues(orderedMetrics)
   const groupTextColors = allGroupValsForColors.length > 0
@@ -304,7 +313,7 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
     : undefined
   const shapeOpts = {
     hiddenLabels: hiddenResponseOptions.length > 0 ? hiddenResponseOptions : undefined,
-    reverseScale: reverseScale || undefined,
+    categoryOrder: scaleOrder !== 'natural' ? scaleOrder : undefined,
     customColors: Object.keys(formatting.customColors).length > 0 ? formatting.customColors : undefined,
     hiddenGroupValues: hiddenGroupValues.length > 0 ? hiddenGroupValues : undefined,
     groupOrganization: groupOrganization !== 'variable-first' ? groupOrganization : undefined,
@@ -338,7 +347,7 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
               chartN={nInfo.chartN}
               formatting={formatting}
               hiddenLabels={shapeOpts.hiddenLabels}
-              reverseScale={reverseScale}
+              categoryOrder={scaleOrder}
               labelMap={activeLabelMap}
               hiddenGroupValues={shapeOpts.hiddenGroupValues}
             />
@@ -685,7 +694,7 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
             metrics={orderedMetrics}
             formatting={formatting}
             labelMap={activeLabelMap}
-            reverseScale={scaleOrder === 'reversed'}
+            categoryOrder={scaleOrder}
             hiddenLabels={hiddenResponseOptions}
             hiddenGroupValues={hiddenGroupValues}
             sortOrder={sortOrder}

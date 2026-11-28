@@ -18,7 +18,7 @@ import type { QualValueMode, QualDenominatorMode, QualSortOrder } from '@/lib/qu
 import type { DataLabelPosition } from '@/lib/chart-data'
 import { compareValueLabels } from '@/lib/chart-data'
 import type { ChartDataRow } from '@/lib/chart-types'
-import { shapeQualBarData, computeCellValue, codedShareAxis, QUAL_GROUP_COLORS } from './qual-chart-data'
+import { shapeQualBarData, computeCellValue, codedShareAxis, orderedDrawnCodes, QUAL_GROUP_COLORS } from './qual-chart-data'
 import { UniversalChartNote } from './UniversalChartNote'
 import { ChartFigure } from '@/components/charts/ChartFigure'
 import { barClickRow, barRowLabel } from '@/components/charts/bar-row-label'
@@ -110,7 +110,9 @@ export default function QualBarChart({
     const groupNames = Array.from(groupNameSet).sort(compareValueLabels)
     if (groupNames.length === 0) return null
 
-    const chartData = axis.drawn.map(code => {
+    // #1757 AL-5: *Sort* orders the codes here too — through the shared code-axis rule.
+    const codes = orderedDrawnCodes(data, valueMode, denominatorMode, sortOrder, customOrder)
+    const chartData = codes.map(code => {
       const entry: ChartDataRow = {
         label: code.name.length > 28 ? code.name.slice(0, 25) + '\u2026' : code.name,
         _fullLabel: code.name,
@@ -143,7 +145,7 @@ export default function QualBarChart({
     })
 
     return { chartData, groupNames }
-  }, [data, axis, groupBy, valueMode, denominatorMode, isPercent])
+  }, [data, groupBy, valueMode, denominatorMode, sortOrder, customOrder, isPercent])
 
   // ── Simple mode data ──
   const simpleChartData = useMemo(() => {
@@ -199,6 +201,7 @@ export default function QualBarChart({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every code; rows are sized for one label each
             dataKey="label"
             width={yAxisWidth}
             tick={{ fontSize: labelFontSize, fill: chartTheme.text }}

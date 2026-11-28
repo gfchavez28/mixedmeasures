@@ -38,7 +38,7 @@ from app.models.project import Project
 from app.models.recode import OutputType, RecodeDefinition, RecodeType
 from app.models.user import User
 from app.routers.export_excel import export_datasets_excel
-from app.routers.export_r import export_r_data
+from app.routers.export_r import _make_r_identifier, export_r_data
 
 PID = 822
 
@@ -74,9 +74,12 @@ def sample_project(db_session):
     db.add(Dataset(id=PID, project_id=PID, name="survey"))
     db.flush()
 
-    # Column codes are already valid R identifiers, so the Excel header
-    # (`column_code`) and the R header (`_make_r_identifier(column_code)`) are
-    # the same string and the two files can be matched column by column.
+    # The two files name a variable differently since #1779: the R CSV by its code
+    # (`_make_r_identifier(column_code)`), the Excel sheet by its NAME unless the
+    # file brought the code. So the columns are paired through the Data
+    # Dictionary (`_paired`), and `age` is numbered by the importer (`C003`) so
+    # that its two names really differ — a fixture whose codes are its names
+    # cannot tell pairing by the dictionary from pairing by equal headers.
     cols = [
         DatasetColumn(id=8221, dataset_id=PID, column_code="pid", column_name="pid",
                       column_text="Participant", column_type=ColumnType.IDENTIFIER,
@@ -89,7 +92,7 @@ def sample_project(db_session):
                       sequence_order=1, display_order=1),
         # NUMERIC with a RANGE rule — the shape a per-row checkbox cannot
         # express (#609), and the one whose sentinel is a plausible number.
-        DatasetColumn(id=8223, dataset_id=PID, column_code="age", column_name="age",
+        DatasetColumn(id=8223, dataset_id=PID, column_code="C003", column_name=None,
                       column_text="Age", column_type=ColumnType.NUMERIC,
                       missing_values=json.dumps([{"lo": -99, "hi": -1}]),
                       sequence_order=2, display_order=2),
@@ -157,29 +160,49 @@ def _excel_data_grid(wb) -> tuple[list[str], list[list]]:
     return [h for h in rows[0]], [list(r) for r in rows[1:]]
 
 
+def _paired(wb, r_header) -> list[tuple[str, str]]:
+    """[(Excel heading, R column)] for each variable in both files, joined
+    through the Data Dictionary's code (#1779) — never by equal headers."""
+    rows = list(wb["Data Dictionary"].iter_rows(values_only=True))
+    dh = list(rows[0])
+    ci, hi = dh.index("Code"), dh.index("Data sheet heading")
+    code_by_heading = {r[hi]: r[ci] for r in rows[1:] if r[hi]}
+    headers, _ = _excel_data_grid(wb)
+    pairs = []
+    for h in headers:
+        code = code_by_heading.get(h)
+        if code and _make_r_identifier(code) in r_header:
+            pairs.append((h, _make_r_identifier(code)))
+    return pairs
+
+
 class TestTheTwoExportsAgree:
     def test_the_same_cells_are_empty_in_both_files(self, db_session, sample_project):
         user = sample_project
-        headers, grid = _excel_data_grid(_excel_sheets(user, db_session))
+        wb = _excel_sheets(user, db_session)
+        headers, grid = _excel_data_grid(wb)
         r_rows = _r_data_rows(user, db_session)
 
         # Self-check FIRST: a comparison over an empty column set, or over a
         # fixture with nothing missing in it, passes by finding nothing.
-        shared = [h for h in headers if h in (r_rows[0].keys() if r_rows else {})]
-        assert set(shared) >= {"pid", "region", "age", "site"}, \
+        pairs = _paired(wb, r_rows[0].keys() if r_rows else {})
+        assert {r for _, r in pairs} >= {"pid", "region", "c003", "site"}, \
             f"columns did not line up between the two exports: {headers} vs {list(r_rows[0])}"
+        # ...and the pairing really goes through the dictionary: `age` is named
+        # differently in the two files, so equal headers could not have found it.
+        assert ("Age", "c003") in pairs
         assert len(r_rows) == len(ROWS) == len(grid)
 
         disagreements = []
         for i, r_row in enumerate(r_rows):
             excel_row = dict(zip(headers, grid[i]))
-            for col in shared:
-                r_empty = (r_row[col] or "").strip() == ""
-                x_val = excel_row.get(col)
+            for x_col, r_col in pairs:
+                r_empty = (r_row[r_col] or "").strip() == ""
+                x_val = excel_row.get(x_col)
                 x_empty = x_val is None or str(x_val).strip() == ""
                 if r_empty != x_empty:
                     disagreements.append(
-                        f"row {i + 1} {col}: R={'empty' if r_empty else r_row[col]!r} "
+                        f"row {i + 1} {x_col}/{r_col}: R={'empty' if r_empty else r_row[r_col]!r} "
                         f"Excel={'empty' if x_empty else x_val!r}"
                     )
         assert disagreements == [], (
@@ -191,7 +214,7 @@ class TestTheTwoExportsAgree:
         # ...and the fixture really exercised it: at least one cell IS blank.
         blanked = sum(
             1 for i in range(len(grid))
-            for col in ("region", "age", "site")
+            for col in ("region", "Age", "site")
             if str(dict(zip(headers, grid[i])).get(col) or "").strip() == ""
         )
         assert blanked >= 4, f"fixture produced only {blanked} blanked cells"
@@ -233,7 +256,7 @@ class TestTheDictionaryExplainsWhatTheCellsNoLongerSay:
         mi, ci = headers.index("Missing Values"), headers.index("Code")
         by_code = {r[ci]: r[mi] for r in rows[1:]}
         assert by_code["region"] == "98 = Refused; 99 = No answer"
-        assert by_code["age"] == "-99 to -1"
+        assert by_code["C003"] == "-99 to -1"
         # The undeclared column says which state it is in, in the same words the
         # authoring tri-state uses (#609) — not a blank cell, which would be
         # indistinguishable from "nothing is missing".

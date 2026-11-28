@@ -3,12 +3,13 @@ import {
   shapeFrequencyTable,
   isGroupedMetrics,
   getGroupValues,
+  sortGroupValues,
   resolveGroupColors,
   mergeFormatting,
   type FrequencyTableMetric,
 } from '@/lib/chart-data'
 import type { MetricDefinitionResponse } from '@/lib/api'
-import type { ChartFormatting, SortOrder } from '@/lib/chart-data'
+import type { CategoryOrder, ChartFormatting, SortOrder } from '@/lib/chart-data'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 
 /** #1412 — a percentage of nothing is `—`, never `0.0%`; a real 0 prints `0.0%`. */
@@ -20,21 +21,21 @@ interface DetailedFrequencyTableProps {
   metrics: MetricDefinitionResponse[]
   formatting?: Partial<ChartFormatting>
   labelMap?: Map<number, string>
-  reverseScale?: boolean
+  /** #1737 — the order of each table's rows (*Category order*). */
+  categoryOrder?: CategoryOrder
   hiddenLabels?: string[]
   hiddenGroupValues?: string[]
+  /** Orders the variables' tables (upstream) and, under a Group by, the groups (#1750). */
   sortOrder?: SortOrder
 }
 
 function MetricTable({
   metric,
   formatting,
-  showCumulative,
   groupValue,
 }: {
   metric: FrequencyTableMetric
   formatting: ReturnType<typeof mergeFormatting>
-  showCumulative: boolean
   /** The group this table counts, when the tables are grouped (#1466). */
   groupValue?: string
 }) {
@@ -76,12 +77,8 @@ function MetricTable({
           <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Count</th>
           <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Percent</th>
           <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Valid %</th>
-          {showCumulative && (
-            <>
-              <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Cum. #</th>
-              <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Cum. %</th>
-            </>
-          )}
+          <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Cum. #</th>
+          <th scope="col" className="text-right py-1.5 px-2 font-medium text-mm-text-secondary tabular-nums">Cum. %</th>
         </tr>
       </thead>
       <tbody>
@@ -91,12 +88,8 @@ function MetricTable({
             <td className="text-right py-1 px-2 tabular-nums">{row.count}</td>
             <td className="text-right py-1 px-2 tabular-nums">{pct(row.percent)}</td>
             <td className="text-right py-1 px-2 tabular-nums">{pct(row.validPercent)}</td>
-            {showCumulative && (
-              <>
-                <td className="text-right py-1 px-2 tabular-nums">{row.cumulativeCount}</td>
-                <td className="text-right py-1 px-2 tabular-nums">{pct(row.cumulativeValidPercent)}</td>
-              </>
-            )}
+            <td className="text-right py-1 px-2 tabular-nums">{row.cumulativeCount}</td>
+            <td className="text-right py-1 px-2 tabular-nums">{pct(row.cumulativeValidPercent)}</td>
           </tr>
         ))}
       </tbody>
@@ -108,12 +101,8 @@ function MetricTable({
             {metric.totalAll > 0 ? pct((metric.totalValid / metric.totalAll) * 100) : NO_VALUE}
           </td>
           <td className="text-right py-1 px-2 tabular-nums">{noValid ? NO_VALUE : '100.0%'}</td>
-          {showCumulative && (
-            <>
-              <td className="text-right py-1 px-2 tabular-nums">{metric.totalValid}</td>
-              <td className="text-right py-1 px-2 tabular-nums">{noValid ? NO_VALUE : '100.0%'}</td>
-            </>
-          )}
+          <td className="text-right py-1 px-2 tabular-nums">{metric.totalValid}</td>
+          <td className="text-right py-1 px-2 tabular-nums">{noValid ? NO_VALUE : '100.0%'}</td>
         </tr>
         {metric.totalMissing > 0 && (
           <tr className="text-mm-text-faint">
@@ -122,7 +111,7 @@ function MetricTable({
             <td className="text-right py-1 px-2 tabular-nums">
               {metric.totalAll > 0 ? ((metric.totalMissing / metric.totalAll) * 100).toFixed(1) : '0.0'}%
             </td>
-            <td className="text-right py-1 px-2 tabular-nums" colSpan={showCumulative ? 3 : 1}>—</td>
+            <td className="text-right py-1 px-2 tabular-nums" colSpan={3}>—</td>
           </tr>
         )}
         {metric.totalMissing > 0 && (
@@ -130,7 +119,7 @@ function MetricTable({
             <th scope="row" className="text-left py-1 px-2 text-mm-text-secondary">Total</th>
             <td className="text-right py-1 px-2 tabular-nums">{metric.totalAll}</td>
             <td className="text-right py-1 px-2 tabular-nums">100.0%</td>
-            <td className="text-right py-1 px-2 tabular-nums" colSpan={showCumulative ? 3 : 1}>—</td>
+            <td className="text-right py-1 px-2 tabular-nums" colSpan={3}>—</td>
           </tr>
         )}
       </tfoot>
@@ -142,19 +131,23 @@ export default function DetailedFrequencyTable({
   metrics,
   formatting: fmtProp,
   labelMap,
-  reverseScale = false,
+  categoryOrder = 'natural',
   hiddenLabels = [],
   hiddenGroupValues = [],
   sortOrder = 'none',
 }: DetailedFrequencyTableProps) {
   const fmt = mergeFormatting(fmtProp)
-  const showCumulative = sortOrder === 'none' || sortOrder === 'custom'
+  // #1750: the cumulative columns are always shown. They were dropped under any
+  // *Variable sort* but Original or Custom, which reorders the variables' TABLES
+  // and never a table's rows — so the sort removed two columns and moved nothing.
+  // A table's rows follow *Category order*, and the cumulative columns follow them.
 
   const isGrouped = isGroupedMetrics(metrics)
   const allGroupValues = useMemo(() => isGrouped ? getGroupValues(metrics) : [], [isGrouped, metrics])
+  // #1750: under a Group by the sort orders the groups, as on every other chart type.
   const visibleGroupValues = useMemo(
-    () => allGroupValues.filter(gv => !hiddenGroupValues.includes(gv)),
-    [allGroupValues, hiddenGroupValues],
+    () => sortGroupValues(allGroupValues.filter(gv => !hiddenGroupValues.includes(gv)), sortOrder, metrics),
+    [allGroupValues, hiddenGroupValues, sortOrder, metrics],
   )
   const groupColors = useMemo(
     () => isGrouped ? resolveGroupColors(visibleGroupValues, fmt.colorPalette) : {},
@@ -162,9 +155,10 @@ export default function DetailedFrequencyTable({
   )
 
   const shapeOpts = useMemo(() => ({
-    reverseScale: reverseScale || undefined,
+    categoryOrder,
     hiddenLabels: hiddenLabels.length > 0 ? hiddenLabels : undefined,
-  }), [reverseScale, hiddenLabels])
+    hiddenGroupValues,
+  }), [categoryOrder, hiddenLabels, hiddenGroupValues])
 
   // Ungrouped: one call
   const ungroupedTables: FrequencyTableMetric[] = useMemo(() => {
@@ -185,7 +179,7 @@ export default function DetailedFrequencyTable({
     return (
       <div className="space-y-4 p-4" role="region" aria-label="Frequency tables">
         {ungroupedTables.map((q, i) => (
-          <MetricTable key={i} metric={q} formatting={fmt} showCumulative={showCumulative} />
+          <MetricTable key={i} metric={q} formatting={fmt} />
         ))}
       </div>
     )
@@ -204,7 +198,7 @@ export default function DetailedFrequencyTable({
           </div>
           <div className="space-y-4">
             {tables.map((q, i) => (
-              <MetricTable key={i} metric={q} formatting={fmt} showCumulative={showCumulative} groupValue={groupValue} />
+              <MetricTable key={i} metric={q} formatting={fmt} groupValue={groupValue} />
             ))}
           </div>
         </div>

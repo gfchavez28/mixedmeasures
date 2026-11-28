@@ -86,3 +86,30 @@ describe('HorizontalBarChart data labels (#1314)', () => {
     })
   })
 })
+
+describe('#1734 — a fixed size never squeezes the rows', () => {
+  // Every category label is drawn (`interval={0}`), so the chart must be as tall as
+  // its rows: the chart export fixes 36 px a bar, and a survey item's full text wraps
+  // onto several lines. jsdom measures no text, so the HEIGHT is what is asserted.
+  const LONG = 'How confident are you in using the new manipulatives during whole-class instruction when students are working in mixed-ability groups'
+  // TEN rows, so the export's height (10 × 36 = 360) is above the 300 px floor —
+  // with six, the floor alone made the old code pass this test (a mutant survived).
+  const rows: BarDatum[] = Array.from({ length: 10 }, (_, i) => ({ label: `${LONG} (${i + 1})`, value: 10 + i, n: 20 }))
+  const exportHeight = Math.max(300, rows.length * 36)
+
+  it('a caller\'s height below the row rule grows to fit the wrapped labels', () => {
+    expect(exportHeight).toBe(360)
+    const { container } = render(
+      <HorizontalBarChart data={rows} fixedDimensions={{ width: 760, height: exportHeight }} isAnimationActive={false} />,
+    )
+    const svg = container.querySelector('svg.recharts-surface')!
+    expect(Number(svg.getAttribute('height'))).toBeGreaterThan(exportHeight)
+  })
+
+  it('a caller\'s height above it is kept (positive control)', () => {
+    const { container } = render(
+      <HorizontalBarChart data={likertBars([2, 4, 6, 5, 3])} fixedDimensions={{ width: 800, height: 400 }} isAnimationActive={false} />,
+    )
+    expect(container.querySelector('svg.recharts-surface')!.getAttribute('height')).toBe('400')
+  })
+})

@@ -73,6 +73,43 @@ describe('an empty list', () => {
   })
 })
 
+describe('#1761 LP-1 — one source', () => {
+  it('offers the search but no sort: nothing can move', () => {
+    renderToolbar({ count: 1 })
+    expect(screen.getByRole('textbox', { name: 'Search conversations by name' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  })
+
+  it('two sources do get the sort (the positive control)', () => {
+    renderToolbar({ count: 2 })
+    expect(screen.getByRole('combobox', { name: 'Sort conversations' })).toBeInTheDocument()
+  })
+})
+
+describe('#1761 LP-2 — a disabled choice says why', () => {
+  // Radix renders the CHOSEN item's text into the closed trigger, so a disabled choice
+  // still in force is the one state jsdom can read (the open list cannot be driven).
+  const tied: SortChoice[] = [
+    ...DATE_AND_NAME_SORTS,
+    { key: 'progress', dir: 'desc', label: 'Most coded', disabledReason: 'all equal' },
+    { key: 'progress', dir: 'asc', label: 'Least coded', disabledReason: 'all equal' },
+  ]
+
+  it('a tied progress choice still in force reads "Most coded (all equal)"', () => {
+    renderToolbar({ sortChoices: tied, sortBy: 'progress', sortDir: 'desc' })
+    expect(screen.getByRole('combobox', { name: 'Sort conversations' })).toHaveTextContent('Most coded (all equal)')
+  })
+
+  it('an untied one reads its plain label (the positive control)', () => {
+    renderToolbar({
+      sortChoices: tied.map(c => ({ ...c, disabledReason: undefined })), sortBy: 'progress', sortDir: 'desc',
+    })
+    const trigger = screen.getByRole('combobox', { name: 'Sort conversations' })
+    expect(trigger).toHaveTextContent('Most coded')
+    expect(trigger).not.toHaveTextContent('all equal')
+  })
+})
+
 describe('the sort', () => {
   it('is named for its list (#892)', () => {
     renderToolbar({ noun: 'observations' })

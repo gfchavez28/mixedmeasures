@@ -33,8 +33,11 @@ Please include, as far as you can:
 
 ## Supported versions
 
-Security fixes ship in the next release of the current `1.x` line; the desktop app
-updates itself unless that is switched off.
+Security fixes ship in the next release of the current `1.x` line. On Windows and
+macOS the desktop app updates itself unless that is switched off; each update is
+checked against the app's code signature before it installs. The Linux AppImage is
+not signed, so it only tells you that a new version is out: download that version
+from the releases page yourself.
 
 | Version | Supported |
 |---------|-----------|
@@ -85,7 +88,10 @@ window — the same-user limit below.
   insecurely. Development builds run from source use a plaintext database for
   inspectability.
 - **Only the database is encrypted.** The documents and recordings you import are
-  stored beside it as ordinary files.
+  stored beside it as ordinary files. So are the safety copies the app saves in its
+  backup folder before a merge or an overwrite: each is a full, unencrypted project
+  file (`.mmproject`) holding that project's transcripts, participants, codes and
+  memos, and it stays until you delete it in **Settings → Backup & Data**.
 - **It does not defend against your own OS user.** At-rest encryption protects
   against *another* OS account or a copied file — not an attacker already running as
   you. Full-disk encryption (FileVault / BitLocker) is the honest answer there.
@@ -94,10 +100,13 @@ window — the same-user limit below.
   archive are stored unencrypted, and the archive can only be restored on the
   machine that created it (its key lives in that machine's keychain). Treat a
   `.mmbackup` as sensitive and keep it on a trusted machine; full-archive encryption
-  is planned for a future release. A one-time recovery-key export covers keychain loss.
+  is planned for a future release. The one-time recovery-key export (**Settings →
+  Data protection**) saves the key, but this version cannot import it yet, so a lost
+  keychain cannot yet be recovered from inside the app.
 - **Move projects between machines with `.mmproject`, not `.mmbackup`.** The
   `.mmproject` export is a database-agnostic JSON + files bundle and is the supported
-  cross-machine path; it is unaffected by database encryption.
+  cross-machine path. It is not encrypted, so treat an exported project file as you
+  would the data inside it.
 
 **Other known limitations — by design in v1.0 (not vulnerabilities):**
 - **No multi-tenant isolation guarantees.** The tool is single-user/local. It is not
@@ -111,7 +120,11 @@ window — the same-user limit below.
   just yours. A running app serves decrypted data, so since v1.0.0 the desktop app
   gives its backend a new random secret at each launch, and the backend refuses any
   data request that does not carry it: another account connecting to that port
-  cannot read or change project data. A backend run from source for development has
+  cannot read or change project data. The check also runs the other way: before the
+  app opens its window, its backend must prove it holds that launch's secret, without
+  the secret being sent. If another program is answering on the app's port (it could
+  start listening there in the seconds before the backend does), the app says so,
+  sends it nothing and does not open. A backend run from source for development has
   no such secret, so do not run one on a shared machine.
 
 ## In scope

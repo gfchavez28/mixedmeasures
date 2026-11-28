@@ -263,7 +263,9 @@ async def attach_recording(
     # Atomically swap the new file into place, then drop any stale original of a
     # *different* prior format. os.replace is atomic within the dir, so a crash
     # here can't leave a half-written original.
-    dest = media_path / f"original.{fmt}"
+    # `fmt` is the sniff's answer, always a member of MEDIA_FORMATS; the name still
+    # comes from the one builder (#1723).
+    dest = media_path / media_storage.original_file_name(fmt)
     try:
         os.replace(str(tmp), str(dest))
     except BaseException:
@@ -318,6 +320,9 @@ def _copy_file_chunked(src: Path, dest_dir: Path, fmt: str) -> Path:
     os.replace it into place (atomic within a dir), so a crash or a full disk can
     never leave a truncated `original.*` that stats as a real, playable file.
     """
+    name = media_storage.original_file_name(fmt)
+    if name is None:  # callers pass a checked format; refuse rather than build a path
+        raise HTTPException(409, "That source's recording format is not one Mixed Measures stores.")
     dest_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".copy-", suffix=".part", dir=str(dest_dir))
     tmp = Path(tmp_name)
@@ -325,7 +330,7 @@ def _copy_file_chunked(src: Path, dest_dir: Path, fmt: str) -> Path:
         with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
             # Chunked: a 4 GB recording must never be buffered whole (#567).
             shutil.copyfileobj(inp, out, UPLOAD_CHUNK)
-        dest = dest_dir / f"original.{fmt}"
+        dest = dest_dir / name
         os.replace(str(tmp), str(dest))
     except OSError as exc:
         tmp.unlink(missing_ok=True)
@@ -371,11 +376,13 @@ async def copy_recording(
     if not source_owner.media_filename or not source_owner.media_format:
         raise HTTPException(409, "That source has no recording to re-use.")
 
-    src = (
-        media_storage.media_owner_dir(project_id, source_kind, source_owner.id)
-        / f"original.{source_owner.media_format}"
+    # #1723: the format is a path component — the builder refuses one we never store
+    # (an imported file once carried a `..` path here; the copy then read and rewrote
+    # a file outside the data folder).
+    src = media_storage.original_media_path(
+        project_id, source_kind, source_owner.id, source_owner.media_format,
     )
-    if not src.exists():
+    if src is None or not src.exists():
         # The row claims a recording the disk doesn't have (#551).
         raise HTTPException(409, "That source's recording file is missing from disk.")
 
@@ -419,11 +426,10 @@ def stream_recording(project_id: int, owner, owner_kind: str) -> FileResponse:
     if not owner.media_filename:
         raise HTTPException(404, "No media file attached")
 
-    media_path = (
-        media_storage.media_owner_dir(project_id, owner_kind, owner.id)
-        / f"original.{owner.media_format}"
+    media_path = media_storage.original_media_path(
+        project_id, owner_kind, owner.id, owner.media_format,
     )
-    if not media_path.is_file():
+    if media_path is None or not media_path.is_file():
         raise HTTPException(404, "Media file not found on disk")
 
     return FileResponse(

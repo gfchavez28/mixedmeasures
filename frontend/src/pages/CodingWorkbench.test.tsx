@@ -13,7 +13,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/lib/theme-context'
@@ -22,6 +22,8 @@ import type { Code, Conversation, Segment } from '@/lib/api'
 const getConversation = vi.fn()
 const listConversations = vi.fn()
 const listSegments = vi.fn()
+const mergeSegs = vi.fn()
+const unmergeSegs = vi.fn()
 const listCodes = vi.fn()
 const listCategories = vi.fn()
 const listNotes = vi.fn()
@@ -46,7 +48,12 @@ vi.mock('@/lib/api', async () => {
       get: (...a: unknown[]) => getConversation(...a),
       list: (...a: unknown[]) => listConversations(...a),
     },
-    segmentsApi: { ...actual.segmentsApi, list: (...a: unknown[]) => listSegments(...a) },
+    segmentsApi: {
+      ...actual.segmentsApi,
+      list: (...a: unknown[]) => listSegments(...a),
+      merge: (...a: unknown[]) => mergeSegs(...a),
+      unmerge: (...a: unknown[]) => unmergeSegs(...a),
+    },
     codesApi: { ...actual.codesApi, list: (...a: unknown[]) => listCodes(...a) },
     categoriesApi: { ...actual.categoriesApi, list: (...a: unknown[]) => listCategories(...a) },
     notesApi: { ...actual.notesApi, listForConversation: (...a: unknown[]) => listNotes(...a) },
@@ -80,6 +87,22 @@ vi.mock('@/lib/auth-context', () => ({
 
 vi.mock('@/components/VideoPane', () => ({ default: () => null }))
 
+// #1747 — a pass-through spy, so a test can read what a toast SAID; every other
+// test in this file sees the real `toast`.
+vi.mock('sonner', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('sonner')>()
+  const spy = vi.fn((...a: Parameters<typeof actual.toast>) => actual.toast(...a))
+  return { ...actual, toast: Object.assign(spy, actual.toast) }
+})
+
+import { toast } from 'sonner'
+import { HIDDEN_SELECTION_TOAST_ID } from '@/hooks/useDropHiddenSelection'
+import {
+  LINKED_PASSAGE_HIDDEN_MESSAGE,
+  LINKED_PASSAGE_HIDDEN_TOAST_ID,
+  NOTE_PASSAGE_HIDDEN_MESSAGE,
+  NOTE_PASSAGE_HIDDEN_TOAST_ID,
+} from '@/lib/note-passage-hidden'
 import CodingWorkbench from './CodingWorkbench'
 
 const CONVERSATION: Conversation = {
@@ -123,12 +146,15 @@ const CODES = [
   makeCode(8, 2, 'Disruption'),
 ]
 
-function renderWorkbench(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function renderWorkbench(
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  path = '/projects/1/conversations/9',
+) {
   return render(
     <QueryClientProvider client={qc}>
       <ThemeProvider>
         <TooltipProvider>
-          <MemoryRouter initialEntries={['/projects/1/conversations/9']}>
+          <MemoryRouter initialEntries={[path]}>
             <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
               <Routes>
                 <Route path="/projects/:projectId/conversations/:conversationId" element={<CodingWorkbench />} />
@@ -856,5 +882,384 @@ describe('a code-set choice on a GROUP, undone from the workbench (#1070)', () =
     // Re-selecting Disruption through the set's door would fan out and take X's Engagement.
     expect(selectOnSegment).toHaveBeenCalledTimes(1)
     expect(bulkCode).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('#1747 — `j` never says "all coded" about turns the filter hides', () => {
+  // One uncoded turn with no quote, one coded turn that is quoted. *Show
+  // excerpted segments only* leaves only the coded one on screen.
+  const quoted = segment(52, 1, 'The second turn.', {
+    applied_codes: [7],
+    applied_code_details: [{ code_id: 7, user_id: 1, attribution: null, is_universal: false,
+                             magnitude: 1, magnitude_conflict: null }],
+    excerpts: [{ id: 90, start_offset: null, end_offset: null, has_note: false, note_id: null, note_preview: null }],
+  })
+
+  async function pressJ() {
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'j' })
+    })
+  }
+
+  it('🔴 with the uncoded turn filtered out, it says the filter hides it', async () => {
+    listSegments.mockResolvedValue({
+      segments: [segment(51, 0, 'The first turn.'), quoted],
+      total: 2, coded_count: 1, participant_total: 2, participant_coded: 1,
+    })
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Show excerpted segments only' }))
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('No uncoded participant segments match the filter; 1 is hidden by it.')
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/are coded/))
+  })
+
+  it('POSITIVE CONTROL: with every turn coded, it says so', async () => {
+    listSegments.mockResolvedValue({
+      segments: [quoted], total: 1, coded_count: 1, participant_total: 1, participant_coded: 1,
+    })
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    vi.mocked(toast).mockClear()
+    await pressJ()
+    expect(toast).toHaveBeenCalledWith('All participant segments are coded.')
+  })
+})
+
+// #1766 — a selection survived a filter, so a code chord coded a turn the
+// filter hid (driven 2026-11-22d: "2 selected" with one turn on screen).
+describe('#1766 — a selection holds only the segments the filters show', () => {
+  // Segment 52 holds a quote, so the quoted-only filter shows it and hides 51.
+  const QUOTED = [
+    SEGMENTS[0],
+    { ...SEGMENTS[1], excerpts: [{ id: 300, start_offset: null, end_offset: null, has_note: false, note_id: null, note_preview: null }] },
+  ]
+
+  const quotedPage = { segments: QUOTED, total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 }
+
+  it('the driven route: select, filter hides it, Ctrl-select another — the chord codes only the shown one', async () => {
+    listSegments.mockResolvedValue(quotedPage)
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[0], { button: 0 })   // segment 51, no quote
+    fireEvent.click(screen.getByTitle('Show excerpted segments only'))
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(info).toHaveBeenCalledWith('Deselected 1 hidden segment.', expect.objectContaining({ id: HIDDEN_SELECTION_TOAST_ID }))
+
+    fireEvent.mouseDown(screen.getAllByRole('option')[0], { button: 0, ctrlKey: true })   // segment 52
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })   // numeric_id 2 → Disruption
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(52, 8))
+    expect(applyCode).toHaveBeenCalledTimes(1)
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('positive control: a selection the filter keeps is kept, and nothing is said', async () => {
+    listSegments.mockResolvedValue(quotedPage)
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[1], { button: 0 })   // segment 52, quoted
+    fireEvent.click(screen.getByTitle('Show excerpted segments only'))
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+
+  it('#1760 CW-1: unticking a speaker HIDES that speaker, and the last one shown cannot be unticked', async () => {
+    const twoSpeakers = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' }]
+    listSegments.mockResolvedValue({ ...quotedPage, segments: twoSpeakers })
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: /^Speaker/ }))
+    const p1 = await screen.findByRole('checkbox', { name: 'P1' })
+    const p2 = screen.getByRole('checkbox', { name: 'P2' })
+    expect(p1).toBeChecked()
+    expect(p2).toBeChecked()
+
+    fireEvent.click(p1)   // untick P1
+    // It used to show ONLY P1, with P1's box still ticked.
+    await waitFor(() => expect(document.getElementById('segment-51')).toBeNull())
+    expect(document.getElementById('segment-52')).not.toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'P1' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'P2' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'P2' })).toBeDisabled()   // the last one shown
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'P1' }))   // tick it back: every speaker
+    await waitFor(() => expect(document.getElementById('segment-51')).not.toBeNull())
+    expect(screen.getByRole('checkbox', { name: 'P2' })).not.toBeDisabled()
+  })
+
+  // The review's probes C1/C2: the route is not keyed, so the page survives a
+  // move to another conversation, and a link can arrive at a filtered page.
+  function NavButtons() {
+    const navigate = useNavigate()
+    return (
+      <>
+        <button type="button" onClick={() => navigate('/projects/1/conversations/10')}>go-to-10</button>
+        <button type="button" onClick={() => navigate('/projects/1/conversations/9?segment=51&q=first')}>link-to-51</button>
+      </>
+    )
+  }
+  function renderWithNav() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/projects/1/conversations/9']}>
+              <NavButtons />
+              <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+                <Routes>
+                  <Route path="/projects/:projectId/conversations/:conversationId" element={<CodingWorkbench />} />
+                </Routes>
+              </VirtuosoMockContext.Provider>
+            </MemoryRouter>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('a selection does not survive a move to another conversation, so a chord there cannot code the old turn', async () => {
+    const CONV10 = { ...CONVERSATION, id: 10, name: 'Interview 10' }
+    getConversation.mockImplementation(async (_p: number, id: number) => (id === 10 ? CONV10 : CONVERSATION))
+    listConversations.mockResolvedValue([CONVERSATION, CONV10])
+    listSegments.mockImplementation(async (cid: number) => (cid === 10
+      ? { segments: [segment(61, 0, 'Ten one.', { conversation_id: 10 }), segment(62, 1, 'Ten two.', { conversation_id: 10 })],
+          total: 2, coded_count: 0, participant_total: 2, participant_coded: 0 }
+      : quotedPage))
+    renderWithNav()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[0], { button: 0 })   // turn 51
+    fireEvent.click(screen.getByText('go-to-10'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    expect(screen.queryByText('1 selected')).toBeNull()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+  })
+
+  // #1800 — the stacks are per CODER, not per source, so an undo can replay after
+  // the move above; its inverse used to select the restored turn of conversation
+  // 9 while 10 was open, and the next chord coded it. The audit's probe
+  // (`R4/fe/probes/undo-cross-source.probe.test.tsx`), and its positive control.
+  // The merge result's id (99) is not a listed turn, so only the UNDO can select 51.
+  async function mergeFirstTwo() {
+    mergeSegs.mockResolvedValue({ merged_segment: { ...SEGMENTS[0], id: 99 } })
+    unmergeSegs.mockResolvedValue({ restored_segments: [SEGMENTS[0], SEGMENTS[1]] })
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[0], { button: 0 })
+    fireEvent.mouseDown(rows[1], { button: 0, shiftKey: true })
+    fireEvent.click(await screen.findByText('Merge Segments'))
+    await waitFor(() => expect(mergeSegs).toHaveBeenCalledWith(9, [51, 52]))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+  }
+
+  it('#1800: an undo made after the move selects nothing here, so a chord cannot code the old turn', async () => {
+    const CONV10 = { ...CONVERSATION, id: 10, name: 'Interview 10' }
+    getConversation.mockImplementation(async (_p: number, id: number) => (id === 10 ? CONV10 : CONVERSATION))
+    listConversations.mockResolvedValue([CONVERSATION, CONV10])
+    listSegments.mockImplementation(async (cid: number) => (cid === 10
+      ? { segments: [segment(61, 0, 'Ten one.', { conversation_id: 10 }), segment(62, 1, 'Ten two.', { conversation_id: 10 })],
+          total: 2, coded_count: 0, participant_total: 2, participant_coded: 0 }
+      : { segments: SEGMENTS, total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 }))
+    renderWithNav()
+    await mergeFirstTwo()
+    fireEvent.click(screen.getByText('go-to-10'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeSegs).toHaveBeenCalledWith(9, 99))   // still conversation 9's
+    await new Promise(r => setTimeout(r, 50))
+    expect(screen.queryByText('1 selected')).toBeNull()
+    fireEvent.keyDown(window, { key: '2' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('#1800 positive control: an undo on the conversation it was made on selects what it restored', async () => {
+    renderWithNav()
+    await mergeFirstTwo()
+    expect(document.getElementById('segment-51')).not.toHaveAttribute('aria-selected', 'true')
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeSegs).toHaveBeenCalledWith(9, 99))
+    await waitFor(() => expect(document.getElementById('segment-51')).toHaveAttribute('aria-selected', 'true'))
+  })
+
+  it('a link to a turn a filter hides clears that filter, so the turn is shown and selected — not dropped', async () => {
+    const twoSpeakers = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' }]
+    listSegments.mockResolvedValue({ ...quotedPage, segments: twoSpeakers })
+    const info = vi.spyOn(toast, 'info')
+    renderWithNav()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: /^Speaker/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'P1' }))   // hide P1 (turn 51)
+    await waitFor(() => expect(document.getElementById('segment-51')).toBeNull())
+    fireEvent.click(screen.getByText('link-to-51'))
+    await waitFor(() => expect(document.getElementById('segment-51')).toHaveAttribute('aria-selected', 'true'))
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+
+  it('CW-1 review: a turn with no speaker name stays shown whichever speakers are unticked (it has no box)', async () => {
+    const three = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' },
+      segment(53, 2, 'An unattributed turn.', { speaker_id: null as unknown as number, speaker_name: null as unknown as string })]
+    listSegments.mockResolvedValue({ ...quotedPage, segments: three })
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: /^Speaker/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'P1' }))
+    await waitFor(() => expect(document.getElementById('segment-51')).toBeNull())
+    expect(document.getElementById('segment-53')).not.toBeNull()
+  })
+
+  it('CW-1 review: with ONE speaker, its box cannot be unticked (it would show everyone)', async () => {
+    renderWorkbench()   // the default fixture: every turn is P1
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: /^Speaker/ }))
+    expect(await screen.findByRole('checkbox', { name: 'P1' })).toBeDisabled()
+  })
+
+  it('a search pick under the quoted-only filter clears that filter, so the turn picked is shown and stays selected', async () => {
+    listSegments.mockResolvedValue(quotedPage)
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByTitle('Show excerpted segments only'))
+    await waitFor(() => expect(document.getElementById('segment-51')).toBeNull())
+
+    // The search looks through EVERY turn (Issue 120), so it can pick the unquoted 51.
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'first' } })
+    const results = await waitFor(() => {
+      const el = document.getElementById('segment-search-listbox')
+      if (!el) throw new Error('no search results yet')
+      return el
+    })
+    fireEvent.click(within(results).getAllByRole('option')[0])
+
+    await waitFor(() => expect(document.getElementById('segment-51')).toHaveAttribute('aria-selected', 'true'))
+    expect(screen.getByTitle('Show excerpted segments only')).toBeInTheDocument()   // the filter is off
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+})
+
+describe('#1819 — a note on a turn a merge hid selects nothing, and says so', () => {
+  // Measured 2026-11-26f: the note's jump selected the merged-away turn 37 (*1 selected*, no row
+  // highlighted) and the chord then coded it unseen. Turn 37 is not in the conversation's list —
+  // the server lists only shown turns — which is the state the jump must recognise.
+  const note = (id: number, segmentId: number, content: string) => ({
+    id, conversation_id: 9, segment_id: segmentId, excerpt_id: null, content, sequence_number: id,
+    is_archived: false, created_at: '2026-09-02T00:00:00+00:00', updated_at: '2026-09-02T00:00:00+00:00',
+  })
+
+  async function clickNote(content: string) {
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Notes', expanded: false }))
+    fireEvent.click(await screen.findByText(content))
+  }
+
+  it('🔴 the jump selects nothing, says why, and a code digit afterwards codes nothing', async () => {
+    const info = vi.spyOn(toast, 'info')
+    listNotes.mockResolvedValue({ notes: [note(1, 37, 'On the merged-away turn')], total: 1 })
+    renderWorkbench()
+    await clickNote('On the merged-away turn')
+    expect(info).toHaveBeenCalledWith(NOTE_PASSAGE_HIDDEN_MESSAGE, { id: NOTE_PASSAGE_HIDDEN_TOAST_ID })
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })   // numeric_id 2 → Disruption
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: a note on a shown turn selects it, says nothing, and the digit codes it', async () => {
+    const info = vi.spyOn(toast, 'info')
+    listNotes.mockResolvedValue({ notes: [note(2, 51, 'On the first turn')], total: 1 })
+    renderWorkbench()
+    await clickNote('On the first turn')
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+    expect(info).not.toHaveBeenCalledWith(NOTE_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '2' })
+    await waitFor(() => expect(applyCode).toHaveBeenCalledWith(51, 8))
+  })
+})
+
+describe('#1841 (b) — a ?segment= link to a turn a merge hid says so', () => {
+  // Measured 2026-11-27l (run 18): Memos & Notes' *Open this note's conversation* went to
+  // `?segment=31` after turns 31 + 32 were merged, and the workbench opened with no row selected,
+  // no toast and no status line. Turn 37 is not in the list (the server lists only shown turns).
+  const linked = (id: number) => `/projects/1/conversations/9?segment=${id}`
+
+  it('a link to a hidden turn selects nothing and says why, once', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench(undefined, linked(37))
+    await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant')
+    await new Promise(r => setTimeout(r, 50))
+    expect(info.mock.calls.filter(([m]) => m === LINKED_PASSAGE_HIDDEN_MESSAGE)).toHaveLength(1)
+  })
+
+  it('CONTROL: a link to a shown turn selects it and says nothing', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench(undefined, linked(51))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+  })
+
+  it('after a spent link, the next link in the same open workbench still lands', async () => {
+    // The route is not keyed, so the workbench stays mounted; the flag that stops a link being
+    // applied twice was never reset, so every later `?segment=` was ignored (the review's find).
+    function LinkTo51() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate(linked(51))}>link-to-51</button>
+    }
+    const info = vi.spyOn(toast, 'info')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={[linked(37)]}>
+              <LinkTo51 />
+              <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+                <Routes>
+                  <Route path="/projects/:projectId/conversations/:conversationId" element={<CodingWorkbench />} />
+                </Routes>
+              </VirtuosoMockContext.Provider>
+            </MemoryRouter>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    fireEvent.click(screen.getByText('link-to-51'))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+  })
+
+  it('a cached list without the turn waits for the re-read rather than calling it hidden', async () => {
+    // The turn arrived after the list was cached (a split made it, in another view): the cached
+    // answer shows first while the mount re-reads, and only the re-read can say.
+    const info = vi.spyOn(toast, 'info')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['segments', 9], {
+      segments: [SEGMENTS[1]], total: 1, coded_count: 1, participant_total: 1, participant_coded: 1,
+    })
+    let answer: (v: unknown) => void = () => {}
+    listSegments.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    renderWorkbench(qc, linked(51))
+    await waitFor(() => expect(document.getElementById('segment-52')).not.toBeNull())
+    await new Promise(r => setTimeout(r, 50))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+    await act(async () => {
+      answer({ segments: SEGMENTS, total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 })
+    })
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+    expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
   })
 })

@@ -23,6 +23,7 @@ const previewSegmentation = vi.fn()
 const cutSegmentation = vi.fn()
 const getObservation = vi.fn()
 const remove = vi.fn()
+const update = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -35,6 +36,7 @@ vi.mock('@/lib/api', async () => {
       cutSegmentation: (...a: unknown[]) => cutSegmentation(...a),
       get: (...a: unknown[]) => getObservation(...a),
       remove: (...a: unknown[]) => remove(...a),
+      update: (...a: unknown[]) => update(...a),
     },
     mediaApi: { ...actual.mediaApi, upload: (...a: unknown[]) => upload(...a) },
   }
@@ -107,6 +109,8 @@ beforeEach(() => {
   })
   getObservation.mockResolvedValue(OBS)
   remove.mockResolvedValue({})
+  update.mockImplementation((_p: number, id: number, data: { name: string }) =>
+    Promise.resolve({ ...OBS, id, name: data.name }))
 })
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals() })
@@ -206,6 +210,59 @@ function deferred<T>() {
 }
 
 const settle = () => new Promise(r => setTimeout(r, 0))
+
+describe('a rename made after the preview reaches the observation (#1752)', () => {
+  // The observation is CREATED at the first *Preview clips*, with the name typed
+  // then; the Name field stays editable through Back, so a later rename was
+  // accepted on screen and dropped — the Results heading kept the old name.
+  async function previewThenRename(container: HTMLElement, newName: string) {
+    await reachSetupWithCueFile(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview clips' }))
+    await screen.findByText(/12 clips from this recording/)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))   // → Set up
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))   // → Upload
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: newName } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview clips' }))
+  }
+
+  it('renames the staged observation before the cut, and the results say the new name', async () => {
+    // The server's cut answers with the observation as stored — renamed, if the
+    // rename reached it first.
+    cutSegmentation.mockImplementation(() => {
+      const last = update.mock.calls[update.mock.calls.length - 1] as unknown[] | undefined
+      const renamedTo = (last?.[2] as { name?: string } | undefined)?.name
+      return Promise.resolve({ observation: { ...OBS, name: renamedTo ?? OBS.name }, created: 12, warnings: [] })
+    })
+    const { container } = renderPage()
+    await previewThenRename(container, 'Renamed after preview')
+    fireEvent.click(await screen.findByRole('button', { name: 'Cut 12 clips' }))
+
+    await waitFor(() => expect(cutSegmentation).toHaveBeenCalledTimes(1))
+    expect(update).toHaveBeenCalledWith(1, OBS.id, { name: 'Renamed after preview' })
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(cutSegmentation.mock.invocationCallOrder[0])
+    expect(await screen.findByText(/Renamed after preview/)).toBeInTheDocument()
+    expect(create).toHaveBeenCalledTimes(1)   // still ONE observation
+  })
+
+  it('an unchanged name sends no rename (positive control for the comparison)', async () => {
+    const { container } = renderPage()
+    await reachSetupWithCueFile(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview clips' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cut 12 clips' }))
+    await waitFor(() => expect(cutSegmentation).toHaveBeenCalledTimes(1))
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('a rename the server refuses is said on the step, and nothing is cut', async () => {
+    update.mockRejectedValue(new ApiError(400, { detail: 'An observation with that name already exists.' }, {}))
+    const { container } = renderPage()
+    await previewThenRename(container, 'Taken')
+    expect(await screen.findByText(/already exists/)).toBeInTheDocument()
+    expect(previewSegmentation).toHaveBeenCalledTimes(1)
+    expect(cutSegmentation).not.toHaveBeenCalled()
+  })
+})
 
 describe('a failed preview or cut is heard, and keeps focus (#1195)', () => {
   it('the refusal is an alert, and focus stays on the pressed button through the wait', async () => {

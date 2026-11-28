@@ -40,6 +40,18 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* #1780 (CB-8): JetBrains Mono joins `==`, `!=`, `<=`, `>=` into ONE glyph
+   (its contextual alternates), so the formula help showed ≡ ≠ ≤ ≥ — symbols
+   nobody can type, in the text that teaches what to type. Code text shows the
+   characters as typed, everywhere (the formula box too).
+   `font-variant-ligatures` because Tailwind's `font-mono` utility sets
+   `font-feature-settings` and would override a rule written with that. */
+@layer base {
+  code, kbd, samp, pre, .font-mono {
+    font-variant-ligatures: none;
+  }
+}
+
 @theme inline {
   /* Font families */
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;

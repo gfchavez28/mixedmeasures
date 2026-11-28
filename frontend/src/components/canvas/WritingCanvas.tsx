@@ -19,6 +19,8 @@ import type { ThemeMentionItem } from './ThemeMentionList'
 import type { SlashCommand } from './extensions/slash-commands'
 import ThemeEditor from './ThemeEditor'
 import type { InsertNodeHandle } from './ThemeEditor'
+import { themeSaveFailureIsSaid, type ThemeSaveCause } from './canvas-utils'
+import type { WritingSaves } from './writing-saves'
 import { toast } from 'sonner'
 
 // ── Props ────────────────────────────────────────────────────────────────────
@@ -42,6 +44,11 @@ interface WritingCanvasProps {
   themeInsertNodeRefs: Map<number, MutableRefObject<InsertNodeHandle | null>>
   showColorBars?: boolean
   onContentSaved?: () => void
+  /**
+   * #1815 — this view's saves, for a snapshot restore (`writing-saves.ts`): set while mounted,
+   * `null` after. REQUIRED, so a new mount decides what a restore does to its editors.
+   */
+  savesRef: MutableRefObject<WritingSaves | null>
 }
 
 // ── Pending item icons ──────────────────────────────────────────────────────
@@ -78,6 +85,7 @@ export default function WritingCanvas({
   themeInsertNodeRefs,
   showColorBars = true,
   onContentSaved,
+  savesRef,
 }: WritingCanvasProps) {
   const themes = useMemo(
     () => [...canvas.themes].sort((a, b) => a.doc_order - b.doc_order),
@@ -158,11 +166,45 @@ export default function WritingCanvas({
 
   const handleContentChange = useCallback(() => { dirtyRef.current = true }, [])
 
+  // #1815 — what a snapshot restore asks of this view (`writing-saves.ts`): the saves in flight,
+  // each editor's waiting save, and a gate that drops every save once the restore is sent.
+  const savesClosedRef = useRef(false)
+  const savesInFlightRef = useRef(new Set<Promise<void>>())
+  const flushersRef = useRef(new Set<() => void>())
+  const registerFlush = useCallback((flush: () => void) => {
+    flushersRef.current.add(flush)
+    return () => { flushersRef.current.delete(flush) }
+  }, [])
+  useEffect(() => {
+    const saves: WritingSaves = {
+      settle: async () => {
+        // A flush adds its save to the set synchronously, so the wait below includes it.
+        for (const flush of [...flushersRef.current]) flush()
+        await Promise.allSettled([...savesInFlightRef.current])
+      },
+      close: () => { savesClosedRef.current = true },
+    }
+    savesRef.current = saves
+    return () => { if (savesRef.current === saves) savesRef.current = null }
+  }, [savesRef])
+
   // Save section prose content via API
-  const handleSaveThemeContent = useCallback((themeId: number, json: Record<string, unknown>) => {
-    canvasApi.updateTheme(Number(projectId), canvas.id, themeId, { content: json })
+  const handleSaveThemeContent = useCallback((
+    themeId: number, json: Record<string, unknown>, cause?: ThemeSaveCause,
+  ) => {
+    // 🔴 #1815 — closed by a snapshot restore: these editors hold the content from BEFORE it,
+    // and the restore can hand this id to another section. Dropped, never sent.
+    if (savesClosedRef.current) return
+    const save =canvasApi.updateTheme(Number(projectId), canvas.id, themeId, { content: json })
       .then(() => { dirtyRef.current = false; showSaved(); onContentSaved?.() })
-      .catch(() => { showError() })
+      .catch((err: unknown) => {
+        // #1807 — the save an editor sends as it CLOSES also reaches a section that left the
+        // canvas first (deleted, or replaced by a snapshot restore made in another window — this
+        // view's own restore closes its saves first, #1815): nothing to save into.
+        if (themeSaveFailureIsSaid(err, cause)) showError()
+      })
+    savesInFlightRef.current.add(save)
+    void save.finally(() => { savesInFlightRef.current.delete(save) })
   }, [projectId, canvas.id, showSaved, showError, onContentSaved])
 
   // Slash command handler for ThemeEditor (parent-handled commands)
@@ -330,6 +372,7 @@ export default function WritingCanvas({
               onFocusTheme={onFocusTheme}
               onSlashCommand={(cmd) => handleThemeSlashCommand(cmd, section.id)}
               onSaveThemeContent={handleSaveThemeContent}
+              registerFlush={registerFlush}
               projectId={projectId}
               mentionItems={mentionItems}
               onMentionClick={handleMentionClick}
@@ -423,7 +466,8 @@ interface ThemeSectionProps {
   onMoveDown: () => void
   onFocusTheme?: (id: number) => void
   onSlashCommand: (cmd: SlashCommand) => void
-  onSaveThemeContent: (themeId: number, json: Record<string, unknown>) => void
+  onSaveThemeContent: (themeId: number, json: Record<string, unknown>, cause?: ThemeSaveCause) => void
+  registerFlush: (flush: () => void) => () => void
   projectId: string
   mentionItems?: ThemeMentionItem[]
   onMentionClick?: (id: string) => void
@@ -450,6 +494,7 @@ function ThemeSection({
   onFocusTheme,
   onSlashCommand,
   onSaveThemeContent,
+  registerFlush,
   mentionItems,
   onMentionClick,
   insertNodeRef,
@@ -671,7 +716,8 @@ function ThemeSection({
                 <ThemeEditor
                   content={theme.content}
                   ariaLabel={`Edit ${theme.section_type === 'prose' ? 'section' : 'theme'}: ${theme.name}`}
-                  onUpdate={json => onSaveThemeContent(theme.id, json)}
+                  onUpdate={(json, cause) => onSaveThemeContent(theme.id, json, cause)}
+                  registerFlush={registerFlush}
                   onContentChange={onContentChange}
                   insertNodeRef={insertNodeRef}
                   onFocus={onEditorFocus}

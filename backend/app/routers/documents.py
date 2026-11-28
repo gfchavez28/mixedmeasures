@@ -13,7 +13,7 @@ from sqlalchemy import func
 from ..config import get_documents_dir
 from ..database import get_db
 from ..models.user import User
-from ..models.document import Document, SegmentationMode
+from ..models.document import DOCUMENT_SOURCE_FORMATS, Document, SegmentationMode
 from ..models.segment import Segment
 from ..models.code_application import CodeApplication
 from ..models.note import Note
@@ -48,6 +48,7 @@ from ..services.audit import log_action
 from ..services.participant_scores import mark_participant_scores_stale
 from ..services.document_import import (
     extract_document,
+    import_warnings,
     segment_document,
     preview_segmentation,
 )
@@ -135,6 +136,19 @@ def _resolve_linked_participant(
 
 def _document_dir(project_id: int, document_id: int) -> Path:
     return get_documents_dir() / str(project_id) / str(document_id)
+
+
+def _document_original_path(project_id: int, document_id: int, source_format: str | None) -> Path | None:
+    """Where a document's original is stored, or None for a format we never store.
+
+    🔴 #1723: ``source_format`` is a PATH COMPONENT. A `.mmproject` once carried
+    `x/../../../../SECRET.txt` in it and *Open original* served a file from outside the
+    data folder. A member of `DOCUMENT_SOURCE_FORMATS` cannot climb out of a folder, so
+    the builder refuses anything else rather than cleaning it.
+    """
+    if source_format not in DOCUMENT_SOURCE_FORMATS:
+        return None
+    return _document_dir(project_id, document_id) / f"original.{source_format}"
 
 
 def _format_from_filename(filename: str) -> str:
@@ -232,8 +246,10 @@ async def import_document(
     except ValueError as e:
         return DocumentImportResultItem(name=name or filename, error=str(e))
 
-    # Segment
+    # Segment — #1832 (a): less the preview-only notes, which help choose a mode and are no
+    # warning about an import that went as asked.
     segments_data, warnings = segment_document(extracted, mode)
+    warnings = import_warnings(warnings)
 
     if not segments_data:
         return DocumentImportResultItem(
@@ -272,7 +288,9 @@ async def import_document(
     doc_dir = _document_dir(project_id, document.id)
     doc_dir.mkdir(parents=True, exist_ok=True)
 
-    original_path = doc_dir / f"original.{source_format}"
+    # `source_format` is `_format_from_filename`'s answer, always a member; the path
+    # still comes from the one builder (#1723).
+    original_path = _document_original_path(project_id, document.id, source_format)
     original_path.write_bytes(file_bytes)
 
     if extracted.images:
@@ -523,10 +541,9 @@ async def get_original_file(
     """Serve the original uploaded document file."""
     document = _get_document_or_404(db, project_id, document_id, user.id)
 
-    doc_dir = _document_dir(project_id, document_id)
-    original_path = doc_dir / f"original.{document.source_format}"
+    original_path = _document_original_path(project_id, document_id, document.source_format)
 
-    if not original_path.is_file():
+    if original_path is None or not original_path.is_file():
         raise HTTPException(status_code=404, detail="Original file not found")
 
     content_type = _CONTENT_TYPES.get(document.source_format, "application/octet-stream")

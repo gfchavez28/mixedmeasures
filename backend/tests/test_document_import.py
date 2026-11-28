@@ -21,6 +21,7 @@ from app.services.document_import import (
     ExtractedDocument,
     ExtractedParagraph,
     SegmentData,
+    BLANK_LINE_SAME_AS_PARAGRAPH,
 )
 from app.models.document import SegmentationMode
 
@@ -576,23 +577,89 @@ class TestSegmentDocumentSentence:
 # segment_document — double_newline mode
 # ---------------------------------------------------------------------------
 
+def _old_segment_double_newline_texts(doc: ExtractedDocument) -> list[str]:
+    """The mode as it was before #1763 IW-6, kept verbatim as the TEXT oracle:
+    join every paragraph with a blank line, split the whole text again."""
+    import re
+    full_text = "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
+    chunks = re.split(r'\n\s*\n', full_text)
+    return [chunk.strip() for chunk in chunks if chunk.strip()]
+
+
 class TestSegmentDocumentDoubleNewline:
-    def test_rejoins_and_splits_on_blank_lines(self):
+    def test_each_paragraph_stays_a_passage_and_it_says_so(self):
+        # #1763 IW-6: no paragraph holds a blank line, so the mode can split
+        # nothing By Paragraph did not — and the preview says so.
         doc = ExtractedDocument(paragraphs=[
             ExtractedParagraph(text="Chunk A line 1."),
             ExtractedParagraph(text="Chunk A line 2."),
             ExtractedParagraph(text="Chunk B."),
         ])
         segments, warnings = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
-        # Paragraphs are joined with \n\n then split on blank lines
-        # Each original paragraph becomes its own chunk
-        assert len(segments) == 3
+        assert [s.text for s in segments] == ["Chunk A line 1.", "Chunk A line 2.", "Chunk B."]
+        assert warnings == [BLANK_LINE_SAME_AS_PARAGRAPH]
+
+    def test_a_paragraph_holding_a_blank_line_is_split_and_nothing_is_said(self):
+        # A Word paragraph with two line breaks in a row (Shift+Enter twice).
+        doc = ExtractedDocument(paragraphs=[
+            ExtractedParagraph(text="Q1. How was it?\n\nIt was fine.", page_number=2),
+            ExtractedParagraph(text="Next.", page_number=3),
+        ])
+        segments, warnings = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
+        assert [s.text for s in segments] == ["Q1. How was it?", "It was fine.", "Next."]
         assert warnings == []
+
+    def test_a_split_piece_keeps_its_paragraphs_page_and_heading(self):
+        # #1763 IW-6: the old join-and-split dropped every page number and heading
+        # level, so on a PDF the mode was By Paragraph with less.
+        doc = ExtractedDocument(paragraphs=[
+            ExtractedParagraph(text="Methods", heading_level=1, page_number=4),
+            ExtractedParagraph(text="We asked.\n\nThey answered.", page_number=5),
+        ])
+        segments, _ = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
+        assert [(s.text, s.page_number, s.heading_level) for s in segments] == [
+            ("Methods", 4, 1),
+            ("We asked.", 5, None),
+            ("They answered.", 5, None),
+        ]
+
+    def test_with_nothing_to_split_it_is_exactly_by_paragraph(self):
+        doc = ExtractedDocument(paragraphs=[
+            ExtractedParagraph(text="Intro", heading_level=1, page_number=1),
+            ExtractedParagraph(text="Body one.", page_number=1),
+            ExtractedParagraph(text="Body two.", page_number=2),
+        ])
+        blank, _ = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
+        para, _ = segment_document(doc, SegmentationMode.PARAGRAPH)
+        def shape(segs):
+            return [(s.text, s.page_number, s.heading_level, s.sequence_order, s.word_count) for s in segs]
+        assert shape(blank) == shape(para)
+
+    def test_a_text_file_always_says_so(self):
+        # A .txt is read into paragraphs by the same blank-line split, so this mode
+        # can never split one further: the case the controls round drove (IW-6).
+        doc = extract_text_from_txt(b"First answer.\n\nSecond answer.\n\n\n  \nThird.\n")
+        segments, warnings = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
+        assert [s.text for s in segments] == ["First answer.", "Second answer.", "Third."]
+        assert warnings == [BLANK_LINE_SAME_AS_PARAGRAPH]
+
+    @pytest.mark.parametrize("texts", [
+        ["a", "b"],
+        ["a\n\nb", "c"],
+        ["a \n \n b", "  c  ", "d\n\n\n\ne"],
+        ["one\nline two", "x\n\ny\n\nz"],
+        ["", "  ", "only"],
+    ])
+    def test_the_text_is_the_old_modes_text(self, texts):
+        doc = ExtractedDocument(paragraphs=[ExtractedParagraph(text=t) for t in texts])
+        segments, _ = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
+        assert [s.text for s in segments] == _old_segment_double_newline_texts(doc)
 
     def test_empty_document(self):
         doc = ExtractedDocument(paragraphs=[])
         segments, warnings = segment_document(doc, SegmentationMode.DOUBLE_NEWLINE)
         assert len(segments) == 0
+        assert warnings == []
 
 
 # ---------------------------------------------------------------------------

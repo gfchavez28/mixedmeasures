@@ -72,6 +72,16 @@ export function isCrosswalkEligible(columnType: string): boolean {
   return !CROSSWALK_INELIGIBLE_TYPES.includes(columnType)
 }
 
+// PARTICIPANT_PROFILE_TYPES — the types a linked participant's profile panel SHOWS
+// (#353). Mirror of `models/dataset.py::PARTICIPANT_PROFILE_TYPES`, held equal by
+// `backend/tests/test_participant_profile_types.py`. The Data view offers *Show in
+// participant profile* only on these (#1762 DW-2): it was offered, ticked, on an
+// IDENTIFIER column, which no profile shows (the identifier is the link itself), and on
+// a free-text or skipped one before #353's own exclusion.
+export const PARTICIPANT_PROFILE_TYPES: readonly string[] = [
+  'ordinal', 'nominal', 'binary', 'multi_select', 'numeric', 'percentage', 'demographic',
+]
+
 // VARIABLE_RULES_INELIGIBLE_TYPES — types that can never carry a value-label
 // dictionary, a declared missing-value rule, or a recode definition. Mirror of
 // the backend's `VALUE_LABEL_INELIGIBLE_TYPES` (models/dataset.py), which the
@@ -106,8 +116,9 @@ export const VARIABLE_RULES_INELIGIBLE_TYPES: readonly string[] = ['open_text', 
  *
  * ⚠️ The arms need different words on screen, which is why this returns WHICH
  * refusal applies rather than a boolean: a computed variable is *defined by its
- * formula*, a managed one is *recomputed from your coding* and would have any
- * declaration overwritten by the next refresh. Naming the wrong one sends the
+ * formula*, a managed one is *recomputed from your coding* (a refresh rewrites
+ * its cells, so a recode's output would not last; its rules it never touches —
+ * #1799, #1826). Naming the wrong one sends the
  * researcher to change something that is not the cause.
  */
 export type VariableRulesRefusal = 'computed' | 'managed' | 'ineligible_type'

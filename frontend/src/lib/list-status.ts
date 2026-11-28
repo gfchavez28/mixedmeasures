@@ -68,8 +68,11 @@ export function loadFailureReason(error: unknown): string {
   if (isRequestTimeout(error)) {
     return 'The server took too long to answer — on a large project it may still be busy.'
   }
-  // A refusal's detail is the server's guidance; a 5xx body is an exception
-  // string or "Internal Server Error", which says nothing (#957).
+  // A refusal's detail is the server's guidance; a 5xx is taken as saying nothing
+  // (#957). ⚠️ (#1776, measured) a crash's plain-text body never reaches here — the
+  // client's JSON read consumes it, so the error carries `{}` — and the engine's five
+  // deliberate 5xx sentences (the restore gate's 503, disk-full 507) are guidance this
+  // LOAD wording drops; a save says them (`error-utils.ts::saveFailureMessage`).
   const refusal = isServerRefusal(error) ? serverDetailMessage(error) : null
   return refusal ?? 'Something went wrong while loading.'
 }

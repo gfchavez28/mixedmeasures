@@ -165,7 +165,10 @@ export default function HorizontalBarChart({
       layout="vertical"
       data={chartData}
       margin={{ top: 4, right: fmt.dataLabels === 'none' ? 40 : 70, bottom: 4, left: 0 }}
-      {...(fixedDimensions ? { width: fixedDimensions.width, height: fixedDimensions.height } : {})}
+      // #1734: never shorter than the rows need. Every label is drawn now
+      // (`interval={0}`), so a caller's fixed height below the row rule — the
+      // chart export's 36 px a bar — would overlap labels that wrap.
+      {...(fixedDimensions ? { width: fixedDimensions.width, height: Math.max(fixedDimensions.height, chartHeight) } : {})}
     >
       <CartesianGrid stroke={colors.grid} horizontal={false} />
       <XAxis
@@ -179,6 +182,9 @@ export default function HorizontalBarChart({
       />
       <YAxis
         type="category"
+        // #1734: every category named — recharts' default thins labels it thinks
+        // collide, and the rows are already sized to their labels.
+        interval={0}
         dataKey="label"
         width={yAxisWidth}
         tick={(props: Record<string, unknown>) => {

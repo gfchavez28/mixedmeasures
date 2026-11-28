@@ -40,6 +40,9 @@ from ..services.project_portability import (
     build_merge_code_preview,
     export_project,
     import_project,
+    read_project_json,
+    refuse_values_every_import_refuses,
+    streamed_entity_keys,
     validate_project_file,
 )
 from .helpers import (
@@ -321,51 +324,65 @@ async def validate_import_endpoint(
     """
     tmp_path = await _stream_upload_to_temp(file)
     try:
-        result = validate_project_file(tmp_path)
-        existing_project = None
-        merge_coders = None
-        merge_codes_preview = None
-        file_coders = None
-        merge_additions = None
-        incoming_uuid = result["manifest"].get("project_uuid")
-        if incoming_uuid:
-            match = _find_existing_project_by_uuid(db, incoming_uuid, user)
-            if not match:
-                # #1321 — no local copy, so the dialog offers a CODING COPY. Its import
-                # lands nobody by name (#1352 — every install's first coder is
-                # "Researcher"), so the dialog reads this preview to ask which of the
-                # file's people is you (D2); a coder known by identity needs no answer.
-                file_coders = build_merge_coder_preview(db, tmp_path)
-            if match:
-                existing_project = {"id": match.id, "name": match.name}
-                # Track J · J3-2: a merge is possible — surface the file's coders +
-                # their local match candidates so the UI can confirm the mapping (D8).
-                merge_coders = build_merge_coder_preview(db, tmp_path)
-                # Track J · J3-2b: + the divergent codes (if any) with ranked local
-                # reconcile candidates, so the UI can show the reconcile step BEFORE
-                # attempting the merge (no failed-merge round-trip). Empty when the
-                # codebook is shared-frozen.
-                merge_codes_preview = build_merge_code_preview(db, tmp_path, match.id)
-                # #1190 (D15): what the merge would also ADD (deleted things coming back).
-                # OFF the event loop: it reads the archive's `dataset_rows` member once and
-                # asks the database about every record — 1.3 s on BES (122,382 records,
-                # 2026-10-23), which on the loop holds every request, `/health` included
-                # (#1022). The session is used by that one thread while this awaits it.
-                merge_additions = await run_in_threadpool(
-                    build_merge_additions_preview, db, tmp_path, match.id)
-        return {
-            **result,
-            "existing_project": existing_project,
-            "merge_coders": merge_coders,
-            "merge_codes_preview": merge_codes_preview,
-            "file_coders": file_coders,
-            "merge_additions": merge_additions,
-        }
+        # 🔴 #1797 — OFF the event loop, all of it. The coder preview falls back to
+        # parsing `project.json` for an archive with no `merge_preview.json`, measured
+        # at +1.5 GB and 13.2 s for a 0.3 MB file declaring 300 MB — on the loop, that
+        # held every request, `/health` included (#1022), merely because the file was
+        # chosen. The session is used by that one thread while this awaits it, as the
+        # merge-additions preview's already was.
+        return await run_in_threadpool(_validate_import_result, db, tmp_path, user)
     except ValueError as e:
         raise HTTPException(400, str(e))
     finally:
         if tmp_path.exists():
             os.unlink(tmp_path)
+
+
+def _validate_import_result(db: Session, tmp_path, user: User) -> dict:
+    """`validate_import_endpoint`'s answer, computed in a worker thread (#1797)."""
+    result = validate_project_file(tmp_path)
+    existing_project = None
+    merge_coders = None
+    merge_codes_preview = None
+    file_coders = None
+    merge_additions = None
+    incoming_uuid = result["manifest"].get("project_uuid")
+    if incoming_uuid:
+        match = _find_existing_project_by_uuid(db, incoming_uuid, user)
+        if not match:
+            # #1321 — no local copy, so the dialog offers a CODING COPY. Its import
+            # lands nobody by name (#1352 — every install's first coder is
+            # "Researcher"), so the dialog reads this preview to ask which of the
+            # file's people is you (D2); a coder known by identity needs no answer.
+            file_coders = build_merge_coder_preview(db, tmp_path)
+        if match:
+            existing_project = {"id": match.id, "name": match.name}
+            # #1813 (a): a file every in-place import would refuse for its values (#1722's
+            # closed values, #1798's numbers) is refused HERE, before the merge's or the
+            # overwrite's confirm flow — it was refused only at Run. One parse, shared with
+            # the additions preview below, which read `project.json` here already.
+            file_data = read_project_json(tmp_path)
+            refuse_values_every_import_refuses(file_data, streamed=streamed_entity_keys(tmp_path))
+            # Track J · J3-2: a merge is possible — surface the file's coders +
+            # their local match candidates so the UI can confirm the mapping (D8).
+            merge_coders = build_merge_coder_preview(db, tmp_path)
+            # Track J · J3-2b: + the divergent codes (if any) with ranked local
+            # reconcile candidates, so the UI can show the reconcile step BEFORE
+            # attempting the merge (no failed-merge round-trip). Empty when the
+            # codebook is shared-frozen.
+            merge_codes_preview = build_merge_code_preview(db, tmp_path, match.id)
+            # #1190 (D15): what the merge would also ADD (deleted things coming back).
+            # It reads the archive's `dataset_rows` member once and asks the database
+            # about every record — 1.3 s on BES (122,382 records, 2026-10-23).
+            merge_additions = build_merge_additions_preview(db, tmp_path, match.id, data=file_data)
+    return {
+        **result,
+        "existing_project": existing_project,
+        "merge_coders": merge_coders,
+        "merge_codes_preview": merge_codes_preview,
+        "file_coders": file_coders,
+        "merge_additions": merge_additions,
+    }
 
 
 def _import_failure(import_mode: str, *, disk_full: bool) -> str:

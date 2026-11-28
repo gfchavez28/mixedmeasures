@@ -288,7 +288,7 @@ describe('shapeFrequencyBars — per-category intervals', () => {
   it('carries the interval through label hiding and scale reversal', () => {
     // Both options rewrite `scaleOrder`; a CI looked up by index rather than by
     // label would silently attach the wrong interval to each bar.
-    const bars = shapeFrequencyBars(metric(rd), { reverseScale: true })
+    const bars = shapeFrequencyBars(metric(rd), { categoryOrder: 'reversed' })
     expect(bars.map(b => b.label)).toEqual(['High', 'Neutral', 'Low'])
     expect(bars[0].ciLower).toBe(27.6)
 
@@ -299,9 +299,12 @@ describe('shapeFrequencyBars — per-category intervals', () => {
 })
 
 describe('getVisibleOptions — where the CI toggle is offered', () => {
-  it('offers error bars on a frequency BAR chart', () => {
-    expect(getVisibleOptions('horizontal_bar', 'frequency_distribution').showCI).toBe(true)
-    expect(getVisibleOptions('vertical_bar', 'frequency_distribution').showCI).toBe(true)
+  it('#1757 AQ-4: does NOT offer error bars on a frequency BAR chart, where none is drawn', () => {
+    // This test asserted `true` from queue #42 until 2026-11-24c, pinning a toggle
+    // no frequency renderer ever honoured (the controls round drove it: ticked,
+    // nothing drawn). The per-category intervals still reach the workbook and R.
+    expect(getVisibleOptions('horizontal_bar', 'frequency_distribution').showCI).toBe(false)
+    expect(getVisibleOptions('vertical_bar', 'frequency_distribution').showCI).toBe(false)
   })
 
   it('withholds them where an error bar would be a false statement', () => {
@@ -524,6 +527,9 @@ describe('#522 — getVisibleOptions declares the FULL histogram row', () => {
       crossTabColumn: false,
       crossTabDisplay: false,
       binWidth: true,               // and it is the only type that gets this one
+      variableN: true,              // #1757: offered as before (one bin per category)
+      dataFont: true,               // #1757: the data labels are drawn at the default state
+      titleFont: true,              // #1757: the default state has a title
     })
   })
 

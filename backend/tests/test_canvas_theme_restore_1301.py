@@ -285,3 +285,83 @@ def test_a_record_naming_another_entry_fails_closed(http):
     _withdrawn(cv.pid)
     assert cv.restore({**rec, "deleted_audit_id": 10**9}).status_code == 409  # after every withdrawal
     assert cv.restore({**rec, "deleted_audit_id": None}).status_code == 409   # absent
+
+
+# ── #1806 — a joint display's DRIFT STAMP in a deleted section's record ──────────────────────
+#
+# A stamp printed the display's cells as they were when its meta-inference was saved — for a
+# group of one, the person's answer. A withdrawal clears every live stamp's figures (#1674 D357),
+# but the record lives only in the page's undo history, so the gate (quotes, pins, cases) let a
+# stamp-only section come back after a withdrawal WITH the figures. Now the restore clears them,
+# exactly as the withdrawal did to every live display.
+
+CELLS = {"variable:7:Franklin": "Opposed the merger 1, n 1", "code:3:Franklin": "1 of 1"}
+
+
+def _stamped_display(*, as_string: bool = False) -> dict:
+    import json
+    display = {"group_by_column_id": None, "rows": [{
+        "key": "r0", "construct": "Merger views", "code_ids": [], "column_ids": [], "pins": [],
+        "baseline": {"hash": "h-1", "cells": CELLS, "stamped_at": "2026-11-15", "scope": "all"},
+    }]}
+    return {"type": "doc", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "My reading of the merger."}]},
+        {"type": "joint-display", "attrs": {
+            "displayKey": "k-1806", "figureEpoch": 1,
+            "display": json.dumps(display) if as_string else display}},
+    ]}
+
+
+def _restored_stamp(theme: dict) -> dict:
+    import json
+    node = theme["content"]["content"][1]
+    display = node["attrs"]["display"]
+    if isinstance(display, str):
+        display = json.loads(display)
+    return display["rows"][0]["baseline"]
+
+
+@pytest.mark.parametrize("as_string", [False, True], ids=["object", "string-held"])
+def test_a_stamp_comes_back_after_a_withdrawal_WITHOUT_its_figures(http, as_string):
+    cv = _Canvas(http, f"Stamp 1806 {as_string}")
+    t = cv.theme(name="Joint display section")
+    cv.patch(t["id"], content=_stamped_display(as_string=as_string))
+    rec = _ok(cv.delete(t["id"]))["restore"]
+    _withdrawn(cv.pid)
+
+    r = cv.restore(rec)
+    assert r.status_code == 201, r.text  # restored, not refused: a stamp is re-made with one press
+    back = cv.by_id(r.json()["theme"]["id"])
+    stamp = _restored_stamp(back)
+    assert "cells" not in stamp and "hash" not in stamp, stamp
+    assert stamp["cleared"] == "withdrawal"
+    # What D357 keeps: the date and the scope. And the rest of the section is untouched.
+    assert stamp["stamped_at"] == "2026-11-15" and stamp["scope"] == "all"
+    assert back["content"]["content"][0] == _stamped_display()["content"][0]
+    assert "Opposed the merger" not in str(back["content"])
+
+
+def test_CONTROL_a_stamp_deleted_after_the_withdrawal_keeps_its_figures(http):
+    """The clear follows the gate's own "since": a delete made after every withdrawal is what the
+    withdrawal already reached, so its stamp comes back as it was (an always-clear would fail)."""
+    cv = _Canvas(http, "Stamp 1806 after")
+    _withdrawn(cv.pid)
+    t = cv.theme(name="Later section")
+    cv.patch(t["id"], content=_stamped_display())
+    rec = _ok(cv.delete(t["id"]))["restore"]
+    r = cv.restore(rec)
+    assert r.status_code == 201, r.text
+    stamp = _restored_stamp(cv.by_id(r.json()["theme"]["id"]))
+    assert stamp["cells"] == CELLS and stamp["hash"] == "h-1" and "cleared" not in stamp
+
+
+def test_a_stamp_beside_a_quote_is_still_refused(http):
+    """The quote gate answers first: a record holding a quote stays refused, stamp or not."""
+    cv = _Canvas(http, "Stamp 1806 with quote")
+    t = cv.theme(name="Both")
+    doc = _stamped_display()
+    doc["content"].append(QUOTE["content"][1])
+    cv.patch(t["id"], content=doc)
+    rec = _ok(cv.delete(t["id"]))["restore"]
+    _withdrawn(cv.pid)
+    assert cv.restore(rec).status_code == 409

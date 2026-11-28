@@ -292,7 +292,10 @@ const QuoteCard = memo(function QuoteCard({
             />
           ) : (
             <div className="flex flex-wrap items-center gap-1">
-              {excerpt.applied_codes.map(c => (
+              {/* One chip per CODE: `applied_codes` holds one per application, so two coders in
+                  scope with the same code drew it twice on one React key (#441). Reachable since
+                  #1758, which makes a card read-only outside the viewer's own coding. */}
+              {[...new Map(excerpt.applied_codes.map(c => [c.id, c] as const)).values()].map(c => (
                 <CodeChip key={c.id} code={c} size="xs" onClick={onFocusCode} />
               ))}
             </div>

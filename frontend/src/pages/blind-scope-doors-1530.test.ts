@@ -81,7 +81,8 @@ const DOORS: Record<string, Record<string, Decision>> = {
     'exportApi.codeCooccurrence': 'the page’s effective scope (#499)',
     // D98: the door's api now forwards the `coder_ids` its `filterParams` always carried.
     'exportApi.codedSegments': 'the page’s effective scope (#499)',
-    'excerptsApi.listQuoted': 'withholding: the viewer alone',
+    // #1758: the board reads the page's coder filter too (and its layer), not only while blind.
+    'excerptsApi.listQuoted': 'the page’s effective scope (#499)',
     // #1615 (r3-6): a demographic subtype holding a rating-derived column is left out of the
     // filter options while blind (its values → participant ids would sort people by a score).
     'codeAnalysisApi.demographicFilters': 'withholding: the viewer alone',
@@ -105,7 +106,8 @@ const DOORS: Record<string, Record<string, Decision>> = {
     'codeAnalysisApi.textsWithContext': 'withholding: the viewer alone',
   },
   'components/qualitative-analysis/QuoteBoardView.tsx': {
-    'excerptsApi.listQuoted': 'withholding: the viewer alone',
+    // It sends the page's `filterParams` (`quoteFilterParams`) — #1758: the effective scope.
+    'excerptsApi.listQuoted': 'the page’s effective scope (#499)',
   },
   // #1615 — the filters, the cross-tab variable and the density grouping read a column the
   // researcher picks: while withholding each sends `ratings_follow_coder_ids`, and a variable
@@ -157,6 +159,9 @@ const DOORS: Record<string, Record<string, Decision>> = {
     'comparisonsApi.groupComparison': 'withholding: the viewer alone',
     'codeAnalysisApi.sourceFrequencies': 'the figure’s saved scope; the viewer for ratings (#1615)',
     'codeAnalysisApi.demographicComparison': 'the figure’s saved scope; the viewer for ratings (#1615)',
+    // #1813 (c): the variables' TYPES, to stand *Most common first* down on an ordered one —
+    // ChartEmbedView's read of the same list, under its key; no value is read.
+    'metricsApi.analysisColumns': 'names only — no values (#1615)',
   },
   // The embed reads the list for its TITLE (a column's name), never a value.
   'components/canvas/extensions/ChartEmbedView.tsx': {
@@ -196,6 +201,13 @@ const DOORS: Record<string, Record<string, Decision>> = {
   },
   'components/canvas/joint-display/useMisfitReads.ts': {
     'jointDisplayApi.cases': 'withholding: the viewer alone',
+  },
+  // Joint display slice 2 (r6, D316): the guided flow — the display's own compute and the Listing's
+  // (both under the view's `displayCoderScope`, handed in once it has settled), and the
+  // viewer's variable list (the builder's read: rating scores marked, hidden and counted).
+  'components/canvas/joint-display/GuidedFlow.tsx': {
+    'jointDisplayApi.compute': 'withholding: the viewer alone',
+    'metricsApi.analysisColumns': 'withholding: the viewer alone',
   },
   // Joint display session C (D174): the canvas export reads each display's numbers itself, under
   // the export lens — whose `blind` is `useBlindMode`'s `withholding` (`CanvasView`, pinned by
@@ -274,12 +286,22 @@ describe('the wiring a scan can see', () => {
     // The *By Source* view's chips (D102, client lens — its payloads name each code's coder).
     // #1541: the viewer's own allow-list while withholding, never the roster hide set.
     expect(src).toMatch(/coderLens=\{bySourceLens\}/)
-    expect(src).toMatch(/\(\) => \(withholding \? onlyCoders\(self != null \? \[self\] : \[\]\) : null\)/)
+    // #1758 (AL-17): the coder filter's allow-list when NOT withholding — the viewer's own still wins.
+    // #1814: while withholding, the LAYER's withheld scope (`withheldCoderScope` — the project's
+    // models under Machine, the viewer otherwise; empty for an unknown viewer, fail closed).
+    expect(src).toMatch(/\(\) => \(withholding\s*\?\s*onlyCoders\(withheldScope != null \? \[\.\.\.withheldScope\] : \[\]\)\s*:\s*\(qa\.layerScope !== 'consensus' && qa\.coderIds\.length > 0 \? onlyCoders\(qa\.coderIds\) : null\)\)/)
+    expect(src).toMatch(/withheldCoderScope\(qa\.layerScope, self, projectKinds\.machineIds\)/)
     expect(src).not.toMatch(/coderLens=\{withholding \? blindLens : null\}/)
-    expect(src).toMatch(/coder_ids: withholding && self != null \? String\(self\) : undefined,\n\s*\}\), \[qa\.participantIds, withholding, self\]\)/)
-    // The lifted Quote Board read is server-scoped by the blind state: it waits, and its key names the scope.
+    // #1758: the board sends the page's EFFECTIVE scope — still the viewer alone while
+    // withholding (D99, the line after), the coder filter otherwise — beside its layer.
+    expect(src).toMatch(/coder_ids: qa\.layerScope === 'consensus' \? undefined : effectiveCoderIncludeCsv,\n\s*layer_scope: qa\.layerScope,/)
+    // #1814: the withheld scope is the LAYER's — the viewer alone but under Machine.
+    expect(src).toMatch(/const effectiveCoderIncludeCsv = withholding && withheldScope != null\s*\?\s*withheldScope\.join\(','\)\s*:\s*coderIncludeCsv/)
+    // The lifted Quote Board read is server-scoped by the blind state: it waits — since #1814 for
+    // the layer's scope too (`scopeSettled`) — and its key names the scope.
     expect(src).toMatch(/queryKey: quotedExcerptsQueryKey\(pid, quoteFilterParams\)/)
-    expect(src).toMatch(/enabled: !!pid && qa\.tab === 'quoteboard' && blindSettled/)
+    expect(src).toMatch(/enabled: !!pid && qa\.tab === 'quoteboard' && scopeSettled/)
+    expect(src).toMatch(/const scopeSettled = blindSettled\s*&&/)
   })
 
   it('the Quote Board: its fallback read waits too, and a drag saves through the merge', () => {
@@ -332,6 +354,14 @@ describe('the wiring a scan can see', () => {
     const counts = read('components/canvas/joint-display/useMisfitReads.ts')
     expect(counts).toMatch(/queryKey: \['joint-display-cases', projectId, request\],/)
     expect(counts).toMatch(/enabled: enabled && !noViewer && request != null,/)
+    // Joint display slice 2 (r6): the guided flow asks with the VIEW's scope (handed in by the
+    // node view, never re-derived), keys on the request, and is offered only once the view's
+    // scope has settled — the request carries the scope as it was at the press.
+    const guided = read('components/canvas/joint-display/GuidedFlow.tsx')
+    expect(view).toMatch(/\{canOpenDialogs && scopeReady && \(/)
+    expect(view).toMatch(/openDialog\(\{ kind: 'guided', displayKey, display, scope, scopeReady, self, withholding, coderName \}\)/)
+    expect(guided).toMatch(/queryKey: \['joint-display', projectId, request\],\n\s*queryFn: \(\) => jointDisplayApi\.compute\(projectId, request!\),\n\s*enabled: request != null && scopeReady,/)
+    expect(guided).toMatch(/queryKey: \['joint-display-listing', projectId, listingReq\],\n\s*queryFn: \(\) => jointDisplayApi\.compute\(projectId, listingReq!\),\n\s*enabled: listingReq != null && scopeReady,/)
     const exporter = read('lib/canvas-export.ts')
     // D96 rides the compute's own gate: a case read only once the numbers were read.
     expect(exporter).toMatch(/if \(data\) \{\s*await Promise\.all\(display\.rows\.filter\(hasMisfit\)/)
@@ -360,7 +390,8 @@ describe('the wiring a scan can see', () => {
     // reads while withholding with no viewer to scope to (D96).
     const exporter = read('lib/canvas-export.ts')
     expect(exporter).toMatch(/const scope = displayCoderScope\(timelineLens\.blind, timelineLens\.self\)/)
-    expect(exporter).toMatch(/if \(scope == null\) \{\s*unavailable = 'The joint display was not computed/)
+    // D361's sentence is the vocabulary's since the guided flow says it too (DISPLAY_NO_VIEWER_TEXT).
+    expect(exporter).toMatch(/if \(scope == null\) \{\s*unavailable = DISPLAY_NO_VIEWER_TEXT/)
     expect(exporter).toMatch(/withholding: timelineLens\.blind, self: timelineLens\.self/)
   })
 

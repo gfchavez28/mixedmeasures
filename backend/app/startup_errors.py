@@ -67,6 +67,26 @@ class FatalStartupError(Exception):
     """
 
 
+class PortInUseError(FatalStartupError):
+    """#1743 — another program holds the port the shell chose for this launch.
+
+    The shell checks the port is free, then lets it go, and the engine binds it only after
+    its whole startup. A program that started listening there in between answers the shell's
+    probe without the token's proof (the shell then says so itself), or answers something
+    else, or nothing — and then uvicorn cannot bind and exits 1 with only a log line, which
+    reached the dialog as "the local engine exited unexpectedly". `run_server.py` reports it
+    with this message instead. Words kept in step with `backend-process.js::foreignPortMessage`.
+    """
+
+
+def port_in_use_message(port: int) -> str:
+    return (
+        f"Another program on this computer is using the address Mixed Measures needs "
+        f"(port {port}), so Mixed Measures could not start. Quit, then start Mixed Measures "
+        f"again: it will choose a different port."
+    )
+
+
 def fatal_startup_message(exc: BaseException) -> str:
     """The single line of user-facing text for a startup failure.
 

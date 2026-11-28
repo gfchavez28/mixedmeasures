@@ -87,7 +87,8 @@ from .missing_values import (
     parse_missing_rules,
 )
 from .recode import apply_definition_to_column, compute_value
-from .dataset_import import _compute_value_numeric
+from .dataset_import import _compute_value_numeric, _strip_numeric
+from .value_labels import keeps_unmapped_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -347,18 +348,29 @@ def apply_missing_declaration(
                 vn = float(computed) if computed is not None else None
             except (ValueError, TypeError):
                 vn = None
+            if (
+                vn is None
+                and not is_missing(target_text, new_rules)
+                and keeps_unmapped_numbers(primary, column, assigns_new_numbers=True)
+            ):
+                # #1729: a code the value-label primary does not map regains the
+                # number it parses to — the number `apply_value_labels` kept on
+                # every undeclared code. Ordinal stays text-only (#1730).
+                vn = _strip_numeric(target_text)
         else:
             vn = _compute_value_numeric(
                 target_text, col_type, scale_labels, scale_values,
                 missing_rules=new_rules,
             )
         if (
-            vn is None
-            and not is_missing(target_text, new_rules)
+            not is_missing(target_text, new_rules)
             and primary_rtype != "category_group"
+            and target_text not in recovered_unmapped
         ):
             # Not reported under a category_group primary — text-only is that
-            # column's designed state, not an unmapped value.
+            # column's designed state, not an unmapped value. A CANDIDATE only:
+            # the #603 re-apply below may still NULL it (a primary's own
+            # exclusion), so the list is settled from the cells (#1729).
             recovered_unmapped.append(target_text)
 
         recovered_rows += (
@@ -421,14 +433,35 @@ def apply_missing_declaration(
     # the recovered/declared cells' own rows). apply_definition_to_column,
     # never recompute_primary_value_numeric — the write-back would re-add a
     # numeric sentinel to scale_labels on UN-declare (J-D3 forbids re-adding).
-    # scale_map re-apply is a cheap idempotent no-op; category_group columns
-    # are all-NULL by clear semantics and need nothing.
+    # A scale_map re-apply is NOT a no-op: its CASE NULLs every cell the mapping
+    # does not cover, so the value-label primary, whose mapping holds only the
+    # labelled codes, took the number from every undeclared code (#1729: the 40
+    # existing 4s of a column labelling only 3). `keeps_unmapped_numbers` keeps
+    # them; a researcher's scale_map still NULLs what it does not map.
+    # category_group columns are all-NULL by clear semantics and need nothing.
     if primary is not None and primary_rtype in ("scale_map", "reverse"):
         # Load-bearing flush (#439 class): the session runs autoflush=False and
         # apply_definition_to_column re-reads column.missing_values FROM THE
         # DB — without this it re-applies under the OLD declaration.
         db.flush()
-        apply_definition_to_column(db, primary)
+        apply_definition_to_column(
+            db, primary,
+            keep_unmapped=keeps_unmapped_numbers(primary, column, assigns_new_numbers=False),
+        )
+
+    if recovered_unmapped:
+        # Read from the cells: a recovered value is "unmapped" when it ENDED with
+        # no number, whichever step decided it (#1729).
+        unnumbered = {
+            t for (t,) in db.query(DatasetValue.value_text)
+            .filter(
+                DatasetValue.column_id == column.id,
+                DatasetValue.value_numeric.is_(None),
+                DatasetValue.value_text.isnot(None),
+            )
+            .distinct()
+        }
+        recovered_unmapped = [t for t in recovered_unmapped if t in unnumbered]
 
     db.flush()
     return {

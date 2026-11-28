@@ -20,7 +20,7 @@ import { ExcerptEmbed, ChartEmbed, MemoEmbed, CalloutStat, ImageEmbed, JointDisp
 import SlashCommandList from './SlashCommandList'
 import type { SlashCommandListRef } from './SlashCommandList'
 import { COMMANDS, DEFERRED_SLASH_TYPES, type SlashCommand as SlashCommandItem } from './extensions/slash-commands'
-import { describeRewrites } from './canvas-utils'
+import { describeRewrites, type ThemeSaveCause } from './canvas-utils'
 import { CURRENT_FIGURE_EPOCH } from './figure-baseline'
 import { placeBlock } from './insert-block'
 
@@ -37,7 +37,7 @@ export interface InsertNodeHandle {
 
 interface ThemeEditorProps {
   content: Record<string, unknown> | null
-  onUpdate: (json: Record<string, unknown>) => void
+  onUpdate: (json: Record<string, unknown>, cause?: ThemeSaveCause) => void
   editable?: boolean
   placeholder?: string
   mentionItems?: ThemeMentionItem[]
@@ -53,12 +53,26 @@ interface ThemeEditorProps {
   onContentChange?: () => void
   /** Accessible label for the editor (read by screen readers) */
   ariaLabel?: string
+  /**
+   * #1815 — registers a function that sends this editor's WAITING save now (nothing when none
+   * waits); returns its unregister. The Writing view calls every one before a snapshot restore
+   * (`writing-saves.ts`), so a change still inside its debounce reaches the server first.
+   */
+  registerFlush?: (flush: () => void) => () => void
 }
 
 // ── Auto-save constants ──────────────────────────────────────────────────
 
 const DEBOUNCE_MS = 3_000
 const MAX_INTERVAL_MS = 30_000
+
+type DebounceRef = MutableRefObject<ReturnType<typeof setTimeout> | undefined>
+
+/** Drop the waiting save's timer and mark that none is waiting (#1807 reads the mark). */
+function clearPendingSave(debounceRef: DebounceRef) {
+  clearTimeout(debounceRef.current)
+  debounceRef.current = undefined
+}
 
 // ── Component ────────────────────────────────────────────────────────────
 
@@ -76,6 +90,7 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     onFocus,
     onContentChange,
     ariaLabel,
+    registerFlush,
   },
   ref,
 ) {
@@ -209,7 +224,7 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     ariaLabel,
     onBlur: (json) => {
       // Immediate save on blur — cancel any pending debounce
-      clearTimeout(debounceRef.current)
+      clearPendingSave(debounceRef)
       lastSaveRef.current = Date.now()
       onUpdateRef.current(json)
     },
@@ -233,13 +248,15 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     })
     // Self-heal save so subsequent loads find clean content. Uses the same
     // path as user edits — debounce/maxinterval state is updated to match.
-    clearTimeout(debounceRef.current)
+    clearPendingSave(debounceRef)
     lastSaveRef.current = Date.now()
     onUpdateRef.current(editor.getJSON() as Record<string, unknown>)
   }, [editor, editable, rewrites])
 
   // ── Debounced auto-save ────────────────────────────────────────────────
 
+  // `undefined` exactly while no save is waiting — the unmount flush below asks it (#1807), so
+  // every path that sends or drops the waiting save goes through `clearPendingSave`.
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   // Initialized in a mount effect (not `useRef(Date.now())`) so Date.now() isn't
   // called during render — react-hooks impure-call rule. First read of this ref is
@@ -254,7 +271,7 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     if (!editor) return
     const handler = () => {
       onContentChangeRef.current?.()
-      clearTimeout(debounceRef.current)
+      clearPendingSave(debounceRef)
       const now = Date.now()
       // Force save if max interval exceeded
       if (now - lastSaveRef.current >= MAX_INTERVAL_MS) {
@@ -263,6 +280,7 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
         return
       }
       debounceRef.current = setTimeout(() => {
+        debounceRef.current = undefined
         lastSaveRef.current = Date.now()
         onUpdateRef.current(editor.getJSON() as Record<string, unknown>)
       }, DEBOUNCE_MS)
@@ -270,9 +288,31 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     editor.on('update', handler)
     return () => {
       editor.off('update', handler)
-      clearTimeout(debounceRef.current)
+      // 🔴 #1807 — a change still waiting for its debounce is SENT, never dropped. Only a blur
+      // flushed it before, and a write made from outside the editor (a hosted dialog, a node
+      // view's button, every guided-flow step) never blurs it — so closing the Writing view,
+      // opening Spatial or following a link within 3 s lost it. Tiptap destroys the editor on a
+      // timer after this cleanup, and its state outlives `destroy()`, so `getJSON` is safe here.
+      // ⚠️ Quitting the app is #1340's door, not this one: `beforeunload` does not unmount.
+      if (debounceRef.current !== undefined) {
+        clearPendingSave(debounceRef)
+        lastSaveRef.current = Date.now()
+        onUpdateRef.current(editor.getJSON() as Record<string, unknown>, 'closing')
+      }
     }
   }, [editor])
+
+  // #1815 — the same waiting save, sent on request (before a snapshot restore) as an ordinary
+  // save: the editor stays mounted, and its save must land before the restore is sent.
+  useEffect(() => {
+    if (!editor || !registerFlush) return
+    return registerFlush(() => {
+      if (debounceRef.current === undefined) return
+      clearPendingSave(debounceRef)
+      lastSaveRef.current = Date.now()
+      onUpdateRef.current(editor.getJSON() as Record<string, unknown>)
+    })
+  }, [editor, registerFlush])
 
   // ── Focus tracking ─────────────────────────────────────────────────────
 

@@ -95,7 +95,7 @@ import {
 import { describeResult, isDisplayResult } from '@/lib/joint-display-results'
 import { caseCountRequest, hasMisfit, misfitReportFacts, type MisfitReportFacts } from '@/lib/joint-display-cases'
 import { withheldAttributionColumn } from '@/lib/blind-rating-columns'
-import { attributionUnusableNote } from '@/lib/joint-display-vocabulary'
+import { attributionUnusableNote, DISPLAY_NO_VIEWER_TEXT } from '@/lib/joint-display-vocabulary'
 import { formatWrittenDate, todayIso } from '@/components/canvas/joint-display/display-helpers'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -447,7 +447,7 @@ export async function fetchDisplayReports(
     if (scope == null) {
       // `useBlindScope`'s rule (D96): a read with no one to scope it to must not run — and
       // since D361 there is no scope to build one from (`computeRequest` answers null).
-      unavailable = 'The joint display was not computed: the coder could not be identified while blind mode is on.'
+      unavailable = DISPLAY_NO_VIEWER_TEXT
     } else if (request == null) unavailable = NO_GROUPING_TEXT
     else {
       try {

@@ -83,6 +83,7 @@ function setup(
     segments?: Segment[]
     followPlayhead?: boolean
     findUnitsAtTime?: (units: Segment[], time: number) => number[]
+    isSelectable?: (unit: Segment) => boolean
   } = {},
 ) {
   const onSelectionChange = vi.fn()
@@ -102,6 +103,7 @@ function setup(
         source: conv,
         followPlayhead: opts.followPlayhead,
         findUnitsAtTime: opts.findUnitsAtTime,
+        isSelectable: opts.isSelectable,
       }),
     { initialProps: props },
   )
@@ -244,6 +246,24 @@ describe('usePlayback — #558: pausing must not rewind to the segment start', (
     const { rerender } = setup([1])
     act(() => rerender({ sel: [4] }))
     expect(audio.currentTime).toBeCloseTo(98.5, 3)
+  })
+
+  // #1766 review (probe O1) — a scrub selected the nearest unit even when the
+  // list's search hid it, so the selection was dropped with a notice and the
+  // researcher's own selection went with it.
+  it('#1766: a scrub selects the nearest unit the list SHOWS, and still moves the media where it was sent', () => {
+    const { result, onSelectionChange } = setup([1], { isSelectable: s => s.id !== 3 })
+    act(() => { result.current.handleTimeSeek(25) })   // inside segment 3, which is hidden
+    expect(audio.currentTime).toBeCloseTo(25, 3)
+    expect(onSelectionChange).toHaveBeenLastCalledWith([2])
+    expect(onSelectionChange).not.toHaveBeenCalledWith([3])
+  })
+
+  it('#1766: Play with Follow on and nothing selected starts on the first unit the list shows', () => {
+    const { result, onSelectionChange } = setup([], { isSelectable: s => s.id !== 1 })
+    act(() => { result.current.togglePlayback() })
+    expect(onSelectionChange).toHaveBeenCalledWith([2])
+    expect(onSelectionChange).not.toHaveBeenCalledWith([1])
   })
 
   it('a scrub commit stops the element and keeps the precise position', () => {

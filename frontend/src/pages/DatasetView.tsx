@@ -39,12 +39,14 @@ import {
   crosswalkApi,
   extractApiError,
   isRequestTimeout,
+  saveFailureMessage,
   type DatasetColumn,
   type DatasetDataResponse,
   type RecodeDefinitionSummary,
   DATASET_PAGE_SIZE,
 } from '@/lib/api'
 import { toast } from 'sonner'
+import { reportsItsOwnFailure } from '@/lib/query-client'
 import {
   Dialog,
   DialogContent,
@@ -433,6 +435,10 @@ export default function DatasetView() {
       queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, iid] })
       queryClient.invalidateQueries({ queryKey: ['dataset-columns', pid, iid] })
     },
+    // #1776: the renames run inside undo entries, whose failure `useHistory` toasts
+    // (undo-history.md: one reporter per failure); the profile toggle below is not an
+    // entry and passes its own `onError`.
+    onError: reportsItsOwnFailure,
   })
 
   // #353: toggle whether this column appears in linked-participant profiles.
@@ -453,6 +459,10 @@ export default function DatasetView() {
               : `"${column.column_text}" hidden from participant profiles`,
           )
         },
+        // #1776: this call is NOT an undo entry, and the mutation opts out of the
+        // app-wide default (its undo entries report through `useHistory`) — so it
+        // reports its own failure, in the default's words.
+        onError: (err) => { toast.error(saveFailureMessage(err)) },
       },
     )
   }, [updateHeaderMutation, queryClient, pid])

@@ -76,12 +76,12 @@ const details = (pairs: [number, number][]) => pairs.map(([code_id, user_id]) =>
   code_id, user_id, attribution: null, is_universal: false, magnitude: null, magnitude_conflict: null,
 }))
 
-function renderBySource() {
+function renderBySource(query = '') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={['/projects/1/analysis/qualitative?tab=content&contentMode=by-source&contentSrc=c:5']}>
+        <MemoryRouter initialEntries={[`/projects/1/analysis/qualitative?tab=content&contentMode=by-source&contentSrc=c:5${query}`]}>
           <Routes>
             <Route path="/projects/:projectId/analysis/qualitative" element={<QualitativeAnalysisView />} />
           </Routes>
@@ -159,6 +159,38 @@ describe('#1541 — By Source while blind shows the viewer’s own chips only', 
       expect(row('T three').getByText('Carol theme')).toBeInTheDocument()
       expect(row('T one').getByText('Bob theme')).toBeInTheDocument()
       expect(row('T one').getByText('Alice theme')).toBeInTheDocument()
+    })
+  })
+})
+
+describe('#1758 (AL-17) — revealed, By Source follows the page’s coder filter', () => {
+  it('a filter to Bob shows Bob’s chips only — read-only, the viewer’s own being hidden (review)', async () => {
+    store[`mm-blind-revealed-1-${ALICE}`] = '1'
+    renderBySource(`&coders=${BOB}`)
+    await waitFor(() => {
+      expect(row('T one').getByText('Bob theme')).toBeInTheDocument()   // positive control, same DOM
+      expect(row('T one').queryByText('Alice theme')).toBeNull()
+      expect(row('T three').queryByText('Carol theme')).toBeNull()
+      expect(row('T one').queryByRole('button', { name: 'Add code' })).toBeNull()
+    })
+  })
+
+  it('a participant filter says it does not apply to By Source (the page draws the line)', async () => {
+    store[`mm-blind-revealed-1-${ALICE}`] = '1'
+    renderBySource('&pids=7')
+    await waitFor(() => {
+      row('T one')   // the reader drew
+      expect(screen.getByTestId('filter-not-applied')).toHaveTextContent(
+        'The participant filter does not apply to By Source: it shows the whole source.')
+    })
+  })
+
+  it('control: revealed with no filter, a passage offers Add code', async () => {
+    store[`mm-blind-revealed-1-${ALICE}`] = '1'
+    renderBySource()
+    await waitFor(() => {
+      expect(row('T one').getByText('Alice theme')).toBeInTheDocument()
+      expect(row('T one').getByRole('button', { name: 'Add code' })).toBeInTheDocument()
     })
   })
 })

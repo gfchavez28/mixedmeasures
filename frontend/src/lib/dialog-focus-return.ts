@@ -138,6 +138,44 @@ function focusMainContent(): HTMLElement | null {
 }
 
 /**
+ * #1828 (a) — a door that NAVIGATES from the button it was pressed on (the project list's
+ * *Open the example project*) leaves focus on `<body>`: the button unmounts with its page, and no
+ * dialog's return (rule 3, above) is there to catch it. This lands on the next page's
+ * `#main-content` — rule 3's target, the skip link's — once that page has mounted it, and only
+ * while focus has not moved anywhere ELSE (never steal). Stops after `timeoutMs`. Returns the stop
+ * function.
+ *
+ * 🔴 **Focus still on the element it was called from counts as lost.** `navigate` applies the new
+ * location in a transition, so at the call the old page is still mounted and focus is still on
+ * the pressed button — a check for `<body>` alone stopped at once, and focus fell when the page
+ * unmounted (the first build; its test passed only on a watcher an earlier test left behind).
+ * ⚠️ A landing still pending when another is asked needs no cancelling: it stops as soon as
+ * focus is anywhere it does not know (a replace-the-previous mechanism was built and its mutant
+ * survived — the outcome is the same either way).
+ */
+export function landOnMainContentAfterNavigate(timeoutMs: number = RESTORED_FOCUS_WATCH_MS): () => void {
+  const from = document.activeElement
+  let stopped = false
+  const attempt = () => {
+    if (stopped) return
+    const stillWhereItWas = from != null && from !== document.body && document.activeElement === from
+    if (!focusIsLost() && !stillWhereItWas) { stop(); return }
+    if (focusMainContent()) stop()
+  }
+  const observer = new MutationObserver(attempt)
+  const timer = setTimeout(() => stop(), timeoutMs)
+  function stop() {
+    if (stopped) return
+    stopped = true
+    observer.disconnect()
+    clearTimeout(timer)
+  }
+  observer.observe(document.body, { childList: true, subtree: true })
+  attempt()
+  return stop
+}
+
+/**
  * Watch a restored element for `timeoutMs`: if it is REMOVED while it still holds
  * focus, move focus to its place (rule 2, then rule 3). Stops as soon as focus
  * moves anywhere else — the researcher has moved on. Returns the stop function.

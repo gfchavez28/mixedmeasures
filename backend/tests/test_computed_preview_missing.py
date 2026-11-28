@@ -55,5 +55,7 @@ def test_the_preview_and_the_save_agree_on_a_declared_missing_code(db_session, e
 
     assert saved == saved_expected
     assert previewed == saved
-    # and no spurious "could not be evaluated" for a formula that saves fine
+    # and no spurious "cannot run" for a formula that saves fine (#1781: that
+    # sentence has its own field now, `evaluation_error`; it rode `warnings` before)
     assert preview["warnings"] == []
+    assert preview["evaluation_error"] is None

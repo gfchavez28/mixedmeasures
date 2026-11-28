@@ -641,7 +641,9 @@ export const FIT_PAIR_HELP =
   'A fit compares two strands. Record one for each pair you compare; each strand also shows whether it has evidence here.'
 /** r2-8 — DERIVED, never chosen: neither strand of the pair has data on the construct (Tonkin-Crine et al. 2016's "not applicable", never silence). */
 export const PAIR_NOT_APPLICABLE_LABEL = 'Not applicable'
-export const PAIR_NOT_APPLICABLE_TEXT = 'Not applicable: neither strand has evidence on this construct, so there is no fit to record.'
+/** The reason, ONE clause: the open construct's pair and the guided flow's Checking both say it (Q3, round-2 combine). */
+export const PAIR_NOT_APPLICABLE_REASON = 'neither strand has evidence on this construct, so there is no fit to record'
+export const PAIR_NOT_APPLICABLE_TEXT = `${PAIR_NOT_APPLICABLE_LABEL}: ${PAIR_NOT_APPLICABLE_REASON}.`
 export const ADD_FIT_PAIR_TEXT = 'Compare another pair'
 
 /**
@@ -880,3 +882,106 @@ export const driftClearedText = (date: string) =>
   `The numbers saved${date ? ` on ${date}` : ''} were cleared when a participant withdrew.`
 /** The button that re-stamps under the viewer's own coder view (D354, D357). */
 export const DRIFT_ACCEPT_CURRENT_TEXT = 'Accept the current numbers'
+
+// ── 4. The guided flow (joint display slice 2, r6; D316) ──────────────────────────────
+// After the Pillar Integration Process (PIP: Johnson, Grove & Clarke 2019) and its extension
+// (ePIP: Gauly, Ulahannan & Grove 2024). The step NAMES are theirs (r6-1); every step is
+// skippable and none is locked (L5). Nothing here suggests a match, a fit or a meta-inference.
+
+/** r6-1 — the five steps, in PIP/ePIP's order, each with its one help line. */
+export const GUIDED_STEPS = [
+  { key: 'listing', label: 'Listing',
+    help: 'Every code with material in each code strand’s sources, and every variable of each survey strand, with the constructs each is on. List them all before matching: a finding left off the list is never weighed.' },
+  { key: 'matching', label: 'Matching',
+    help: 'Place a listed code or variable on a construct, an existing one or a new one. A strand with nothing on a construct shows as not measured. Which findings belong together is your judgement; the app suggests none.' },
+  { key: 'checking', label: 'Checking',
+    help: 'What the app can count: gaps, fits not yet recorded, meta-inferences not yet written, numbers that moved. It grades nothing.' },
+  { key: 'pillar', label: 'Pillar building',
+    help: 'For each construct, the fit between its strands and your meta-inference: what the strands say together. The app never drafts either.' },
+  { key: 'writeup', label: 'Write-up',
+    help: 'The Report view is the table the export writes: each construct with its strands, fits and meta-inference.' },
+] as const
+export type GuidedStepKey = (typeof GUIDED_STEPS)[number]['key']
+
+/** r6-3 — the dialog's title, its description, and the display's button that opens it. */
+export const GUIDED_TITLE = 'Build step by step'
+export const GUIDED_OPEN_TEXT = 'Step by step'
+/** D361: blind with no viewer id asks nothing — the canvas export and the guided flow say it. */
+export const DISPLAY_NO_VIEWER_TEXT = 'The joint display was not computed: the coder could not be identified while blind mode is on.'
+export const GUIDED_DESCRIPTION =
+  'After the Pillar Integration Process (Johnson, Grove & Clarke 2019) and its extension (Gauly, Ulahannan & Grove 2024). Open the steps in any order. Every change is saved to the display as you make it, and Undo on the canvas takes it back.'
+
+/** Listing's count at zero and Matching's empty list say ONE sentence (Q3, round-2 combine). */
+export const GUIDED_ALL_PLACED_TEXT = 'Every listed code and variable is on a construct.'
+/** r6-4 — Listing's count: shown, never a gate (ePIP: list all findings, not a selection). */
+export function guidedUnplacedText(codes: number, variables: number): string {
+  const part = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  if (codes === 0 && variables === 0) return GUIDED_ALL_PLACED_TEXT
+  return `On no construct yet: ${part(codes, 'code', 'codes')} with material and ${part(variables, 'variable', 'variables')}. A count, never a gate: the display can be finished without them.`
+}
+/** #1827 (b): WHOSE coding the listing counts — "the display’s coder scope" did not say, and while
+ *  blind the display’s own notice saying so sits behind this dialog. */
+export function guidedCodingCounted(yoursOnly: boolean): string {
+  // "person", never "coder": the listing reads the people's layer, so a model's coding is not in it.
+  return yoursOnly ? 'counting your own coding only (blind mode)' : 'counting every person’s coding'
+}
+export function guidedCodesScopeText(yoursOnly: boolean): string {
+  return `Codes coded for at least one participant in the display’s groups, in this strand’s own sources, ${guidedCodingCounted(yoursOnly)}.`
+}
+export function guidedObservationScopeText(yoursOnly: boolean): string {
+  return `Codes on at least one clip of this strand’s observations, ${guidedCodingCounted(yoursOnly)}.`
+}
+export const GUIDED_VARIABLES_SCOPE_TEXT =
+  'Every variable of this strand’s dataset that a cell can summarise, except the one that forms the groups.'
+/** #1827 (a): a strand with no dataset of its own (each construct chooses one) lists every
+ *  dataset’s — and says each is named with its dataset only when more than one is listed. */
+export function guidedVariablesScopeText(everyDataset: boolean, namedByDataset: boolean): string {
+  if (!everyDataset) return GUIDED_VARIABLES_SCOPE_TEXT
+  const base = 'Every variable of every dataset that a cell can summarise, except the one that forms the groups: this strand has no dataset of its own.'
+  return namedByDataset ? `${base} Each is named with its dataset.` : base
+}
+export const GUIDED_NOTHING_LISTED_TEXT = 'Nothing in this strand has material yet.'
+export const GUIDED_ON_NO_ROW_TEXT = 'on no construct'
+
+/** r6-5 — Matching's controls: per unplaced item, a select that CHOOSES the construct and a
+ *  *Place* button that writes. The select never writes: arrow keys change a closed native select
+ *  (Windows), which placed an item the researcher was only browsing past (WCAG 3.2.2). */
+export const GUIDED_PLACE_PROMPT = 'Choose a construct…'
+export const GUIDED_NEW_ROW_OPTION = 'A new construct named after it'
+export const GUIDED_PLACE_BUTTON = 'Place'
+export function guidedTargetLabel(item: string, strand: string): string {
+  return `Construct for ${item} (${strand})`
+}
+/** The button's name: its visible word first (WCAG 2.5.3), then the item it places. */
+export function guidedPlaceLabel(item: string, strand: string): string {
+  return `Place ${item} (${strand})`
+}
+/** The new-construct option once the display holds the server's row cap (`MAX_CONSTRUCTS`). */
+export const GUIDED_NEW_ROW_FULL_OPTION = `${GUIDED_NEW_ROW_OPTION} (the display holds ${MAX_CONSTRUCTS} constructs)`
+/** A construct whose binding from this strand is at the server's cap is offered disabled, saying
+ *  why (D317's cap — a 51st made the whole display fail to compute). */
+export function guidedPlaceFullOption(construct: string): string {
+  return `${construct} (holds ${MAX_IDS_PER_BINDING} from this strand)`
+}
+
+/** r6-6 — Checking: one sentence per check the app can compute, and the debrief line. A strand
+ *  not measured says WHY when the server named a reason (#1659's `notMeasuredClause`). */
+export const GUIDED_CHECK_TEXT = {
+  not_measured: (construct: string, strand: string, why: string | null) =>
+    why ? `${construct}: ${strand} is not measured — ${why}.` : `${construct}: ${strand} is not measured.`,
+  not_applicable: (construct: string, pair: string) => `${construct}: ${pair} is not applicable — ${PAIR_NOT_APPLICABLE_REASON}.`,
+  no_fit: (construct: string) => `${construct}: no fit recorded yet.`,
+  no_meta: (construct: string) => `${construct}: no meta-inference written yet.`,
+  drift: (construct: string) => `${construct}: the numbers moved since they were saved with its meta-inference.`,
+} as const
+export const GUIDED_NO_CHECKS_TEXT = 'Nothing the app can count is open.'
+export const GUIDED_DEBRIEF_TEXT =
+  'A peer debrief is a check only a person can make: share the Report view with a colleague and talk the display through. Mixed Measures records nothing about it.'
+
+/** r6-8 — Write-up. */
+export const GUIDED_REPORT_BUTTON = 'Open the Report view'
+/** #1827 (d): said in the button's place when the display already shows the Report view — the
+ *  button there only closed the dialog. */
+export const GUIDED_REPORT_SHOWN_TEXT = 'The display already shows the Report view.'
+export const GUIDED_EXPORT_TEXT =
+  'To write the display into a file, use the canvas toolbar’s Export canvas button: Word, Markdown, HTML or Print / PDF.'

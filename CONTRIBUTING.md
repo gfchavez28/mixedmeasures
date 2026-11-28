@@ -48,7 +48,7 @@ talks to it. In development the Vite server proxies `/api` to the backend.
 ```bash
 cd backend
 python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements-dev.txt               # includes pytest + pip-audit
+python -m pip install --require-hashes -r requirements-dev-lock.txt   # what CI tests: includes pytest + pip-audit
 alembic upgrade head                              # build/migrate the local SQLite DB
 uvicorn app.main:app --reload --port 8000
 ```
@@ -108,6 +108,12 @@ supply chain tight.
 - **Pin it.** Backend production deps are pinned with `==` or a bounded
   `>=x,<y` range in `requirements.txt`. Frontend deps go through `package-lock.json`
   (committed); high-risk small-maintainer packages are pinned to exact versions.
+- **Regenerate the backend locks.** The release build and CI install
+  `backend/requirements-build-lock.txt` and `backend/requirements-dev-lock.txt` with
+  `--require-hashes`, not the requirements files. After changing `requirements.txt`,
+  `requirements-build.txt` or `requirements-dev.txt`, regenerate both locks with the
+  `uv pip compile` command recorded at the top of each; `tests/test_requirements_locks_1345.py`
+  fails until they agree.
 - **Security floors.** If a transitive dependency carries a CVE, add an explicit
   pinned floor with a comment naming the CVE and the declaring parent.
 - **Don't bulk-upgrade.** Upgrade deliberately: security patches promptly; minor and

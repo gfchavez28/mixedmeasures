@@ -83,6 +83,7 @@ describe('#1077 (a) — the document reader counts people', () => {
             onSourceSelect={() => {}}
             source="all"
             coderLens={null}
+            lensCodeIds={new Set(CODES.map(c => c.id))}
             viewerId={1}
             blind={false}
           />

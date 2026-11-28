@@ -124,7 +124,7 @@ describe('#1667 (D340) — both confirms say which copy, and remove nothing', ()
   it('the withdrawal confirm', async () => {
     renderPage()
     await screen.findByText('Jonas Berg')
-    fireEvent.click(screen.getByRole('button', { name: "Remove Jonas Berg's data (withdrawal request)" }))
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw Jonas Berg — remove their data' }))
     const dialog = await screen.findByRole('alertdialog')
     const alert = await within(dialog).findByRole('alert')
     expect(alert).toHaveTextContent(REPORT_REFUSAL)

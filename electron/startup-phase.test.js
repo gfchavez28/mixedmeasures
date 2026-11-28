@@ -95,13 +95,13 @@ test('waitForHealth says WHICH deadline expired', async () => {
   d.onPhase('migrating')
   clock.advance(200)
   await assert.rejects(
-    () => waitForHealth(p, { intervalMs: 10, deadline: d }),
+    () => waitForHealth(p, { token: 'launch-token', intervalMs: 10, deadline: d }),
     (err) => err.phase === 'migrating' && /within 100ms/.test(err.message),
   )
   const plain = createStartupDeadline({ now: clock.now, startupMs: 50 })
   clock.advance(100)
   await assert.rejects(
-    () => waitForHealth(p, { intervalMs: 10, deadline: plain }),
+    () => waitForHealth(p, { token: 'launch-token', intervalMs: 10, deadline: plain }),
     (err) => err.phase === 'starting',
   )
 })

@@ -28,7 +28,11 @@ const SEGMENTATION_MODES = [
   { value: 'sentence', label: 'By Sentence', description: 'Each sentence becomes a segment. Best for fine-grained content analysis.' },
   { value: 'heading', label: 'By Section', description: 'Content between headings becomes a segment. Best for structured reports.' },
   { value: 'page', label: 'By Page', description: 'Each page becomes a segment. Best for PDFs with unreliable paragraph detection.' },
-  { value: 'double_newline', label: 'By Blank Line', description: 'Split on blank lines. Reliable fallback for any format.' },
+  // #1763 IW-6: it read "Split on blank lines. Reliable fallback for any format.",
+  // a different split — but paragraphs are already separated by blank lines, so on
+  // a .txt it IS By Paragraph. The server says so on the preview when nothing split
+  // further (`document_import.BLANK_LINE_SAME_AS_PARAGRAPH`).
+  { value: 'double_newline', label: 'By Blank Line', description: 'Like By Paragraph, and also splits a paragraph that holds an empty line (two line breaks in a row in Word).' },
 ] as const
 
 const FORMAT_LABELS: Record<string, string> = {

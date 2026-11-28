@@ -223,13 +223,24 @@ export function ComputedVariablePanel({
 // ── Why a variable carries no dictionary or rules ────────────────────────────
 
 /**
+ * #1826 — the SERVER's sentence for a missing-values rule on a tool-maintained column
+ * (`services/participant_dataset.py::_COLUMN_REFUSALS[ACTION_MISSING_VALUES]`, after its
+ * "This variable is maintained by the tool." lead), held equal to it by
+ * `backend/tests/test_managed_rules_copy_1826.py` — one sentence, two languages.
+ */
+export const MANAGED_NO_MISSING_VALUES =
+  'An empty cell already means “no usable rating”, so it takes no missing values of its own.'
+
+/**
  * The honest replacement for three editors that could not save.
  *
  * ⚠️ **Each refusal needs its OWN words.** A computed variable is defined by its
  * formula — labelling its output is meaningless, not merely disallowed. An
- * open-text or identifier column has no codes to label. A MANAGED one is
- * recomputed from the project's coding, so anything declared here is overwritten
- * by the next refresh. Collapsing them into "not available for this column"
+ * open-text or identifier column has no codes to label. A MANAGED one holds
+ * scores recomputed from the project's coding: an empty cell already means "no
+ * usable rating", and a refresh rewrites its CELLS — so a recode's output would
+ * not last — but never its rules (#1799, #1826: this said a refresh overwrote
+ * anything declared). Collapsing them into "not available for this column"
  * teaches the researcher nothing, and the layer separation this whole arc is
  * about is exactly what the first sentence has to convey.
  *
@@ -247,12 +258,15 @@ const RULES_UNAVAILABLE = {
       'This variable is derived from its formula, so its values are recomputed rather '
       + 'than declared. Edit the formula above to change what it holds.',
   }),
+  // #1826: this said anything declared here "would be overwritten by the next refresh" — false
+  // since #1799 found it so (a refresh rewrites cells, never a column's rules); only a RECODE's
+  // output is rewritten. The missing-values sentence is the server's own.
   managed: () => ({
     lead: 'Value labels, missing-value rules and recodes apply to variables you collected or entered.',
     detail:
-      'This variable is maintained by the tool — its values are recomputed from your '
-      + 'coding — so anything declared here would be overwritten by the next refresh. '
-      + 'Derive a new variable from it if you need one you can recode.',
+      'Its values are scores recomputed from your coding. ' + MANAGED_NO_MISSING_VALUES + ' '
+      + 'To recode it, derive a new variable from it — the next refresh would overwrite what a '
+      + 'rule wrote into this one.',
   }),
   ineligible_type: (columnType: string) => ({
     lead: `Value labels, missing-value rules and recodes are not available for ${columnType} variables.`,

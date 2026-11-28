@@ -60,6 +60,11 @@ from ..models.observation import Observation
 from ..models.participant import Participant
 from ..models.segment import Segment
 from . import tombstones as tomb
+from .archive_safety import (
+    MAX_PROJECT_JSON_ENTRY_BYTES,
+    read_entry_bounded,
+    refuse_unsupported_compression,
+)
 from .project_portability import _entity_rows
 
 #: Names shown per list; the `*_count` beside each list is the true total.
@@ -99,10 +104,17 @@ def _capped(names: list[str]) -> list[str]:
     return names[:MERGE_ADDITIONS_NAME_CAP]
 
 
-def build_merge_additions_preview(db: Session, file_path: Path, target_project_id: int) -> dict:
-    """The `MergeAdditions` payload for merging ``file_path`` into ``target_project_id``."""
+def build_merge_additions_preview(
+    db: Session, file_path: Path, target_project_id: int, *, data: dict | None = None,
+) -> dict:
+    """The `MergeAdditions` payload for merging ``file_path`` into ``target_project_id``.
+
+    ``data``: the archive's `project.json` already parsed (`/validate-import` reads it once
+    for #1813 (a)'s refusal and hands it here), else read here."""
     with zipfile.ZipFile(str(file_path)) as zf:
-        data = json.loads(zf.read("project.json"))
+        refuse_unsupported_compression(zf)  # #1797
+        if data is None:
+            data = json.loads(read_entry_bounded(zf, "project.json", limit=MAX_PROJECT_JSON_ENTRY_BYTES))
         removed = tomb.union(
             tomb.load(db, (data.get("project") or {}).get("project_uuid")),
             tomb.from_file(data.get("tombstones")),

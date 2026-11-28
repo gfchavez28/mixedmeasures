@@ -77,6 +77,8 @@ export const DERIVED_COUNT_ROOTS = [
   // Joint display slice 2, round 2 (r5): the case view and each row's misfit count — a case's
   // "used / not used" is its codings, so a coding moves it.
   'joint-display-cases',
+  // Joint display slice 2 (r6-4): the guided flow's Listing — which codes have material moves with a coding.
+  'joint-display-listing',
   // #1337 — the Ratings page: an applied ratable code adds a passage to rate.
   'rating-queue',
   // #1337 — Text Coding's Analysis tab (`CrossAnalysisPanel`), mounted only on that

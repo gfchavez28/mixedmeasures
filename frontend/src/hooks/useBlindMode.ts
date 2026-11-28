@@ -16,8 +16,9 @@ import { onlyCoders, type CoderLens } from '@/lib/coder-color'
  * by `(project, coder)` so a local coder-switch re-blinds the new coder. Re-hiding
  * (revealed → blind) clears the flag and does NOT log — only breaking blindness logs.
  */
+const REVEAL_KEY_PREFIX = 'mm-blind-revealed-'
 const revealKey = (projectId: number, userId: number | null) =>
-  `mm-blind-revealed-${projectId}-${userId ?? 'anon'}`
+  `${REVEAL_KEY_PREFIX}${projectId}-${userId ?? 'anon'}`
 
 /**
  * #1530/#1531 (1.5.9) — a toggle tells EVERY mounted instance, because the state is ONE per
@@ -39,6 +40,62 @@ interface RevealChanged { key: string; revealed: boolean }
 export const readRevealed = (projectId: number, userId: number | null): boolean => {
   try { return localStorage.getItem(revealKey(projectId, userId)) === '1' }
   catch { return false }
+}
+
+/**
+ * Forget EVERY coder's reveal of a deleted project (#1771's review). Project ids are reused
+ * (`mm-file-doors.md` §1), so a kept flag would open the NEXT project given this id revealed,
+ * with no reveal logged for it — and the example's door made "open the example, delete it,
+ * start your own" the ordinary first afternoon. Called by the delete door on SETTLED: a delete
+ * that did not finish only re-blinds a project that still exists, the safe direction. Instances
+ * mounted for the project hear it as a re-hide.
+ */
+export function forgetBlindReveals(projectId: number): void {
+  forgetRevealsStartingWith(revealKey(projectId, null).replace(/anon$/, ''))
+}
+
+/**
+ * Forget EVERY reveal on this install (#1813 b). A restore replaces the whole database, so a
+ * stored flag no longer describes the project or the coder its key names: the restored database
+ * hands out the same project and coder ids to ITS projects and people. DRIVEN (2026-11-26f): the
+ * example's reveal, kept for project 1, opened a restored colleague-coded project 1 with
+ * *Colleagues shown* and no reveal in its audit trail. Called when a restore STARTS — a restore
+ * that is refused only re-blinds, the safe direction, and one that finishes after the window
+ * closed (#1142) still finds nothing kept. A reveal the restored data holds is made again, and
+ * logged again.
+ */
+export function forgetEveryBlindReveal(): void {
+  forgetRevealsStartingWith(REVEAL_KEY_PREFIX)
+}
+
+function forgetRevealsStartingWith(prefix: string): void {
+  const keys: string[] = []
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k?.startsWith(prefix)) keys.push(k)
+    }
+    for (const k of keys) localStorage.removeItem(k)
+  } catch { /* private mode — nothing was stored */ }
+  for (const key of keys) {
+    window.dispatchEvent(new CustomEvent<RevealChanged>(REVEAL_CHANGED, { detail: { key, revealed: false } }))
+  }
+}
+
+/**
+ * Break blindness for one (project, coder): the stored flag, the LOGGED reveal and the
+ * broadcast to every mounted instance — the ONE spelling of a reveal, which `toggleReveal`'s
+ * reveal arm calls too. Exported for #1771's door, which reveals with no instance mounted:
+ * the worked example's coding is two fictional coders', so withholding it from the person
+ * who opened it showed an empty example (decided 2026-11-23b). A side-effect function, never
+ * called from inside a setState updater (StrictMode would log twice).
+ */
+export function revealColleaguesWork(projectId: number, userId: number | null, surface?: string): void {
+  try { localStorage.setItem(revealKey(projectId, userId), '1') } catch { /* private mode / quota — non-fatal */ }
+  codeAnalysisApi.revealBlindMode(projectId, { surface }).catch(() => { /* best-effort */ })
+  window.dispatchEvent(new CustomEvent<RevealChanged>(REVEAL_CHANGED, {
+    detail: { key: revealKey(projectId, userId), revealed: true },
+  }))
 }
 
 /**
@@ -143,16 +200,16 @@ export function useBlindMode(projectId: number): BlindModeState {
 
   const toggleReveal = useCallback((surface?: string) => {
     const next = !revealedRef.current
-    try {
-      if (next) localStorage.setItem(revealKey(projectId, self), '1')
-      else localStorage.removeItem(revealKey(projectId, self))
-    } catch { /* private mode / quota — non-fatal */ }
-    // Only BREAKING blindness (blind → revealed) is logged.
-    if (next) codeAnalysisApi.revealBlindMode(projectId, { surface }).catch(() => { /* best-effort */ })
     setRevealed(next)
-    // Outside the updater, like the log: StrictMode would otherwise broadcast twice.
+    // Outside the updater: StrictMode would otherwise log and broadcast twice.
+    if (next) {
+      // Only BREAKING blindness (blind → revealed) is logged — `revealColleaguesWork` does it.
+      revealColleaguesWork(projectId, self, surface)
+      return
+    }
+    try { localStorage.removeItem(revealKey(projectId, self)) } catch { /* private mode / quota — non-fatal */ }
     window.dispatchEvent(new CustomEvent<RevealChanged>(REVEAL_CHANGED, {
-      detail: { key: revealKey(projectId, self), revealed: next },
+      detail: { key: revealKey(projectId, self), revealed: false },
     }))
   }, [projectId, self])
 

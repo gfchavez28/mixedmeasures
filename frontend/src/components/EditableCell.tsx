@@ -155,6 +155,69 @@ interface EditableCellProps {
   onOpenText: (questionText: string, fullText: string) => void
 }
 
+/**
+ * What a binary cell's editor offers (#1796).
+ *
+ * A new binary variable is created with Yes / No, and *Value labels* can rename its
+ * answers (0 = Absent, 1 = Present) — after which the column's rule numbers only
+ * those words, so the old fixed Yes / No stored no number. It offers the column's
+ * own labels, and for a code of 0 or 1 that no label covers (only 1 = Present
+ * declared), the code itself, which keeps its number as an appended cell does.
+ * Yes / No only for a column with no labels at all.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function binaryEditorOptions(
+  column: Pick<DatasetColumn, 'scale_labels' | 'scale_values'>,
+): string[] {
+  const labels = column.scale_labels ?? []
+  if (labels.length === 0) return ['Yes', 'No']
+  const covered = new Set((column.scale_values ?? []).map(Number))
+  return [...labels, ...[1, 0].filter(code => !covered.has(code)).map(String)]
+}
+
+/** A string a `type="number"` input can show — HTML's valid floating-point number. */
+const NUMBER_INPUT_VALUE = /^-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?$/
+
+/**
+ * What the NUMBER editor opens holding (#1821).
+ *
+ * A labelled numeric cell stores its LABEL as text ("Third grade", code 3), and a
+ * `type="number"` input given a label shows nothing — so the editor opened blank over a
+ * stored answer, and Backspace then Enter left it unchanged (the state still held the
+ * label). Since #1796 a typed code is stored as its label, so a cell just typed `3` reopened
+ * blank. The editor opens on the label's CODE instead, found the way the server's
+ * `services/value_labels.py::text_code_resolver` finds it, in its order: the exact text, the
+ * stripped text, then without case — where a folded spelling two labels share with different
+ * codes names neither — and only then the text as a bare number (kept as typed). ⚠️ Never
+ * `value_numeric`: under a reverse rule that is the REFLECTED score, so opening and saving
+ * would write the reflection as the answer. Anything else (a declared-missing word, an
+ * unmatched label) is unchanged. ⚠️ An editor seeded with a code that is left unchanged
+ * writes NOTHING (`doSave`), or a click in and out would rewrite a case variant's stored text.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function numberEditorSeed(
+  valueText: string | null | undefined,
+  column: Pick<DatasetColumn, 'scale_labels' | 'scale_values'>,
+): string {
+  const text = valueText || ''
+  const stripped = text.trim()
+  if (stripped === '') return text
+  const labels = column.scale_labels ?? []
+  const values = column.scale_values ?? []
+  const pairs: [string, number][] = []
+  labels.forEach((label, i) => {
+    const code = values[i]
+    if (typeof code === 'number' && Number.isFinite(code)) pairs.push([label, code])
+  })
+  const exact = pairs.find(([label]) => label === text) ?? pairs.find(([label]) => label === stripped)
+  if (exact) return String(exact[1])
+  const folded = pairs.filter(([label]) => label.trim().toLowerCase() === stripped.toLowerCase())
+  const codes = new Set(folded.map(([, code]) => code))
+  if (codes.size === 1) return String(folded[0][1])
+  if (NUMBER_INPUT_VALUE.test(stripped)) return stripped
+  return text
+}
+
 export default function EditableCell({
   answer,
   column,
@@ -190,11 +253,15 @@ export default function EditableCell({
   const focusRing = ` ${FOCUS_RING}`
   const qType = column.column_type
 
-  // Initialize edit value when entering edit mode
+  // Initialize edit value when entering edit mode. #1821: the number editor opens on a
+  // labelled cell's CODE (`numberEditorSeed`); every other editor on the stored text.
+  const editSeed = qType === 'numeric' || qType === 'percentage'
+    ? numberEditorSeed(answer?.value_text, column)
+    : answer?.value_text || ''
   useEffect(() => {
     if (isEditing) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset edit value and focus input on edit start
-      setEditValue(answer?.value_text || '')
+      setEditValue(editSeed)
       // Focus input on next tick
       requestAnimationFrame(() => {
         inputRef.current?.focus()
@@ -203,7 +270,7 @@ export default function EditableCell({
         }
       })
     }
-  }, [isEditing, answer?.value_text])
+  }, [isEditing, editSeed])
 
   const doSave = () => {
     // 🔴 #897 — this used to `return` in silence, and that silence is the whole
@@ -219,6 +286,13 @@ export default function EditableCell({
         'This cell could not be saved because the record has no entry for this '
         + 'variable yet. Reload the page; if it happens again, please report it.'
       )
+      return
+    }
+    // 🔴 #1821 — a number editor opened on a label's CODE, left unchanged, writes NOTHING: the
+    // code would make the server store the label's own spelling over a case variant (#1332:
+    // stored cells are never rewritten) and log an edit nobody made. It closes as a cancel.
+    if (editSeed !== (answer.value_text || '') && editValue === editSeed) {
+      onCancel()
       return
     }
     const val = editValue.trim() || null
@@ -277,7 +351,7 @@ export default function EditableCell({
 
     if (qType === 'ordinal' || qType === 'binary') {
       const labels = qType === 'binary'
-        ? ['Yes', 'No']
+        ? binaryEditorOptions(column)
         : (column.scale_labels || [])
       return (
         <td className="px-1 py-1">

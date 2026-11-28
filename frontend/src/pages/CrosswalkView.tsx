@@ -192,7 +192,8 @@ export default function CrosswalkView() {
   // Per-project muted-dot state — local-storage backed Set<datasetId> + a
   // global `allMuted` boolean. Drives the click-to-toggle dataset-dot
   // visibility across crosswalk surfaces (column headers + cell dots).
-  const datasetDots = useMutedDatasetDots(pid)
+  const projectDatasetIds = useMemo(() => projectDatasets.map((d) => d.dataset_id), [projectDatasets])
+  const datasetDots = useMutedDatasetDots(pid, projectDatasetIds)
 
   // Stable resolver: dataset_id → effective accent color. Memoize so the
   // identity stays stable across renders and Cell's React.memo can still

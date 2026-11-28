@@ -239,6 +239,7 @@ function SingleGroupedScalarChart({
           />
           <YAxis
             type="category"
+            interval={0} // #1734: name every category; rows are sized to their labels
             dataKey="label"
             width={yAxisWidth}
             tick={(props: Record<string, unknown>) => {

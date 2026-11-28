@@ -24,8 +24,11 @@ const RELEASES_URL = `${CITATION_REPO_URL}/releases` as const
  *   a Windows quit hard-kills the backend (no shutdown backup), so the backup
  *   must land first — and it fails CLOSED (backup error ⇒ no install; the
  *   natural-quit install path remains as the fallback).
- * - D9  unsupported installs (read-only AppImage, dev run) get a link to the
- *   releases page instead of dead controls.
+ * - D9  unsupported installs (dev run, Linux not started from its AppImage) get a
+ *   link to the releases page instead of dead controls.
+ * - #1446 a Linux AppImage is NOTIFY-ONLY: it checks, and a new version reads
+ *   "available — download it from the releases page"; nothing downloads, and there
+ *   is no restart to offer.
  * - D10 auto-check is a visible toggle, default ON, with the honest privacy
  *   sentence; "Check now" works even when the toggle is off.
  */
@@ -66,6 +69,8 @@ export default function SoftwareUpdateSection() {
   const checking = state.status === 'checking'
   const downloading = state.status === 'downloading'
   const downloaded = state.status === 'downloaded'
+  const notifyOnly = state.notifyOnly === true
+  const available = notifyOnly && state.status === 'available'
 
   return (
     <section className="rounded-lg border border-mm-surface-border bg-mm-surface shadow-mm-card p-4">
@@ -77,7 +82,7 @@ export default function SoftwareUpdateSection() {
       {!state.supported ? (
         <p className="text-sm text-mm-text-muted mt-2">
           This installation can't update itself
-          {' '}(for example, an AppImage in a folder you can't write to).
+          {' '}(for example, one not started from its AppImage file).
           Download new versions from the{' '}
           <OutboundLink
             href={RELEASES_URL}
@@ -115,6 +120,25 @@ export default function SoftwareUpdateSection() {
                 <span>
                   Version {state.version ?? ''} is ready to install. It will install when
                   you restart now or the next time you quit.
+                </span>
+              </p>
+            )}
+            {available && (
+              <p className="text-sm text-mm-text mt-2 flex items-start gap-1.5">
+                <CircleArrowUp
+                  className="w-4 h-4 mt-0.5 shrink-0 text-[hsl(var(--mm-green))]"
+                  aria-hidden="true"
+                />
+                <span>
+                  Version {state.version ?? ''} is available. Download it from the{' '}
+                  <OutboundLink
+                    href={RELEASES_URL}
+                    className="text-mm-green-text underline underline-offset-2 hover:opacity-80"
+                  >
+                    releases page
+                    <ExternalLink className="inline w-3 h-3 ml-0.5 align-baseline" aria-hidden="true" />
+                  </OutboundLink>
+                  {' '}and use it in place of this AppImage.
                 </span>
               </p>
             )}
@@ -171,6 +195,11 @@ export default function SoftwareUpdateSection() {
           {downloaded && (
             <p className="text-xs text-mm-text-muted mt-2">
               A fresh backup is taken before the update installs.
+            </p>
+          )}
+          {notifyOnly && (
+            <p className="text-xs text-mm-text-muted mt-2">
+              On Linux, Mixed Measures tells you about a new version but doesn't install it.
             </p>
           )}
 

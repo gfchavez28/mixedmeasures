@@ -14,7 +14,7 @@ from ..services.note_numbering import next_note_sequence
 from ..schemas.note import NoteCreate, NoteUpdate, NoteResponse, NoteListResponse
 from ..auth import get_current_user
 from ..services.audit import log_action
-from .helpers import _get_project_or_404, _verify_conversation_ownership
+from .helpers import _get_project_or_404, _verify_conversation_ownership, visible_segment_filter
 
 router = APIRouter(tags=["notes"])
 
@@ -48,6 +48,39 @@ def _validate_note_parent(db: Session, note: Note) -> int:
             raise HTTPException(status_code=404, detail="Note's parent comment not found")
         return dataset.project_id
     raise HTTPException(status_code=404, detail="Note has no valid parent")
+
+
+def _passage_in_note_source(db: Session, note: Note, segment_id: int) -> Segment | None:
+    """#1805 — a passage the note may be attached to: a SHOWN one of the note's OWN source.
+
+    A note hangs from one parent, in `_validate_note_parent`'s order. The check
+    here used to compare `Segment.conversation_id` with `note.conversation_id`,
+    which renders `IS NULL` for a document or observation note — so ANY project's
+    document paragraph or clip was accepted, and that project's passage then held
+    this project's note. A note on a response has no passage at all, so none is.
+    A passage a merge or split hid is no workbench's to attach to (the review of
+    session B: it was accepted).
+    """
+    if note.conversation_id is not None:
+        parent = Segment.conversation_id == note.conversation_id
+    elif note.document_id is not None:
+        parent = Segment.document_id == note.document_id
+    elif note.observation_id is not None:
+        parent = Segment.observation_id == note.observation_id
+    else:
+        return None
+    return db.query(Segment).filter(Segment.id == segment_id, parent, *visible_segment_filter()).first()
+
+
+def _hidden_by(segment: Segment | None) -> str | None:
+    """What hides a passage from every workbench: 'merged', 'split', or None."""
+    if segment is None:
+        return None
+    if segment.merged_into_id is not None:
+        return "merged"
+    if segment.split_into_id is not None:
+        return "split"
+    return None
 
 
 @router.get("/api/conversations/{conversation_id}/notes", response_model=NoteListResponse)
@@ -86,13 +119,15 @@ async def create_note(
     if data.segment_id:
         segment = db.query(Segment).filter(
             Segment.id == data.segment_id,
-            Segment.conversation_id == conversation_id
+            Segment.conversation_id == conversation_id,
+            *visible_segment_filter(),
         ).first()
         if not segment:
             raise HTTPException(status_code=400, detail="Segment not found in this conversation")
 
     # Validate excerpt if provided
     excerpt_id = None
+    detached_note_id = None
     if data.excerpt_id:
         excerpt = db.query(Excerpt).filter(
             Excerpt.id == data.excerpt_id,
@@ -100,13 +135,30 @@ async def create_note(
         ).first()
         if not excerpt:
             raise HTTPException(status_code=400, detail="Excerpt not found")
-        # Check if excerpt already has a note
-        existing_note = db.query(Note).filter(
-            Note.excerpt_id == data.excerpt_id,
-            Note.is_archived == False
-        ).first()
-        if existing_note:
+        # #1805's sibling: the quote must be one of THIS conversation's. Its passage
+        # becomes the note's (below), and the project check alone let a note on
+        # this conversation take another conversation's turn or a document's
+        # paragraph.
+        if excerpt.segment_id is None or db.query(Segment.id).filter(
+            Segment.id == excerpt.segment_id,
+            Segment.conversation_id == conversation_id,
+        ).first() is None:
+            raise HTTPException(status_code=400, detail="That quote is not in this conversation.")
+        # The note takes the quote's passage (below); one named beside it must be that one.
+        if data.segment_id and data.segment_id != excerpt.segment_id:
+            raise HTTPException(status_code=400, detail="That quote is not on that passage.")
+        # `ix_notes_excerpt_unique` holds ONE note per quote, archived or not.
+        holder = db.query(Note).filter(Note.excerpt_id == data.excerpt_id).first()
+        if holder is not None and not holder.is_archived:
             raise HTTPException(status_code=409, detail="Excerpt already has a note")
+        if holder is not None:
+            # #1804 — the quote's note was archived, so the quote offers a note
+            # again; the insert below then broke the index (a 500, every retry).
+            # The new note takes the quote. The archived one keeps its passage and
+            # its words, and comes back from Show archived as a note on the passage.
+            holder.excerpt_id = None
+            detached_note_id = holder.id
+            db.flush()
         excerpt_id = data.excerpt_id
         # Auto-set segment_id from excerpt so note appears in segment's attached_notes
         if not data.segment_id and excerpt.segment_id:
@@ -132,7 +184,8 @@ async def create_note(
         entity_id=note.id,
         user_id=user.id,
         project_id=conversation.project_id,
-        details={"conversation_id": conversation_id, "segment_id": data.segment_id}
+        details={"conversation_id": conversation_id, "segment_id": data.segment_id,
+                 **({"took_quote_from_archived_note": detached_note_id} if detached_note_id is not None else {})}
     )
     db.commit()
 
@@ -180,18 +233,31 @@ async def update_note(
     # Validate segment if being updated
     if data.segment_id is not None:
         if data.segment_id != 0:  # 0 means disassociate
-            segment = db.query(Segment).filter(
-                Segment.id == data.segment_id,
-                Segment.conversation_id == note.conversation_id
-            ).first()
-            if not segment:
-                raise HTTPException(status_code=400, detail="Segment not found in this conversation")
+            if _passage_in_note_source(db, note, data.segment_id) is None:
+                raise HTTPException(status_code=400, detail="That passage is not in this note's source.")
             note.segment_id = data.segment_id
         else:
             note.segment_id = None
 
     if data.content is not None:
         note.content = data.content
+
+    # #1761 LP-7: `NoteUpdate` has always DECLARED `is_archived`, and the client's
+    # `notesApi.restore` sends `{is_archived: false}` — but nothing applied it, so a
+    # restore answered 200 and changed nothing, and an archived note had no way back.
+    # #1802: a restore UN-ARCHIVES the note where it is — on its own passage, even one
+    # a merge or split has hidden since. #1761 moved such a note onto the source as a
+    # whole, which took it out of a withdrawal's count of notes on the person's turns
+    # (the report counts notes by passage). Moving it anywhere else is worse: a merge
+    # leaves every note on its hidden originals and Unmerge DELETES the notes on its
+    # result, and a split records nowhere which part took the turn's notes. On its own
+    # passage it is counted, listed in the source's notes, and back in place when the
+    # merge or split is undone; `passage_hidden` lets the client say so.
+    restored_hidden_by = None
+    if data.is_archived is not None:
+        if note.is_archived and not data.is_archived and note.segment_id is not None:
+            restored_hidden_by = _hidden_by(db.get(Segment, note.segment_id))
+        note.is_archived = data.is_archived
 
     log_action(
         db,
@@ -205,7 +271,10 @@ async def update_note(
     db.commit()
     db.refresh(note)
 
-    return NoteResponse.model_validate(note)
+    response = NoteResponse.model_validate(note)
+    if restored_hidden_by is not None:
+        response = response.model_copy(update={"passage_hidden": restored_hidden_by})
+    return response
 
 
 @router.delete("/api/projects/{project_id}/notes/{note_id}")

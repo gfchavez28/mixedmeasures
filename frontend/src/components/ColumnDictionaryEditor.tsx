@@ -32,7 +32,7 @@ import { LoadState } from '@/components/LoadStatus'
 import { useListLoad } from '@/hooks/useListLoad'
 import { valueLabelBlocker } from '@/lib/value-labels-guard'
 import { invalidateColumnDictionary } from '@/lib/dataset-cache'
-import { VALUE_LABEL_SEED_MAX_CODES } from '@/lib/dataset-constants'
+import { VALUE_LABEL_SEED_MAX_CODES, variableRulesRefusal } from '@/lib/dataset-constants'
 import { Button } from '@/components/ui/button'
 import { compareValueLabels } from '@/lib/chart-data'
 import {
@@ -98,6 +98,10 @@ export default function ColumnDictionaryEditor({
    * (it SKIPS ineligible columns rather than refusing the request), mirrored
    * here only so the offer states an honest count — the server remains the
    * authority, and its per-column skips are surfaced in the result.
+   *
+   * ⚠️ Through `variableRulesRefusal`, the ONE client predicate (#1745): a
+   * hand-listed filter here knew computed, open-text and identifier, and so
+   * counted — and sent — a participant table's tool-maintained score columns.
    */
   const { data: siblingColumns } = useQuery({
     queryKey: ['dataset-columns', projectId, datasetId],
@@ -107,10 +111,7 @@ export default function ColumnDictionaryEditor({
   const bulkTargetIds = useMemo(() => {
     const all = (siblingColumns as DatasetColumn[] | undefined) ?? []
     return all
-      .filter(c =>
-        c.source !== 'computed' &&
-        c.column_type !== 'open_text' &&
-        c.column_type !== 'identifier')
+      .filter(c => variableRulesRefusal(c) === null)
       .map(c => c.id)
   }, [siblingColumns])
   const [colType, setColType] = useState<TypeChoice>(null)

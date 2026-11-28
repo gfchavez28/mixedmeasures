@@ -35,6 +35,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import OptionRow from '@/components/analysis/OptionRow'
+import OptionUnavailable from '@/components/analysis/OptionUnavailable'
 import { OptionsAccordion, AccordionSection, useAccordionState } from '@/components/analysis/OptionsAccordion'
 import { type ChartFormatting, type DataLabelPosition } from '@/lib/chart-data'
 import { QUAL_HEATMAP_LABELS, applyCustomOrder } from './qual-chart-data'
@@ -87,7 +88,15 @@ interface QualChartOptionsPanelProps {
   onFootnoteChange: (v: string) => void
   showChartN: boolean
   onShowChartNChange: (v: boolean) => void
+  /**
+   * #1757 AL-6 — how many codes (or categories) and sources the figure DRAWS, from
+   * its own answer. `undefined` while that is outstanding: nothing is withheld then.
+   */
+  drawnAxis?: { codes: number; sources: number }
 }
+
+/** #1757 AL-10 — the Fonts row's grid, by how many size pickers it shows (whole class names for Tailwind). */
+const FONT_GRID_COLS: Record<number, string> = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3' }
 
 const VALUE_MODE_OPTIONS: { value: QualValueMode; label: string; description: string }[] = [
   { value: 'count', label: 'Count', description: 'Coded segments per source' },
@@ -163,6 +172,7 @@ export default function QualChartOptionsPanel({
   onFootnoteChange,
   showChartN,
   onShowChartNChange,
+  drawnAxis,
 }: QualChartOptionsPanelProps) {
   // #900: `OptionRow fullWidth` names the GROUP; each size picker still has to
   // name itself. Pairing the visible caption via <label htmlFor> keeps the
@@ -177,13 +187,30 @@ export default function QualChartOptionsPanel({
   const showGroupBy = chartType === 'bar'
   const showOrientation = chartType === 'heatmap' || chartType === 'stacked_bar'
   const showHeatmapAppearance = chartType === 'heatmap'
-  const showTotalsRow = chartType === 'heatmap' || chartType === 'summary'
+  // #1757 AL-9: the Summary Table always draws its totals row (as its Frequencies CSV
+  // writes it, #1528) — the box did nothing there.
+  const showTotalsRow = chartType === 'heatmap'
+  // #1757 AL-11: the Timeline is given no N — *Chart N* did nothing there.
+  const showChartNBox = chartType !== 'timeline'
+  // #1757 AL-10: the Summary Table reads no data font; a bar or stacked bar reads it only
+  // while its data labels are drawn (the stacked bar opens with them off). The Title
+  // font sizes the export wrapper's title and subtitle, so it waits for one.
+  const showDataFont = chartType === 'heatmap'
+    || ((chartType === 'bar' || chartType === 'stacked_bar') && formatting.dataLabels !== 'none')
+  const showTitleFont = title.trim() !== '' || subtitle.trim() !== ''
 
   const { expanded, toggle } = useAccordionState('data')
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
   const axisLabels = new Map(axisEntities.map(e => [e.id, e.name]))
   const axisNoun = categoryMode ? 'categories' : 'codes'
+  // #1757 AL-6: Sort reorders the code axis — and on the heatmap and the stacked bar the
+  // source axis too — so with one of each there is nothing to move. Said, never a
+  // control that does nothing (`OptionUnavailable`).
+  const sortsSources = chartType === 'heatmap' || chartType === 'stacked_bar'
+  const sortNote = drawnAxis && drawnAxis.codes < 2 && !(sortsSources && drawnAxis.sources >= 2)
+    ? `Nothing to reorder — select two or more ${axisNoun}${sortsSources ? ' or sources' : ''}`
+    : null
 
   /**
    * What the list SHOWS — and it is `applyCustomOrder`'s rule, so the list and
@@ -254,7 +281,10 @@ export default function QualChartOptionsPanel({
             </OptionRow>
           )}
 
-          {showSort && (
+          {showSort && sortNote && (
+            <OptionUnavailable icon={ArrowUpDown} label="Sort" reason={sortNote} />
+          )}
+          {showSort && !sortNote && (
             <OptionRow icon={ArrowUpDown} label="Sort">
               <Select value={sortOrder} onValueChange={v => onSortOrderChange(v as QualSortOrder)}>
                 <SelectTrigger className="h-7 text-xs">
@@ -269,7 +299,7 @@ export default function QualChartOptionsPanel({
             </OptionRow>
           )}
 
-          {showSort && sortOrder === 'custom' && displayOrder.length > 0 && (
+          {showSort && !sortNote && sortOrder === 'custom' && displayOrder.length > 0 && (
             <div className="pl-5 space-y-1">
               <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                 <SortableContext items={displayOrder} strategy={verticalListSortingStrategy}>
@@ -353,7 +383,7 @@ export default function QualChartOptionsPanel({
         {(chartType === 'heatmap' || chartType === 'bar' || chartType === 'stacked_bar' || chartType === 'summary') && (
           <div className="border-t border-mm-border-subtle pt-2">
             <OptionRow icon={ALargeSmall} label="Fonts" fullWidth>
-              <div className="grid grid-cols-3 gap-1">
+              <div className={`grid ${FONT_GRID_COLS[1 + (showDataFont ? 1 : 0) + (showTitleFont ? 1 : 0)]} gap-1`}>
                 <div>
                   <Select
                     value={String(formatting.labelFontSize)}
@@ -370,6 +400,7 @@ export default function QualChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-label`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Label</label>
                 </div>
+                {showDataFont && (
                 <div>
                   <Select
                     value={String(formatting.dataLabelFontSize)}
@@ -386,6 +417,8 @@ export default function QualChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-data`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Data</label>
                 </div>
+                )}
+                {showTitleFont && (
                 <div>
                   <Select
                     value={String(formatting.titleFontSize)}
@@ -402,6 +435,7 @@ export default function QualChartOptionsPanel({
                   </Select>
                   <label htmlFor={`${fontId}-title`} className="text-[11px] text-mm-text-faint mt-0.5 block text-center cursor-pointer">Title</label>
                 </div>
+                )}
               </div>
             </OptionRow>
           </div>
@@ -442,7 +476,10 @@ export default function QualChartOptionsPanel({
       </AccordionSection>
 
       {/* Annotations section */}
+      {/* On the Timeline every annotation is gone (AL-11), and an empty section is not offered. */}
+      {(showChartNBox || showHeatmapAppearance || showTotalsRow) && (
       <AccordionSection name="annotations" label="Annotations" expanded={expanded} onToggle={toggle} idPrefix="qual-chart-options">
+        {showChartNBox && (
         <label className="flex items-center gap-1.5 text-xs text-mm-text-secondary cursor-pointer">
           <Checkbox
             checked={showChartN}
@@ -451,6 +488,7 @@ export default function QualChartOptionsPanel({
           <Hash className="w-3.5 h-3.5 text-mm-text-faint" aria-hidden="true" />
           Chart N
         </label>
+        )}
 
         {showHeatmapAppearance && (
           <label className="flex items-center gap-1.5 text-xs text-mm-text-secondary cursor-pointer">
@@ -474,6 +512,7 @@ export default function QualChartOptionsPanel({
           </label>
         )}
       </AccordionSection>
+      )}
     </OptionsAccordion>
   )
 }

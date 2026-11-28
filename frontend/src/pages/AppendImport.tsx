@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useId, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { DATASET_ACCEPT, DATASET_FORMAT_LABEL, isSupportedDatasetFile, describeDatasetUploadError } from '@/lib/dataset-import-formats'
+import { DATASET_ACCEPT, DATASET_FORMAT_LABEL, isSupportedDatasetFile, isCsvDatasetFile, describeDatasetUploadError } from '@/lib/dataset-import-formats'
 import { checkImportFiles } from '@/lib/upload-limits'
 import { describeAppendDuplicates } from '@/lib/append-duplicates'
 import { useStepFocus } from '@/hooks/useStepFocus'
@@ -28,15 +28,23 @@ import UploadLimitNote from '@/components/UploadLimitNote'
 import ImportStepRail from '@/components/ImportStepRail'
 import { openPickerFromZoneClick } from '@/lib/drop-zone'
 import { OverlongRecordsNotice } from '@/components/OverlongRecordsNotice'
+import { DerivedNotFilledNote } from '@/components/DerivedNotFilledNote'
 import ParticipantLinkNote from '@/components/ParticipantLinkNote'
 import { projectHadParticipants } from '@/lib/participant-snapshot'
 import { invalidateAfterParticipantLinkChange } from '@/lib/participant-link-cache'
 
 type Step = 'upload' | 'review' | 'results'
 
+/**
+ * Each `value` must be a name in the server's `routers/helpers.py::ALLOWED_ENCODINGS`
+ * (`backend/tests/test_append_encoding_names_1763.py` reads this list). #1763 IW-14:
+ * Windows-1252 sent `windows-1252`, which that list does not hold — every read in it
+ * was refused as "Unsupported encoding" from the day the list arrived (2026-03-14).
+ * `cp1252` is the same codec under the name the server accepts.
+ */
 const ENCODINGS = [
   { value: 'utf-8', label: 'UTF-8' },
-  { value: 'windows-1252', label: 'Windows-1252' },
+  { value: 'cp1252', label: 'Windows-1252' },
   { value: 'iso-8859-1', label: 'ISO-8859-1' },
 ]
 
@@ -65,6 +73,9 @@ export default function AppendImport() {
   const [step, setStep] = useState<Step>('upload')
   const [file, setFile] = useState<File | null>(null)
   const [encoding, setEncoding] = useState('utf-8')
+  const encodingHintId = useId()
+  /** Which preview read is the latest; an earlier one's answer is dropped. */
+  const readSeqRef = useRef(0)
   // .xlsx only (#523): selected worksheet; null = first sheet.
   const [sheetName, setSheetName] = useState<string | null>(null)
   const [preview, setPreview] = useState<DatasetAppendPreviewResponse | null>(null)
@@ -77,15 +88,23 @@ export default function AppendImport() {
   // preview offers one (exactly one identifier column, matched by this file).
   const [linkParticipants, setLinkParticipants] = useState(true)
 
-  const handleFileSelect = useCallback(async (selectedFile: File, sheet?: string) => {
+  const handleFileSelect = useCallback(async (selectedFile: File, sheet?: string, enc: string = encoding) => {
     // #1007/#1012: type and size are known before any upload — refuse here. A
     // wrong-type file picked through "All files" used to reach the server and be
     // reported as an ENCODING problem.
     const { accepted, message } = checkImportFiles([selectedFile], {
       isSupported: isSupportedDatasetFile, formatLabel: DATASET_FORMAT_LABEL, noun: 'dataset',
     })
+    // #1763 (review): only the LATEST read may answer. An encoding change during a
+    // read starts another, and the earlier one — in the old encoding — must not land
+    // after it (a Review decoded one way, an import sent the other).
+    const seq = ++readSeqRef.current
     if (accepted.length === 0) {
+      // #1763 IW-14: the held file is the one an encoding change re-reads, so a
+      // refused type must not leave an EARLIER file held under this file's alert.
+      setFile(null)
       setError(message)
+      setIsLoading(false)
       return
     }
     setFile(selectedFile)
@@ -93,11 +112,13 @@ export default function AppendImport() {
     setIsLoading(true)
 
     try {
-      const result = await datasetsApi.appendPreview(pid, did, selectedFile, encoding, sheet)
+      const result = await datasetsApi.appendPreview(pid, did, selectedFile, enc, sheet)
+      if (seq !== readSeqRef.current) return
       setPreview(result)
       setSheetName(sheet ?? null)
       setStep('review')
     } catch (err: unknown) {
+      if (seq !== readSeqRef.current) return
       // #796/#797: appendPreview is one of the four calls that now carry a
       // size-derived timeout, so it can fail by abort as well as by parse —
       // and the two need different words. The shared describer owns that.
@@ -105,9 +126,26 @@ export default function AppendImport() {
       // "Line 4 …" refusal did not say which file it was about.
       setError(`“${selectedFile.name}”: ${describeDatasetUploadError(err)}`)
     } finally {
-      setIsLoading(false)
+      if (seq === readSeqRef.current) setIsLoading(false)
     }
   }, [pid, did, encoding])
+
+  /**
+   * #1763 IW-14: changing the encoding after a CSV was refused re-reads that file.
+   * It used to change the selector and nothing else — the alert stayed and the
+   * file had to be picked again. On this step a held file is one the preview
+   * refused or is still reading (a read that succeeds moves to Review, and Back
+   * clears it), so the re-read is the retry the researcher is asking for — and
+   * during a read it replaces that read (`readSeqRef`), so the selector never
+   * shows one encoding while the file was read in another. An Excel or SPSS file
+   * is not re-read: the server ignores the encoding for both (the hint says so).
+   */
+  const chooseEncoding = useCallback((next: string) => {
+    setEncoding(next)
+    if (step === 'upload' && file && isCsvDatasetFile(file.name)) {
+      void handleFileSelect(file, undefined, next)
+    }
+  }, [step, file, handleFileSelect])
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -221,8 +259,8 @@ export default function AppendImport() {
                       trigger `id` does name it, and that is the route #900–#905
                       use elsewhere. Both work; this one stays as shipped. */}
                   <Label className="text-sm">File Encoding</Label>
-                  <Select value={encoding} onValueChange={setEncoding}>
-                    <SelectTrigger className="w-48" aria-label="File Encoding">
+                  <Select value={encoding} onValueChange={chooseEncoding}>
+                    <SelectTrigger className="w-48" aria-label="File Encoding" aria-describedby={encodingHintId}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -233,6 +271,11 @@ export default function AppendImport() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {/* #1763 IW-14: the selector is shown before a file is chosen,
+                      for every format, and an Excel or SPSS file ignores it. */}
+                  <p id={encodingHintId} className="text-xs text-mm-text-muted">
+                    Used for CSV files only — Excel and SPSS files carry their own.
+                  </p>
                 </div>
 
                 {/* #560a: plain div + guarded click-to-browse; the Button is the
@@ -592,6 +635,14 @@ export default function AppendImport() {
                   </span>
                 </div>
               )}
+
+              {/* #1732: variables made from a recode are copies, so the new records are blank there. */}
+              <DerivedNotFilledNote
+                items={importResult.derived_not_filled}
+                recordCount={importResult.rows_created}
+                projectId={pid}
+                datasetId={did}
+              />
 
               <div className="flex justify-end pt-4 gap-2">
                 <Button variant="outline" onClick={() => navigate(`/projects/${pid}/datasets/${did}`)}>

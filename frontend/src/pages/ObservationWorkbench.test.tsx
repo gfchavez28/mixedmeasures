@@ -13,12 +13,15 @@
  * split/merge gestures with their id-recapturing undo closures.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import type { Code, Observation, ObservationSegment } from '@/lib/api'
+import { toast } from 'sonner'
+import { HIDDEN_SELECTION_TOAST_ID } from '@/hooks/useDropHiddenSelection'
+import { LINKED_CLIP_HIDDEN_MESSAGE, LINKED_PASSAGE_HIDDEN_TOAST_ID } from '@/lib/note-passage-hidden'
 
 const getObservation = vi.fn()
 const listSegments = vi.fn()
@@ -1341,6 +1344,43 @@ describe('#669/#670/#671 — parity with the sibling workbenches', () => {
     await waitFor(() => expect(mergeClips).toHaveBeenCalledWith(1, 5, [11, 12]))
   })
 
+  // #1746 — "next" means the next clip on the TIMELINE, so under a search the
+  // merge reached a clip the search was hiding: a write on a clip the researcher
+  // could not see. The neighbour must be on screen, or the item says why not.
+  it('#1746: under a search, a neighbour the search hides cannot be merged with — and the item says why', async () => {
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    // "n" keeps 11, 12 and 14 and hides 13 (unlabeled), which sits between 12 and 14.
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'n' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+
+    fireEvent.contextMenu(screen.getAllByRole('option')[1])   // clip 12
+    const menu = await screen.findByRole('menu')
+    const next = within(menu).getByRole('menuitem', { name: /Merge with Next/ })
+    expect(next).toHaveAttribute('data-disabled')
+    expect(next).toHaveTextContent(/hidden by the search/)
+    fireEvent.click(next)
+    expect(mergeClips).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    fireEvent.contextMenu(screen.getAllByRole('option')[2])   // clip 14
+    const menu14 = await screen.findByRole('menu')
+    expect(within(menu14).getByRole('menuitem', { name: /Merge with Previous/ }))
+      .toHaveAttribute('data-disabled')
+  })
+
+  it('#1746: under a search, a neighbour still on screen merges as before (positive control)', async () => {
+    mergeClips.mockResolvedValue(clip(31, 0, 494.3, 'merged'))
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'n' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+    fireEvent.contextMenu(screen.getAllByRole('option')[0])   // clip 11; 12 is shown
+    const menu = await screen.findByRole('menu')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Merge with Next' }))
+    await waitFor(() => expect(mergeClips).toHaveBeenCalledWith(1, 5, [11, 12]))
+  })
+
   it('#670: the ends of the list cannot merge past themselves', async () => {
     const first = await openMenu(0)
     expect(within(first).getByText('Merge with Previous').closest('[role="menuitem"]'))
@@ -1686,8 +1726,7 @@ describe('the ?clip= deep-link (D26)', () => {
     return <div data-testid="loc-search">{loc.search}</div>
   }
 
-  function renderWithClipParam(query: string) {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  function renderWithClipParam(query: string, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
     return render(
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={[`/obs/5?${query}`]}>
@@ -1718,12 +1757,92 @@ describe('the ?clip= deep-link (D26)', () => {
     await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
   })
 
-  it('an unknown clip id is a silent no-op (the param still clears)', async () => {
+  // #1841 (b): this was "a silent no-op". The list holds shown clips only, and clip ids reach a
+  // link from this project's own data (a search hit, a quote, a note), so a clip it does not show
+  // was merged or split away — a note stays on the hidden originals (`merge_clips`). It is still
+  // selected nowhere and still spent; now it says why, once.
+  it('a clip the list does not show selects nothing, says why, and the param still clears', async () => {
+    const info = vi.spyOn(toast, 'info')
     renderWithClipParam('clip=9999')
     await screen.findByRole('listbox', { name: 'Clips' })
     const options = await screen.findAllByRole('option')
     for (const o of options) expect(o).toHaveAttribute('aria-selected', 'false')
     await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+    expect(info.mock.calls.filter(([m]) => m === LINKED_CLIP_HIDDEN_MESSAGE)).toEqual([
+      [LINKED_CLIP_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }],
+    ])
+  })
+
+  it('a malformed clip id is spent silently', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWithClipParam('clip=abc')
+    await screen.findAllByRole('option')
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+    expect(info).not.toHaveBeenCalledWith(LINKED_CLIP_HIDDEN_MESSAGE, expect.anything())
+  })
+
+  // #1848 — measured 2026-11-27n on a running install: `?clip=42` landed, then `?clip=43` in the
+  // same open workbench did nothing (42 stayed selected, the address kept `?clip=43`). The route
+  // is not keyed, so the page stays mounted from one link to the next, and the spent-link flag
+  // was never reset.
+  function renderWithClipLink(query: string) {
+    function LinkTo13() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate('/obs/5?clip=13')}>link-to-13</button>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/obs/5?${query}`]}>
+          <LinkTo13 />
+          <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+            <Routes>
+              <Route path="/obs/:observationId" element={<><ObservationWorkbench /><LocationProbe /></>} />
+            </Routes>
+          </VirtuosoMockContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('#1848: after a spent link, the next link in the same open workbench lands', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWithClipLink('clip=9999')
+    await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_CLIP_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+    fireEvent.click(screen.getByText('link-to-13'))
+    await waitFor(() => expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+  })
+
+  it('#1848: a link to the clip linked before, after the researcher picked another, lands again', async () => {
+    renderWithClipLink('clip=13')
+    await waitFor(() => expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+    fireEvent.click(document.getElementById('clip-11')!)   // the researcher's own pick
+    await waitFor(() => expect(document.getElementById('clip-11')).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.click(screen.getByText('link-to-13'))
+    await waitFor(() => expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'true'))
+    expect(document.getElementById('clip-11')).toHaveAttribute('aria-selected', 'false')
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+  })
+
+  it('a cached clip list without the clip waits for the re-read rather than calling it hidden', async () => {
+    // The clip was made after the list was cached: the cached answer shows first while the mount
+    // re-reads, and only the re-read can say.
+    const info = vi.spyOn(toast, 'info')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['observation-segments', 1, 5], CLIPS.filter(c => c.id !== 13))
+    let answer: (v: unknown) => void = () => {}
+    listSegments.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    renderWithClipParam('clip=13', qc)
+    await screen.findAllByRole('option')
+    await new Promise(r => setTimeout(r, 50))
+    expect(info).not.toHaveBeenCalledWith(LINKED_CLIP_HIDDEN_MESSAGE, expect.anything())
+    expect(screen.getByTestId('loc-search')).toHaveTextContent('?clip=13')
+    await act(async () => { answer(CLIPS) })
+    await waitFor(() => expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'true'))
+    expect(info).not.toHaveBeenCalledWith(LINKED_CLIP_HIDDEN_MESSAGE, expect.anything())
   })
 
   it('consumes &t= and still clears BOTH params', async () => {
@@ -1735,6 +1854,34 @@ describe('the ?clip= deep-link (D26)', () => {
     const row = document.getElementById('clip-13')
     await waitFor(() => expect(row).toHaveAttribute('aria-selected', 'true'))
     await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+  })
+
+  // #1822 — driven 2026-11-26f: on an observation whose recording is in the database but not on
+  // disk (a project exported without its recordings arrives so), the link never landed — nothing
+  // selected, `?clip=` kept. This harness mocks `VideoPane` away, so the element is never ready:
+  // exactly the state a missing file leaves, and the positive control below keeps waiting in it.
+  const MEDIA = {
+    media_type: 'video' as const, media_filename: 'nasa.mp4', media_format: 'mp4',
+    media_version: 'v1', has_media: true,
+  }
+
+  it('#1822: a recording known missing from disk still lands the link and clears it', async () => {
+    getObservation.mockResolvedValue({ ...OBSERVATION, ...MEDIA, media_size_bytes: null })
+    renderWithClipParam('clip=13')
+    await screen.findByRole('listbox', { name: 'Clips' })
+    await waitFor(() => expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByTestId('loc-search')).toHaveTextContent(''))
+  })
+
+  it('#1822 positive control: a recording that is ON disk waits for the element before landing', async () => {
+    getObservation.mockResolvedValue({ ...OBSERVATION, ...MEDIA, media_size_bytes: 1234 })
+    renderWithClipParam('clip=13')
+    await screen.findByRole('listbox', { name: 'Clips' })
+    await screen.findAllByRole('option')
+    // Give the effect every chance to (wrongly) fire before asserting it did not.
+    await new Promise(r => setTimeout(r, 50))
+    expect(document.getElementById('clip-13')).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByTestId('loc-search')).toHaveTextContent('?clip=13')
   })
 })
 
@@ -2233,7 +2380,31 @@ describe('coverage gauge + density strip + `u` (6a — D33/D34/D35/D36)', () => 
       renderWorkbench()
       await screen.findAllByRole('option')
       fireEvent.keyDown(window, { key: 'u' })
-      await waitFor(() => expect(announce()).toBe('Every clip is coded'))
+      await waitFor(() => expect(announce()).toBe('All clips are coded.'))
+    })
+
+    it('🔴 #1747 FROZEN: a search that hides the uncoded clip says so — never "all coded"', async () => {
+      getObservation.mockResolvedValue({ ...OBSERVATION, segmentation_frozen_at: '2026-07-18T00:00:00+00:00' })
+      listSegments.mockResolvedValue([codedByMe(31, 0, 50), clip(33, 100, 120, 'Uncoded')])
+      renderWorkbench()
+      await screen.findAllByRole('option')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search clips' }), { target: { value: 'Mine' } })
+      await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      fireEvent.keyDown(window, { key: 'u' })
+      await waitFor(() => expect(announce()).toBe('No uncoded clips match the search; 1 is hidden by it.'))
+    })
+
+    it('#1747 FROZEN: a search matching nothing still says what it hides', async () => {
+      getObservation.mockResolvedValue({ ...OBSERVATION, segmentation_frozen_at: '2026-07-18T00:00:00+00:00' })
+      listSegments.mockResolvedValue([codedByMe(31, 0, 50), clip(33, 100, 120, 'Uncoded')])
+      renderWorkbench()
+      await screen.findAllByRole('option')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search clips' }), { target: { value: 'zzz' } })
+      await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      fireEvent.keyDown(window, { key: 'u' })
+      await waitFor(() => expect(announce()).toBe('No uncoded clips match the search; 1 is hidden by it.'))
     })
 
     it('FROZEN + blind: a colleague-only-coded clip is uncoded FOR ME, so `u` goes there', async () => {
@@ -2487,5 +2658,175 @@ describe('an apply that REPLACED a value, and its undo (#1028)', () => {
     // Unrated before the act, so no rating call — a null is not a rating.
     expect(setMagnitude).not.toHaveBeenCalled()
     expect(removeCode).not.toHaveBeenCalled()
+  })
+})
+
+describe('#1760 — the observation workbench\'s controls act where they are offered', () => {
+  it('CW-11: a search matching nothing says so, and *Clear search* brings the clips back to the search box', async () => {
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'zzz' } })
+    expect(await screen.findByText('No clips match your search')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4))
+    expect(screen.getByLabelText('Search clips')).toHaveFocus()
+  })
+
+  it('CW-12: a FROZEN clip set’s Start/End fields say why and take no edit — no refusal toast after the fact', async () => {
+    getObservation.mockResolvedValue({ ...OBSERVATION, segmentation_frozen_at: '2026-07-17T00:00:00+00:00' })
+    const error = vi.spyOn(toast, 'error')
+    renderWorkbench()
+    fireEvent.click((await screen.findAllByRole('option'))[0])   // clip 11
+    const start = await screen.findByRole('textbox', { name: 'Start time — unavailable while the clip set is frozen' })
+    expect(start).toHaveAttribute('readonly')
+    expect(start).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('textbox', { name: 'End time — unavailable while the clip set is frozen' })).toBeInTheDocument()
+
+    fireEvent.change(start, { target: { value: '0:05' } })
+    fireEvent.blur(start)
+    expect(updateClip).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('CW-12 positive control: unfrozen, the same field commits an edit', async () => {
+    renderWorkbench()
+    fireEvent.click((await screen.findAllByRole('option'))[0])   // clip 11, 0:00–2:10
+    const start = await screen.findByRole('textbox', { name: 'Start time' })
+    expect(start).not.toHaveAttribute('readonly')
+    fireEvent.change(start, { target: { value: '5' } })
+    fireEvent.blur(start)
+    await waitFor(() => expect(updateClip).toHaveBeenCalledWith(1, 5, 11, expect.objectContaining({ start_time: 5 })))
+  })
+})
+
+// #1766 — a selection survived a search, so *Merge selected clips* merged a clip
+// the search hid (driven 2026-11-22d: select it, search, Ctrl-click another).
+describe('#1766 — a selection holds only the clips the search shows', () => {
+  const selectedRowIds = () => screen.getAllByRole('option')
+    .filter(o => o.getAttribute('aria-selected') === 'true')
+    .map(o => o.id)
+
+  it('the driven route: select, search hides it, Ctrl-click another — the hidden clip is deselected and said', async () => {
+    const info = vi.spyOn(toast, 'info')
+    renderWorkbench()
+    fireEvent.click((await screen.findAllByRole('option'))[2])   // clip 13 (unlabeled)
+    // "n" keeps 11, 12 and 14 and hides 13.
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'n' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+    expect(info).toHaveBeenCalledWith('Deselected 1 hidden clip.', expect.objectContaining({ id: HIDDEN_SELECTION_TOAST_ID }))
+
+    fireEvent.click(screen.getAllByRole('option')[1], { ctrlKey: true })   // clip 12
+    expect(selectedRowIds()).toEqual(['clip-12'])
+    // One clip selected: nothing to merge, so the hidden clip cannot be merged in.
+    expect(screen.getByRole('button', { name: 'Merge selected clips' })).toBeDisabled()
+    expect(mergeClips).not.toHaveBeenCalled()
+
+    // Clearing the search brings clip 13 back, still deselected.
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: '' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4))
+    expect(selectedRowIds()).toEqual(['clip-12'])
+  })
+
+  it('positive control: two clips the search shows still merge, and nothing is said', async () => {
+    const info = vi.spyOn(toast, 'info')
+    mergeClips.mockResolvedValue(clip(31, 0, 494.3, 'merged'))
+    renderWorkbench()
+    fireEvent.click((await screen.findAllByRole('option'))[0])   // clip 11
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'n' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+    fireEvent.click(screen.getAllByRole('option')[1], { ctrlKey: true })   // clip 12
+    expect(selectedRowIds()).toEqual(['clip-11', 'clip-12'])
+    fireEvent.click(screen.getByRole('button', { name: 'Merge selected clips' }))
+    await waitFor(() => expect(mergeClips).toHaveBeenCalledWith(1, 5, [11, 12]))
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+
+  it('a clip marked under a search clears the search, so the new clip is shown — not deselected', async () => {
+    const info = vi.spyOn(toast, 'info')
+    createClip.mockResolvedValue(clip(99, 0, 0, ''))
+    // The re-read after the create returns the new clip, so it is KNOWN — the
+    // state in which a search hiding it would drop it.
+    listSegments.mockResolvedValueOnce(CLIPS).mockResolvedValue([...CLIPS, clip(99, 0, 0, '')])
+    renderWorkbench()
+    await screen.findAllByRole('option')
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'n' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+
+    fireEvent.keyDown(window, { key: 'i' })
+    fireEvent.keyDown(window, { key: 'o' })
+    await waitFor(() => expect(createClip).toHaveBeenCalledWith(1, 5, { start_time: 0, end_time: 0 }))
+    await waitFor(() => expect(screen.getByLabelText('Search clips')).toHaveValue(''))
+    await waitFor(() => expect(document.getElementById('clip-99')).toHaveAttribute('aria-selected', 'true'))
+    expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+})
+
+// #1800 — the stacks are per CODER, not per observation, so an undo can replay
+// after moving to another; its inverse selected the old observation's clips, and
+// a digit then coded them there.
+describe('#1800 — an undo replayed on another observation', () => {
+  function GoToSix() {
+    const navigate = useNavigate()
+    return <button type="button" onClick={() => navigate('/obs/6')}>go-to-6</button>
+  }
+  function renderWithNav() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/obs/5']}>
+          <GoToSix />
+          <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+            <Routes>
+              <Route path="/obs/:observationId" element={<ObservationWorkbench />} />
+            </Routes>
+          </VirtuosoMockContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+  async function mergeFirstTwo() {
+    mergeClips.mockResolvedValue(clip(31, 0, 494.3, 'merged'))
+    unmergeClip.mockResolvedValue([CLIPS[0], CLIPS[1]])
+    const rows = await screen.findAllByRole('option')
+    fireEvent.click(rows[0])
+    fireEvent.click(rows[1], { shiftKey: true })
+    const mergeBtn = screen.getByRole('button', { name: 'Merge selected clips' })
+    await waitFor(() => expect(mergeBtn).not.toBeDisabled())
+    fireEvent.click(mergeBtn)
+    await waitFor(() => expect(mergeClips).toHaveBeenCalledWith(1, 5, [11, 12]))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+  }
+
+  it('the undo still goes to observation 5, selects nothing on 6, and a digit codes nothing', async () => {
+    const SIX = { ...OBSERVATION, id: 6, name: 'Classroom Obs — Day 3' }
+    getObservation.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : OBSERVATION))
+    listObservations.mockResolvedValue([OBSERVATION, SIX])
+    listSegments.mockImplementation(async (_p: number, id: number) => (id === 6
+      ? [clip(61, 0, 10, 'Six a'), clip(62, 20, 30, 'Six b')]
+      : CLIPS))
+    renderWithNav()
+    await mergeFirstTwo()
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('clip-61')).not.toBeNull())
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeClip).toHaveBeenCalledWith(1, 5, 31))
+    await new Promise(r => setTimeout(r, 50))
+    expect(screen.getAllByRole('option').some(o => o.getAttribute('aria-selected') === 'true')).toBe(false)
+    fireEvent.keyDown(window, { key: '1' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('positive control: an undo on the same observation selects the clips it restored', async () => {
+    renderWithNav()
+    await mergeFirstTwo()
+    // The merge result (31) is not a listed clip, so only the undo can select 11 and 12.
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unmergeClip).toHaveBeenCalledWith(1, 5, 31))
+    await waitFor(() => expect(document.getElementById('clip-11')).toHaveAttribute('aria-selected', 'true'))
+    expect(document.getElementById('clip-12')).toHaveAttribute('aria-selected', 'true')
   })
 })

@@ -9,8 +9,8 @@
  * list on that screen.
  */
 import type { BackupInfo, BackupStatus, ProjectBackupSummary } from '@/lib/api'
-import { MAX_BACKUP_UPLOAD_BYTES } from '@/lib/api/backup'
-import { formatBytes, plural } from '@/lib/format'
+import { MAX_BACKUP_UPLOAD_BYTES, type BackupCheckFailure } from '@/lib/api/backup'
+import { formatBytes, formatRelativeTime, plural } from '@/lib/format'
 import { isSupportedBackupFile, isSupportedProjectFile, MMBACKUP_FORMAT_LABEL } from '@/lib/mm-formats'
 import { fileLimitLabel } from '@/lib/upload-limits'
 
@@ -126,6 +126,31 @@ export function backupFreshness(
   if (status.last_backup_at) return 'dated'
   return status.backup_count === 0 ? 'none' : 'ahead'
 }
+
+/**
+ * #1738 — Settings' warning while the server records a backup refused because the
+ * database failed its check. Said until a backup passes or a restore replaces the
+ * database, because the refusals nobody watches (automatic, on quit) reach the
+ * screen only here and on the top bar's badge. The way back is the server's
+ * (`services/backup.py::damaged_database_way_back`), with "below" because the
+ * history is on this page — and, like it, it sends the researcher to a backup only
+ * when one exists: a refused backup writes nothing, so the record can stand in a
+ * folder with none, where "your earlier backups are kept" was false (the 2026-11-21
+ * review). A record the server could not read still says a backup was refused,
+ * without a time.
+ */
+export function checkFailureSentence(failure: BackupCheckFailure, backupCount: number): string {
+  const which = failure.failed_at
+    ? `The backup tried ${formatRelativeTime(failure.failed_at)} was not saved`
+    : 'A backup was not saved'
+  const wayBack = backupCount > 0
+    ? 'Your earlier backups are kept. Restore the newest one from Backup history below.'
+    : 'There is no earlier backup to restore it from.'
+  return `${which}: the database failed its integrity check. ${wayBack}`
+}
+
+/** #1738 — the badge's words for the same state: its tooltip and its name. */
+export const CHECK_FAILURE_BADGE = 'Backup not saved: the database failed its integrity check'
 
 /**
  * #1199 — Settings' sentence for the `ahead` case. Plain about the cause it can
