@@ -518,9 +518,10 @@ features, and 1.3.1, 1.5.2 and 1.5.4–1.5.7 changed existing behaviour.
   hash, and the release's tests run on the same versions;** the engine's packages used
   to be fetched afresh on the day of the build. The build no longer includes test tools.
   No package version changes in this release. (#1345)
-- **Each file on the release page, from this release on, carries a signed record of the
+- **Each file the release build makes, from this release on, carries a signed record of the
   build that made it** (a GitHub build attestation), so a download can be checked against
-  the release's own build. This is the first part of #1744.
+  the release's own build. The example's raw files, added to the release page by hand,
+  carry none. This is the first part of #1744.
 
 ## [1.7.0] - 2026-11-19
 
