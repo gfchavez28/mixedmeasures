@@ -903,13 +903,16 @@ export const GUIDED_STEPS = [
 ] as const
 export type GuidedStepKey = (typeof GUIDED_STEPS)[number]['key']
 
-/** r6-3 — the dialog's title, its description, and the display's button that opens it. */
+/** r6-3 — the dialog's title, its description, and the display's button that opens it.
+ *  #1851: a flow change is an editor transaction on the display's node, so it is undone by Ctrl+Z
+ *  in the section's text, NEVER by the canvas toolbar's Undo, which runs the page's own history
+ *  (section create/delete/reorder, relationships) and would undo one of those instead. */
 export const GUIDED_TITLE = 'Build step by step'
 export const GUIDED_OPEN_TEXT = 'Step by step'
 /** D361: blind with no viewer id asks nothing — the canvas export and the guided flow say it. */
 export const DISPLAY_NO_VIEWER_TEXT = 'The joint display was not computed: the coder could not be identified while blind mode is on.'
 export const GUIDED_DESCRIPTION =
-  'After the Pillar Integration Process (Johnson, Grove & Clarke 2019) and its extension (Gauly, Ulahannan & Grove 2024). Open the steps in any order. Every change is saved to the display as you make it, and Undo on the canvas takes it back.'
+  'After the Pillar Integration Process (Johnson, Grove & Clarke 2019) and its extension (Gauly, Ulahannan & Grove 2024). Open the steps in any order. Every change is saved to the display as you make it. To take one back, click into the section’s text and press Ctrl+Z; the toolbar’s Undo does not reach a change made here.'
 
 /** Listing's count at zero and Matching's empty list say ONE sentence (Q3, round-2 combine). */
 export const GUIDED_ALL_PLACED_TEXT = 'Every listed code and variable is on a construct.'
