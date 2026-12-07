@@ -350,8 +350,10 @@ export default function TopRail({
             <StickyNote className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           {/* #1764 OT-17: the Export dialog was reachable only from the full rail, so every
-              route on this one — the three workbenches, Text Coding, the Codebook page and
-              the Canvas — had no way to it (no shortcut either). Icon-only, like its peers.
+              route on this one — the conversation and document workbenches (the observation
+              workbench uses the full rail), a dataset's Data and Variables views, Text Coding,
+              the Codebook page and the Canvas — had no way to it (no shortcut either).
+              Icon-only, like its peers.
               Named for the dialog it opens, not a bare "Export": Text Coding's own *Export*
               (that view's CSV) and the Canvas's *Export* menu sit on these same routes, and
               two same-named buttons doing different things read as duplicates (the review). */}

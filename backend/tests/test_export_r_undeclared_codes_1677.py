@@ -316,9 +316,10 @@ def test_a_test_grouped_by_such_a_variable_does_not_claim_the_apps_groups(db_ses
     # The saved ANOVA by `grp`: three groups in the app, two in R.
     assert '.mm_num(data$score, "score"), data$grp, as_in_app = FALSE, have_groups = c(3, Inf)' in script
     # The comparison by `yn`: two groups in the app, one in R. The control by `site`
-    # (a nominal, every answer a level) keeps the default.
-    assert '.mm_num(data$score, "score"), data$yn, as_in_app = FALSE)' in script
-    assert '.mm_num(data$score, "score"), data$site)' in script
+    # (a nominal, every answer a level) keeps the default. Each comparison frame then
+    # takes the app's group order (#1550 b).
+    assert '.mm_num(data$score, "score"), data$yn, as_in_app = FALSE, order = c(' in script
+    assert '.mm_num(data$score, "score"), data$site, order = c(' in script
     _out, printed = _run(db_session)
     anova = [l for l in printed if l.startswith("Not computed: One-way ANOVA")]
     assert anova == [f"Not computed: One-way ANOVA requires at least 3 groups, got 2 (A, B), {clause}"], printed

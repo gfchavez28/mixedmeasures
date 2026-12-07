@@ -202,8 +202,9 @@ emit("nlev_else", nlevels(data$else_))
     for pattern in (r"^domains <- list\($", r"^  function_ = c\(", r"^  in_ = c\(",
                     r"group_by\(if_\) %>% count\(else_\)", r"filter\(!is\.na\(next_\)\)",
                     # The comparison's grouping column, inside its `.mm_testable`
-                    # frame since #1329 (D52) — it read `~ data$if_)` before.
-                    r"\.mm_testable\(\.mm_num\(data\$\w+, \"\w+\"\), data\$if_\)$",
+                    # frame since #1329 (D52) — it read `~ data$if_)` before — and
+                    # the app's group order after it since #1550 (b).
+                    r"\.mm_testable\(\.mm_num\(data\$\w+, \"\w+\"\), data\$if_, order = c\(.*\)\)$",
                     # The pooled proportion's objects, over the items frame since
                     # #1330 (D55) — it was one flat `function__valid` vector.
                     r"^function__valid_items <- ", r"^function__valid_ok <- ",

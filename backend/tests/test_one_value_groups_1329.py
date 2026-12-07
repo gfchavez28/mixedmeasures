@@ -143,8 +143,12 @@ class TestTheComparison:
         assert row["test_omitted_reason"] == INSUFFICIENT_N
         assert row["untested_groups"] == ["C"]
 
-    def test_an_explicit_t_test_takes_the_first_two_TESTABLE_groups(self, db_session):
-        """Order A1, B1 (one value), C1: the Welch t compares A1 with C1."""
+    def test_an_explicit_t_test_runs_when_only_two_groups_are_TESTABLE(self, db_session):
+        """Order A1, B1 (one value), C1: the Welch t compares A1 with C1.
+
+        #1856 (1.8.1) refuses a chosen t-test over MORE than two testable groups; it
+        asks after `split_testable`, so this case — three groups, two testable — runs.
+        """
         _seed(db_session)
         row = _compare(db_session, GRP3, test_type="t_test")
         assert [s["group"] for s in row["group_stats"]] == ["A1", "B1", "C1"]

@@ -31,9 +31,9 @@ import math
 
 # ── The reason vocabulary ────────────────────────────────────────────────────
 #
-# Seven values, each mapping to a distinct sentence a researcher can act on.
-# Keep it small: every new reason is a new sentence in `lib/stat-format.ts` and
-# a new row in the CSV legend, so a vague fifth entry costs more than it says.
+# Each value maps to a distinct sentence a researcher can act on. Keep it small:
+# every new reason is a new sentence in `lib/stat-format.ts` and a new row in the
+# CSV legend, so a vague extra entry costs more than it says.
 
 #: A group (or pair) has fewer usable values than the statistic requires — the
 #: #566 case: n < 2 for a parametric test, n < 3 for a correlation.
@@ -97,9 +97,19 @@ NO_SEGMENTS = "no_segments"
 #: a 0 into an infinity.
 ZERO_CELL = "zero_cell"
 
+#: #1856 (1.8.1) — a t-test was CHOSEN (the comparison's *Welch's t-test*) and
+#: more than two of the row's groups can be tested, so it is refused. It took the
+#: first two in display order until 1.8.1 (#1329's D51), naming neither them nor
+#: the groups it passed over: on the bundled example, two schools out of nine.
+#: Keyed AFTER `testable_groups.split_testable`, so three groups of which one
+#: holds a single value still run (that one is named in `untested_groups`).
+#: ⚠️ Not DEGENERATE or INSUFFICIENT_N: nothing is wrong with the data; the remedy
+#: is a different test, or excluding groups until two remain.
+MORE_THAN_TWO_GROUPS = "more_than_two_groups"
+
 UNDEFINED_REASONS = frozenset({
     INSUFFICIENT_N, EMPTY_GROUP, NO_VARIANCE, DEGENERATE, NOT_NUMERIC,
-    SCORES_NOT_COMPUTED, NO_SEGMENTS, ZERO_CELL,
+    SCORES_NOT_COMPUTED, NO_SEGMENTS, ZERO_CELL, MORE_THAN_TWO_GROUPS,
 })
 
 

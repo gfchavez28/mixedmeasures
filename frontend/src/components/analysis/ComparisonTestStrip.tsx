@@ -1,8 +1,9 @@
 import type { ComparisonRow } from '@/lib/api'
 import { formatPValue, getSignificanceStars } from '@/lib/chart-data'
 import { pMethodShort } from '@/lib/p-method'
-import { untestedGroupsNote } from '@/lib/untested-groups'
+import { isStatedRefusal, untestedGroupsNote } from '@/lib/untested-groups'
 import { effectSizeText, testStatisticText } from '@/lib/group-comparison-display'
+import { describeUndefined, NO_VALUE } from '@/lib/stat-format'
 import AssumptionNote from './AssumptionNote'
 
 interface ComparisonTestStripProps {
@@ -10,16 +11,47 @@ interface ComparisonTestStripProps {
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
 }
 
+/**
+ * #1876 (1.8.1): a test the researcher CHOSE and the app refused — Welch's t over more
+ * than two testable groups (#1856). The strip is the only test line under the dumbbell,
+ * grouped bar, box and Q–Q charts (on the Analysis page and the Canvas, and in the PNG
+ * a Word, HTML or PDF export captures), so a refused row that it filtered out vanished
+ * with no word while the table said why. It now prints the row's name, "—" and the
+ * server's sentence. ⚠️ ONLY this refusal: a test omitted for any other reason (too
+ * few values, no variance) predates 1.8.1 and the strip has always left it out — a
+ * patch adds nothing new (CHANGELOG's rule); widening it is a decision for a minor.
+ * Which refusals are said is decided once, by `lib/untested-groups.ts::isStatedRefusal`,
+ * which the table asks too (#1887).
+ */
+
 // #1424 D264: no `nonparametric` prop. It gated the interval, which now follows the
 // displayed number itself, and a prop that looks as if it controls the strip is a trap.
 export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestStripProps) {
-  const testRows = rows.filter(r => r.test)
-  if (testRows.length === 0) return null
+  const shownRows = rows.filter(r => r.test || isStatedRefusal(r))
+  if (shownRows.length === 0) return null
 
   return (
     <div className="mt-2 border-t border-mm-border-subtle pt-2 space-y-0.5">
-      {testRows.map(row => {
-        const t = row.test!
+      {shownRows.map(row => {
+        if (!row.test) {
+          return (
+            <div key={`${row.source_id}-${row.source_type}`}>
+              <div className="flex items-center gap-3 px-2 py-1 text-[11px] text-mm-text-muted font-mono tabular-nums">
+                <span
+                  className="truncate max-w-[180px] font-sans text-mm-text-secondary"
+                  title={row.full_label || row.label}
+                >
+                  {row.label}
+                </span>
+                <span>{NO_VALUE}</span>
+              </div>
+              <p className="px-2 text-[11px] text-mm-text-muted font-sans">
+                {describeUndefined(row.test_omitted_reason)}
+              </p>
+            </div>
+          )
+        }
+        const t = row.test
         const stars = getSignificanceStars(t.p, sigLevels)
         // #1424 / #1423: the statistic and the effect size come from the resolvers
         // the table and the Canvas export read (`lib/group-comparison-display.ts`).

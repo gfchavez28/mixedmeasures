@@ -10,6 +10,8 @@
  * sizes, so the sentence and the test cannot disagree about who was tested.
  */
 
+import type { UndefinedReason } from '@/lib/stat-format'
+
 function list(groups: string[]): string {
   if (groups.length <= 1) return groups.join('')
   return `${groups.slice(0, -1).join(', ')} and ${groups[groups.length - 1]}`
@@ -46,3 +48,57 @@ export function qqLeftOutNote(groups: string[] | null | undefined): string | nul
 
 /** The SD cell's title when a group has no SD because it holds one value. */
 export const SINGLE_VALUE_SD_NOTE = 'No SD — a single value has no spread'
+
+interface TestableRowLike {
+  group_stats: { group: string; n: number }[]
+  untested_groups?: string[] | null
+}
+
+/**
+ * #1856 (1.8.1) — how many of a row's groups its tests may use, read from what the
+ * server SENT: the groups holding values, less the ones it named as left out. The
+ * minimum itself is never restated here (an empty group is in neither list).
+ * ⚠️ Read on a PARAMETRIC payload only: under the rank test `untested_groups` is
+ * decided at that test's minimum, one value.
+ */
+export function testableGroupCount(row: TestableRowLike): number {
+  const leftOut = new Set(row.untested_groups ?? [])
+  return row.group_stats.filter(s => s.n > 0 && !leftOut.has(s.group)).length
+}
+
+/** Completes *Welch's t-test*'s accessible name when it is not offered. */
+export const T_TEST_MORE_THAN_TWO_GROUPS =
+  'unavailable while more than two groups can be tested; exclude groups until two remain'
+
+/**
+ * #1856 — why the comparison panel's *Welch's t-test* is not offered, or `null`.
+ *
+ * The server refuses a chosen t-test on any row with more than two testable groups
+ * (`more_than_two_groups`) — that is the load-bearing half, and the table says it.
+ * This is the control's half: offered while ANY row could run it (a row the server
+ * refuses then says why in the table), withheld when no row could. ⚠️ Not "more
+ * than two groups are listed": three groups of which one holds a single value run
+ * the t-test on the other two (#1329's D51), and a control saying otherwise would
+ * contradict the result beside it. No payload yet is no claim.
+ */
+export function tTestBlockedReason(rows: TestableRowLike[] | null | undefined): string | null {
+  if (!rows || rows.length === 0) return null
+  return rows.every(r => testableGroupCount(r) > 2) ? T_TEST_MORE_THAN_TWO_GROUPS : null
+}
+
+/**
+ * #1876 / #1887 (1.8.1) — the one omitted test a comparison figure SAYS: a Welch's t-test
+ * the researcher CHOSE and the server refused (#1856's `more_than_two_groups`). The strip
+ * under the dumbbell, grouped bar, box and Q–Q charts prints the row's name, "—" and the
+ * sentence (#1876); the table, whose cells already print "—", prints the sentence once
+ * below itself (#1887 — it sat only in the cells' hover title and `sr-only` text, so no
+ * keyboard user and no exported picture of the table could read it). Both ask this, so the
+ * two cannot disagree about which refusals are said. ⚠️ ONLY this refusal: a test left out
+ * for another reason (too few values, no variance) predates 1.8.1, and saying it too is a
+ * decision for a minor (CHANGELOG's patch rule).
+ */
+export const STATED_REFUSAL: UndefinedReason = 'more_than_two_groups'
+
+export function isStatedRefusal(row: { test?: unknown; test_omitted_reason?: string | null }): boolean {
+  return !row.test && row.test_omitted_reason === STATED_REFUSAL
+}

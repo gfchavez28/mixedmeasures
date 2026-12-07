@@ -80,6 +80,15 @@ describe('the fingerprint fires when a figure moved', () => {
       .not.toBe(fingerprintComparison(comparison(2.31, 690.88)).hash)
   })
 
+  it('#1856: sees a test that ran before and is refused now', () => {
+    // An embed placed with *Welch's t-test* over 3+ groups stored the first-two t in
+    // its baseline; since 1.8.1 the row has no test, so the embed must say its figure
+    // changed — no epoch bump needed, the kind has had a fingerprint since #808.
+    const ran = comparison()
+    const refused = { ...ran, rows: [{ ...ran.rows[0], test: null }] }
+    expect(fingerprintComparison(refused).hash).not.toBe(fingerprintComparison(ran).hash)
+  })
+
   it('sees a changed percentage in a metric result', () => {
     expect(fingerprintMetrics(metrics(218, 48.9)).hash).not.toBe(fingerprintMetrics(metrics(218, 47.1)).hash)
   })

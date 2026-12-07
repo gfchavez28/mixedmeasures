@@ -283,8 +283,9 @@ def test_score_columns_are_read_by_the_csvs_own_names(db_session):
         # Since #1329 (D52) each test reads a `.mm_testable` frame and is wrapped in
         # `if (!is.null(frame)) print(…)`: the call is lifted from inside the print.
         kw = _emitted(script, r"(?<=print\()kruskal\.test\(y ~ g, data = cmp_rank_\w+\)")
+        # The saved t-test's frame (#1540), in the app's group order since #1886.
         _emitted(script, r"^tt_frame <- \.mm_testable\(.*, data\$grp2, have_groups = c\(2, 2\),"
-                         r" test_name = \"Independent t-test\"\)$")  # the saved t-test's frame (#1540)
+                         r" test_name = \"Independent t-test\", order = c\(.*\)\)$")
         tt = _emitted(script, r"(?<=print\()t\.test\(y ~ g, data = tt_frame, var\.equal = FALSE\)")
         well = _emitted(script, r"(?<=^# well mean\n)mean\(.*\)$")
         trust = _emitted(script, r"(?<=^# trust mean\n)mean\(.*\)$")

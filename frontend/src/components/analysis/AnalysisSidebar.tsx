@@ -79,6 +79,9 @@ import {
   groupingScopeBlock,
   OTHER_DATASET_NOTE,
 } from '@/lib/grouping-scope'
+import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
+import { describeUndefined } from '@/lib/stat-format'
+import { tTestBlockedReason } from '@/lib/untested-groups'
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -502,6 +505,9 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     for (const g of excludeGroups) groups.add(g)
     return [...groups].sort()
   }, [comparisonData?.groups, excludeGroups])
+
+  // #1856 — why *Welch's t-test* is not offered (no row could run it), or null.
+  const tTestBlocked = useMemo(() => tTestBlockedReason(comparisonData?.rows), [comparisonData?.rows])
 
   // #827 — the datasets whose rows this comparison is built from. A grouping
   // column outside them contributes nothing, whatever the participant links say
@@ -1137,23 +1143,45 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                     { value: 'auto', label: 'Auto (t-test / ANOVA)' },
                     { value: 't_test', label: "Welch's t-test" },
                     { value: 'anova', label: 'One-way ANOVA' },
-                  ] as const).map(opt => (
-                    <label
-                      key={opt.value}
-                      className={`flex items-center gap-1.5 text-xs cursor-pointer ${nonparametric ? 'text-mm-text-faint cursor-not-allowed' : 'text-mm-text'}`}
-                    >
-                      <input
-                        type="radio"
-                        name="testType"
-                        value={opt.value}
-                        checked={!nonparametric && testType === opt.value}
-                        onChange={() => setUrlParam('testType', opt.value)}
-                        disabled={nonparametric}
-                        className="accent-mm-blue"
-                      />
-                      <span title={nonparametric ? 'Disabled when non-parametric is active' : undefined}>{opt.label}</span>
-                    </label>
-                  ))}
+                  ] as const).map(opt => {
+                    // #1856: a t-test compares two groups. When no row of this
+                    // comparison could run one, *Welch's t-test* stays focusable and
+                    // says why (the remedy, Exclude Groups, is above it); the server's
+                    // refusal is the load-bearing half. A radio acts through
+                    // `onChange`, which React fires from the click event even when the
+                    // helper's guard prevents its default — so `onChange` checks the
+                    // same reason itself (mutation-proven: without it the radio chose).
+                    const blockedReason = opt.value === 't_test' && !nonparametric ? tTestBlocked : null
+                    const radio = modeDisabledProps<HTMLInputElement>({
+                      label: opt.label,
+                      blockedReason,
+                      unavailable: nonparametric,
+                      onActivate: () => {},
+                    })
+                    return (
+                      <label
+                        key={opt.value}
+                        className={`flex items-center gap-1.5 text-xs cursor-pointer ${nonparametric || blockedReason ? 'text-mm-text-faint cursor-not-allowed' : 'text-mm-text'}`}
+                      >
+                        <input
+                          type="radio"
+                          name="testType"
+                          value={opt.value}
+                          checked={!nonparametric && testType === opt.value}
+                          onChange={() => { if (!blockedReason) setUrlParam('testType', opt.value) }}
+                          {...radio}
+                          className={`accent-mm-blue ${MODE_DISABLED_CLASS}`}
+                        />
+                        <span
+                          title={nonparametric
+                            ? 'Disabled when non-parametric is active'
+                            : blockedReason ? describeUndefined('more_than_two_groups') ?? undefined : undefined}
+                        >
+                          {opt.label}
+                        </span>
+                      </label>
+                    )
+                  })}
                   <div className="border-t border-mm-border-subtle pt-1.5 mt-1.5">
                     <label className="flex items-center gap-1.5 text-xs text-mm-text cursor-pointer">
                       <input

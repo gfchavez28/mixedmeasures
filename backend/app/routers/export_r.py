@@ -1024,18 +1024,29 @@ def _build_r_script(
     r_lines.append("# Which groups a test may use, by Mixed Measures' rule: a group with fewer")
     r_lines.append("# values than the test needs (2 for a t-test or an ANOVA, 1 for a rank test)")
     r_lines.append("# is left out and named. With fewer than two groups left the reason is printed")
-    r_lines.append("# and NULL returned, so the script carries on. `groups` is the app's group")
-    r_lines.append("# order, for the one test that takes \"the first two\". A saved test passes")
+    r_lines.append("# and NULL returned, so the script carries on. A chosen t-test passes")
+    r_lines.append("# `most_groups = 2` and its name: with more groups left than that, the app's")
+    r_lines.append("# refusal is printed. A saved test passes")
     r_lines.append("# `have_groups` (the fewest and most groups holding a value that it accepts)")
     r_lines.append("# and its name, and outside that range prints the app's refusal.")
     r_lines.append("# `as_in_app = FALSE` where the grouping variable holds answers with no number,")
     r_lines.append("# which Mixed Measures counts as groups and this script cannot (named above it).")
-    r_lines.append(".mm_testable <- function(y, g, min_n = 2, groups = NULL, take = NULL,")
-    r_lines.append("                         have_groups = NULL, test_name = NULL, as_in_app = TRUE) {")
+    r_lines.append("# `order` is Mixed Measures' order of the groups: the frame's groups follow it, so")
+    r_lines.append("# a two-group test compares them the same way round as the app (the sign of t")
+    r_lines.append("# and its interval, Mann-Whitney's W).")
+    r_lines.append(".mm_testable <- function(y, g, min_n = 2, most_groups = NULL,")
+    r_lines.append("                         have_groups = NULL, test_name = NULL, as_in_app = TRUE,")
+    r_lines.append("                         order = NULL) {")
     r_lines.append("  as_app <- if (as_in_app) \"as in Mixed Measures.\" else")
     r_lines.append("    \"(Mixed Measures also counts this variable's answers that have no number, which this script cannot).\"")
     r_lines.append("  ok <- !is.na(y) & !is.na(g)")
-    r_lines.append("  lv <- if (is.null(groups)) levels(factor(g[ok])) else groups")
+    r_lines.append("  lv <- levels(factor(g[ok]))")
+    # #1550 (b): R's own level order is the factor's (a declared scale's, else the
+    # locale's), the app's is `order_value_labels` — so a two-group t came out with the
+    # opposite sign wherever they differ, and #1856 (1.8.1) took away the `groups =`
+    # argument that had carried the app's order for the chosen t over 3+ groups. A
+    # level the app does not name keeps R's place after the named ones (never dropped).
+    r_lines.append("  if (!is.null(order)) lv <- c(intersect(order, lv), setdiff(lv, order))")
     r_lines.append("  y <- y[ok]")
     r_lines.append("  g <- as.character(g[ok])")
     r_lines.append("  n <- table(factor(g, levels = lv))")
@@ -1053,10 +1064,18 @@ def _build_r_script(
     r_lines.append("  out <- lv[n > 0 & n < min_n]")
     r_lines.append("  if (length(out) > 0) cat(\"Left out of this test (fewer than\", min_n,")
     r_lines.append("                           \"values):\", paste(out, collapse = \", \"), \"\\n\")")
-    r_lines.append("  if (!is.null(take)) keep <- head(keep, take)")
     r_lines.append("  if (length(keep) < 2) {")
     r_lines.append("    cat(\"Not computed: fewer than two groups have\", min_n,")
     r_lines.append("        \"or more values,\", paste0(as_app, \"\\n\"))")
+    r_lines.append("    return(invisible(NULL))")
+    r_lines.append("  }")
+    # #1856 (1.8.1): the app refuses a chosen t-test over more than two testable
+    # groups (`comparisons._run_test`, after `split_testable` — so the count here
+    # is `keep`, after the too-few-values rule, as there). It took the first two.
+    r_lines.append("  if (!is.null(most_groups) && length(keep) > most_groups) {")
+    r_lines.append("    cat(\"Not computed:\", test_name, \"compares two groups, and\", length(keep),")
+    r_lines.append("        \"can be tested here\", paste0(\"(\", paste(keep, collapse = \", \"), \"),\"),")
+    r_lines.append("        paste0(as_app, \"\\n\"))")
     r_lines.append("    return(invisible(NULL))")
     r_lines.append("  }")
     r_lines.append("  sel <- g %in% keep")
@@ -2132,6 +2151,14 @@ def _build_r_script(
                 st_y = f'.mm_num(data${tm_r}, "{tm_r}")'
                 # #1677 D365: a grouping with answers R cannot count never claims the app's groups.
                 st_g = f"data${tm_grp_r}" + (", as_in_app = FALSE" if tm_grp_r in unnumbered_r_names else "")
+                # #1886: the app's group order (`compute_independent_t_test` and
+                # `compute_one_way_anova` order by `order_value_labels`), so the saved
+                # t compares its two groups the same way round — #1550 (b)'s fix, one
+                # emitter over. A sort, so its order over the grouping column is the
+                # saved test's order over the groups it holds.
+                st_order_r = _r_string_vector(
+                    _effective_group_values(db, project.id, target_metric.grouping_column_id, [])
+                )
                 if st.stale:
                     # #1540 D-b: the app shows this test's LAST result until it is
                     # recomputed; the script computes it on the data as it is now.
@@ -2152,7 +2179,7 @@ def _build_r_script(
                     )
                     test_lines.append(
                         f"tt_frame <- .mm_testable({st_y}, {st_g}, have_groups = c(2, 2),"
-                        ' test_name = "Independent t-test")'
+                        f' test_name = "Independent t-test", order = {st_order_r})'
                     )
                     test_lines.append(
                         "if (!is.null(tt_frame))"
@@ -2164,7 +2191,7 @@ def _build_r_script(
                     )
                     test_lines.append(
                         f"aov_frame <- .mm_testable({st_y}, {st_g}, have_groups = c(3, Inf),"
-                        ' test_name = "One-way ANOVA")'
+                        f' test_name = "One-way ANOVA", order = {st_order_r})'
                     )
                     test_lines.append("if (!is.null(aov_frame)) {")
                     test_lines.append("  aov_result <- aov(y ~ g, data = aov_frame)")
@@ -2378,6 +2405,9 @@ def _build_r_script(
                 rc_lines.append("")
                 continue
 
+            # #1550 (b): every frame takes the app's group order — user text, escaped.
+            order_r = _r_string_vector(group_values)
+
             for vr in var_r_names:
                 # #1329 (D51/D52): every test reads a frame of the groups it may
                 # use, decided at RUN time by `.mm_testable` — the app's rule
@@ -2396,7 +2426,9 @@ def _build_r_script(
                     )
                     # A rank test uses a one-value group; an EMPTY one would
                     # still halt `wilcox.test` ("exactly 2 levels").
-                    rc_lines.append(f"{frame} <- .mm_testable({y_expr}, {g_expr}, min_n = 1)")
+                    rc_lines.append(
+                        f"{frame} <- .mm_testable({y_expr}, {g_expr}, min_n = 1, order = {order_r})"
+                    )
                     if n_groups == 2:
                         # #1326 STAT-12 (D58): the app now takes R's rule, so
                         # the default call IS the app's method.
@@ -2424,25 +2456,26 @@ def _build_r_script(
                     rc_lines.append(f"# Parametric test: {vr} by {grp_r}")
                     if wants_t:
                         if n_groups > 2:
-                            # An explicitly-chosen t-test on 3+ groups: the app
-                            # runs Welch on the FIRST TWO TESTABLE groups in its
-                            # display order (`_run_t_test` takes the first two
-                            # of what `split_testable` returns), so the frame
-                            # takes them in the app's order — never a call over
-                            # 3+ levels, which `t.test.formula` refuses.
-                            order = ", ".join(
-                                f'"{_escape_r_string(g)}"' for g in group_values
-                            )
+                            # #1856 (1.8.1): an explicitly-chosen t-test on 3+
+                            # groups. The app refuses it when more than two can
+                            # be tested (`comparisons._run_test`) and runs it on
+                            # the two when only two can — which only the data
+                            # decides, so the frame decides it at run time and
+                            # prints the app's refusal. Never a call over 3+
+                            # levels, which `t.test.formula` refuses by halting.
                             rc_lines.append(
-                                f"# t-test explicitly selected over {n_groups} groups —"
-                                " the app compares the first two that can be tested."
+                                f"# Welch's t-test chosen over {n_groups} groups: Mixed Measures"
+                                " runs it only when exactly two can be tested."
                             )
                             rc_lines.append(
                                 f"{frame} <- .mm_testable({y_expr}, {g_expr},"
-                                f" groups = c({order}), take = 2)"
+                                ' most_groups = 2, test_name = "Welch\'s t-test",'
+                                f" order = {order_r})"
                             )
                         else:
-                            rc_lines.append(f"{frame} <- .mm_testable({y_expr}, {g_expr})")
+                            rc_lines.append(
+                                f"{frame} <- .mm_testable({y_expr}, {g_expr}, order = {order_r})"
+                            )
                         rc_lines.append(
                             f"if (!is.null({frame}))"
                             f" print(t.test(y ~ g, data = {frame}, var.equal = FALSE))"
@@ -2452,7 +2485,9 @@ def _build_r_script(
                         # read top-to-bottom but silently overwrites the previous
                         # model, so a reader cannot go back to an earlier one.
                         aov_obj = f"aov_{vr}_by_{grp_r}"
-                        rc_lines.append(f"{frame} <- .mm_testable({y_expr}, {g_expr})")
+                        rc_lines.append(
+                            f"{frame} <- .mm_testable({y_expr}, {g_expr}, order = {order_r})"
+                        )
                         rc_lines.append(f"if (!is.null({frame})) {{")
                         rc_lines.append(f"  {aov_obj} <- aov(y ~ g, data = {frame})")
                         rc_lines.append(f"  print(summary({aov_obj}))")

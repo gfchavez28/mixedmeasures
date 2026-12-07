@@ -18,6 +18,36 @@ features, and 1.3.1, 1.5.2 and 1.5.4–1.5.7 changed existing behaviour.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-07
+
+### Fixed
+
+- **Choosing *Welch's t-test* for three or more groups no longer tests just the first
+  two.** It compared the first two groups in the list and named neither them nor the
+  groups it passed over (on the example project, two schools out of nine). A t-test
+  compares two groups, so the table, and the test line under each chart, now say why
+  there is no result and what to do: choose *Auto* or *One-way ANOVA*, or exclude groups
+  until two remain. A group left out for holding only one value does not count, so three
+  groups of which one has a single value still get a t-test on the other two. The option
+  itself says it is unavailable when no variable in the comparison could use it. The CSV
+  and the Canvas say the same, and so does the R script for a comparison by one variable
+  (the script does not yet reproduce a comparison by two). A saved chart or Canvas chart
+  that used it now shows "—" with the reason, and a Canvas chart says its figures have
+  changed. (#1856)
+- **The R script's group comparisons now put the two groups the same way round as the
+  app.** Where a grouping variable's own order differs from the order the app lists its
+  groups in (an ordinal scale with Low and High, which the app lists High first), the
+  script's t-test compared them the other way round, so t and its confidence interval had
+  the opposite sign. The p-value was the same. The Mann–Whitney W follows the app's order
+  too. (#1550)
+
+### Security
+
+- **Updated the library that handles moving between pages** (react-router 8.5.1).
+  It clears six published advisories. One of them reached this app: a specially
+  crafted address could make matching it slow. The other five are about server
+  features the app does not use. No change in how the app behaves. (#1874)
+
 ## [1.8.0] - 2026-11-28
 
 ### Upgrade notes
@@ -4849,7 +4879,8 @@ plus a Linux AppImage, are attached to the release on the
 - At-rest database encryption (SQLCipher) and a layered backup system in packaged
   desktop builds.
 
-[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.5.8...v1.6.0

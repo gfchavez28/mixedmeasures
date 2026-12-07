@@ -36,6 +36,7 @@ from .undefined_stats import (
     EMPTY_GROUP,
     INSUFFICIENT_GROUPS,
     INSUFFICIENT_N,
+    MORE_THAN_TWO_GROUPS,
     NO_GROUP_VALUES,
     NO_VARIABLES,
     NO_VARIANCE,
@@ -97,6 +98,9 @@ TEST_OMITTED_CSV_TEXT = {
     NO_VARIANCE: "Every value here is identical, so this cannot be computed.",
     NOT_NUMERIC: "This variable holds categories, not numbers, so it cannot be compared "
                  "across groups.",
+    MORE_THAN_TWO_GROUPS: "A t-test compares two groups, and this comparison has more than "
+                          "two that can be tested. Choose Auto or One-way ANOVA, or exclude "
+                          "groups until two remain.",
 }
 
 
@@ -660,6 +664,13 @@ def _run_test(
     testable, _untested = split_testable(grouped, group_names, min_per_group)
     if len(testable) < 2:
         return None, INSUFFICIENT_N
+    # #1856 (1.8.1): a t-test compares two groups. A CHOSEN one over more than two
+    # testable groups is refused, as the saved t-test refuses it and as R does; it
+    # took the first two in display order and named neither them nor the rest.
+    # Asked after `split_testable`, so a third group left out for holding one value
+    # does not block it. `auto` never reaches this: it picks the ANOVA at 3+.
+    if test_type == "independent_t_test" and len(testable) > 2:
+        return None, MORE_THAN_TWO_GROUPS
 
     if test_type == "independent_t_test":
         result = _run_t_test(grouped, testable, include_ci)
@@ -706,7 +717,8 @@ def _run_t_test(
     """Run Welch's t-test for 2-group comparison."""
     from scipy.stats import ttest_ind
 
-    # For t-test, use first two groups
+    # `_run_test` hands this exactly the two testable groups: it refuses more
+    # (#1856), so no group is ever passed over here.
     if len(group_names) < 2:
         return None
 

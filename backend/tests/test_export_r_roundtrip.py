@@ -77,6 +77,7 @@ from app.services.correlations import compute_correlation_matrix
 from app.services.cross_tabulation import compute_cross_tabulation
 from app.services.statistical_tests import compute_statistical_test
 from app.services.metrics import compute_metric
+from app.services.undefined_stats import MORE_THAN_TWO_GROUPS
 
 from tests.conftest import MTCARS
 
@@ -338,9 +339,9 @@ def _seed(db):
                     auto_name="mpg by cyl (ANOVA)", source_tab="comparisons",
                     display_order=7))
     # #821(a), the other arm: an EXPLICITLY chosen t-test over those same 3
-    # groups. The app runs Welch on the first two groups in display order
-    # (`_run_t_test` takes group_names[0]/[1]); the export must reproduce that
-    # rather than emit a call that cannot run.
+    # groups. Since #1856 (1.8.1) the app refuses it — all three can be tested —
+    # and the export must say so rather than emit a call that cannot run (until
+    # 1.8.1 both took the first two groups in display order).
     db.add(Material(id=9409, collection_id=9400, material_type="comparison",
                     config=json.dumps({"column_ids": [MPG], "compare_by": CYL,
                                        "test_type": "t_test"}),
@@ -436,13 +437,12 @@ def _tool_expected(db) -> dict:
     ct = cmp_anova["rows"][0]["test"]
     assert ct["test_type"] == "one_way_anova", "fixture must have 3+ groups"
     exp["cmp_anova_F"] = ct["statistic"]
-    # The forced-t arm: the app compares the FIRST TWO groups only.
+    # The forced-t arm: the app REFUSES a t-test over three testable groups (#1856).
     cmp_forced_t = compute_group_comparison(db, project_id=PID, column_ids=[MPG], domain_ids=[],
                                             grouping_column_id=CYL, grouping_column_id_2=None,
                                             test_type="t_test", include_effect_size_ci=False)
-    ftt = cmp_forced_t["rows"][0]["test"]
-    assert ftt["test_type"] == "independent_t_test"
-    exp["cmp_forced_t"] = ftt["statistic"]
+    assert cmp_forced_t["rows"][0]["test"] is None
+    exp["cmp_forced_t_reason"] = cmp_forced_t["rows"][0]["test_omitted_reason"]
     # #821(b): the pooled domain mean (one flat list across the member columns).
     pm = json.loads(compute_metric(db, db.get(MetricDefinition, 9110))[0].result_data)
     exp["domain_pooled_mean"] = pm["mean"]
@@ -493,10 +493,11 @@ def _tool_expected(db) -> dict:
 _RUNNER = r'''
 # Source the ACTUAL exported script — if it errors (bad package, unparseable CSV,
 # a stat call that blows up), Rscript exits non-zero and the test fails. This is
-# the runtime-success check the parse-only test cannot make.
-invisible(capture.output(suppressWarnings(suppressMessages(
+# the runtime-success check the parse-only test cannot make. What it printed is
+# kept: a refusal the script prints is the result to check (#1856).
+.rt_out <- capture.output(suppressWarnings(suppressMessages(
   source("__SETUP__", echo = FALSE)
-))))
+)))
 
 emit <- function(k, v) cat("RT", k, format(v, digits = 12, scientific = TRUE), "\n")
 
@@ -533,12 +534,13 @@ emit("mw_stat", unname(mw$statistic)); emit("mw_p", mw$p.value)
 casum <- summary(aov_mpg_by_cyl)[[1]]
 emit("cmp_anova_F", casum[["F value"]][1])
 
-# #821(a): the forced t-test over 3 groups. The script's `.mm_testable` frame
-# holds the first two testable groups (#1329, D52); re-run the identical call on
-# the frame the script built.
-ftt <- t.test(y ~ g, data = cmp_t_mpg_by_cyl, var.equal = FALSE)
-emit("cmp_forced_t", unname(ftt$statistic))
-emit("cmp_forced_t_levels", nlevels(cmp_t_mpg_by_cyl$g))
+# #821(a) / #1856: the forced t-test over 3 groups, all three testable. The app
+# refuses it (1.8.1; it took the first two until then), so the script's
+# `.mm_testable` frame must be NULL and the refusal printed, naming the count.
+emit("cmp_forced_t_frame_is_null", as.numeric(is.null(cmp_t_mpg_by_cyl)))
+emit("cmp_forced_t_refusal_printed", as.numeric(any(grepl(
+  "Not computed: Welch's t-test compares two groups, and 3 can be tested here",
+  .rt_out, fixed = TRUE))))
 
 # Pearson + Spearman: reuse the `cor_vars` the exported script created.
 cmp <- cor(.mm_num(data[, cor_vars]), use = "pairwise.complete.obs", method = "pearson")
@@ -671,9 +673,10 @@ def test_exported_script_reproduces_tool_results(db_session):
         # (wilcox.test) for the 2-group comparison, Kruskal-Wallis for the 3-group.
         script_text = (workdir / setup_name).read_text(encoding="utf-8")
         # #1329 (D52): each test reads a `.mm_testable` frame of the groups it
-        # may use, built at run time from the same values.
-        assert 'cmp_rank_mpg_by_am <- .mm_testable(.mm_num(data$mpg, "mpg"), data$am, min_n = 1)' \
-            in script_text
+        # may use, built at run time from the same values, in the app's group
+        # order (#1550 b).
+        assert ('cmp_rank_mpg_by_am <- .mm_testable(.mm_num(data$mpg, "mpg"), data$am,'
+                ' min_n = 1, order = c(') in script_text
         assert "print(wilcox.test(y ~ g, data = cmp_rank_mpg_by_am))" in script_text, \
             "2-group non-parametric comparison must emit wilcox.test (Mann-Whitney)"
         assert "print(kruskal.test(y ~ g, data = cmp_rank_mpg_by_cyl))" in script_text, \
@@ -701,8 +704,8 @@ def test_exported_script_reproduces_tool_results(db_session):
                    "sh_r", "sh_sb", "wt_mean", "wt_sd", "domain_agg",
                    "sb_total_count", "line_grand_mean", "zb_mean", "gap_mean",
                    "gap_t_stat", "id_is_character", "id_leading_zero_count",
-                   "cmp_anova_F", "cmp_forced_t", "cmp_forced_t_levels",
-                   "domain_pooled_mean")
+                   "cmp_anova_F", "cmp_forced_t_frame_is_null",
+                   "cmp_forced_t_refusal_printed", "domain_pooled_mean")
     for key in scalar_keys:
         assert key in actual, f"R did not emit {key}; got {sorted(actual)}"
 
@@ -747,13 +750,13 @@ def test_exported_script_reproduces_tool_results(db_session):
     # the script — so this assertion is unreachable under the defect and the
     # whole round-trip fails at `source()` with R's own message.
     assert actual["cmp_anova_F"] == pytest.approx(expected["cmp_anova_F"], abs=0.01)
-    # The forced-t arm reproduces the app's first-two-groups comparison, and the
-    # subset really has exactly two levels (which is what makes it legal R).
-    assert actual["cmp_forced_t_levels"] == pytest.approx(2.0, abs=1e-9)
-    assert actual["cmp_forced_t"] == pytest.approx(expected["cmp_forced_t"], abs=0.01)
-    # ...and the two are different numbers, so neither assertion could pass by
-    # reading the other's model.
-    assert abs(expected["cmp_anova_F"] - expected["cmp_forced_t"]) > 1.0
+    # #1856: the forced-t arm refuses in BOTH — the app with its reason, the script
+    # with no frame and the app's sentence printed (it ran the first two groups,
+    # 4 and 6, until 1.8.1). `is.null` of an object the script never made would
+    # raise, so the frame was made and is empty.
+    assert expected["cmp_forced_t_reason"] == MORE_THAN_TWO_GROUPS
+    assert actual["cmp_forced_t_frame_is_null"] == pytest.approx(1.0, abs=1e-9)
+    assert actual["cmp_forced_t_refusal_printed"] == pytest.approx(1.0, abs=1e-9)
     # #821(b): the pooled domain mean reproduces, and it is a DIFFERENT number
     # from the domain aggregate — so this assertion cannot be satisfied by the
     # mean-of-means emission sitting a few lines away in the same script.

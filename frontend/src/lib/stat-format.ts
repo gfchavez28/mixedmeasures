@@ -24,6 +24,7 @@ export type UndefinedReason =
   | 'scores_not_computed'
   | 'no_segments'
   | 'zero_cell'
+  | 'more_than_two_groups'
 
 /** What a missing number looks like. One character, everywhere. */
 export const NO_VALUE = '—'
@@ -84,6 +85,10 @@ const REASON_TEXT: Record<UndefinedReason, string> = {
   // directions, because read with the groups the other way round a 0 is an
   // infinity. The test still ran; only the odds ratio has no value.
   zero_cell: 'In one group nobody, or everybody, used this code, so the odds ratio would be 0 or infinite.',
+  // #1856 (1.8.1): a chosen t-test over more than two testable groups is refused.
+  // It took the first two in display order and named neither them nor the rest.
+  // The remedy is on the same panel: Auto (the ANOVA), or Exclude Groups.
+  more_than_two_groups: 'A t-test compares two groups, and this comparison has more than two that can be tested. Choose Auto or One-way ANOVA, or exclude groups until two remain.',
 }
 
 /**

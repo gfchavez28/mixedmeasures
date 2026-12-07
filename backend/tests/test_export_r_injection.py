@@ -528,6 +528,10 @@ CLASSIFIED = {
     ("_build_r_script", "by"): (IDENT, "one or two R names joined by `_`"),
     ("_build_r_script", "obj"): (IDENT, "`mean_`/`freq_` + R names"),
     ("_build_r_script", "groups_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    # #1550 (b): a comparison's group labels in the app's order — user text — escaped in c().
+    ("_build_r_script", "order_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    # #1886: a saved t-test's or ANOVA's group labels in the app's order, escaped in c().
+    ("_build_r_script", "st_order_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
     ("_build_r_script", "grp_args"): (COMPOSED, "`data$` + R names, groups_r, hm_excl_r and _text_vector_r"),
     ("<module>", "ord(c)"): (NUMBER, "a code point of metrics.COMPOSITE_SEPARATOR, written as hex"),
     ("_build_r_script", "tab_src"): (COMPOSED, "`data$` + an R name, optionally inside .mm_drop_excluded"),
@@ -538,7 +542,6 @@ CLASSIFIED = {
     ("_build_r_script", "y_expr"): (COMPOSED, "`.mm_num(<data_ref>$<R name>, \"<R name>\")`"),
     ("_build_r_script", "g_expr"): (COMPOSED, "data_ref + `$` + an R name"),
     ("_build_r_script", "kind"): (VOCAB, "rank / t / aov"),
-    ("_build_r_script", "order"): (COMPOSED, _PARTS),
     ("_build_r_script", "c"): (IDENT, _R_NAMES),
     ("_build_r_script", "cols_str"): (COMPOSED, _PARTS),
     ("_build_r_script", "i"): (NUMBER, "enumerate"),
@@ -719,6 +722,10 @@ BOUND = {
     "sb_ev_r": r"_exclusion_vector_r\(",
     # #1636: a grouped metric's group labels — user text — escaped inside c().
     "groups_r": r"_r_string_vector\(",
+    # #1550 (b): a comparison's group labels, the app's order, escaped inside c().
+    "order_r": r"_r_string_vector\(",
+    # #1886: a saved test's group labels, the app's order, escaped inside c().
+    "st_order_r": r"_r_string_vector\(",
 }
 
 

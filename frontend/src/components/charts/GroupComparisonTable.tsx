@@ -5,7 +5,7 @@ import { formatP, formatPValue, getSignificanceStars } from '@/lib/chart-data'
 import PostHocTable from '@/components/analysis/PostHocTable'
 import { NO_VALUE, describeUndefined, formatStat } from '@/lib/stat-format'
 import { pMethodFooter, pMethodShort } from '@/lib/p-method'
-import { SINGLE_VALUE_SD_NOTE, untestedGroupsNote } from '@/lib/untested-groups'
+import { SINGLE_VALUE_SD_NOTE, STATED_REFUSAL, isStatedRefusal, untestedGroupsNote } from '@/lib/untested-groups'
 import {
   displayedEffect, groupStatHeaders, groupStatTexts, hasDifferenceColumn, meanDifference, testStatisticLabel,
   testStatisticText,
@@ -280,6 +280,12 @@ export default function GroupComparisonTable({
         </table>
       </ScrollableTable>
 
+      {/* #1887 (1.8.1): a CHOSEN t-test the server refused (#1856) is said below the
+          table, where it can be read and where the Canvas's capture takes it into the
+          Word, HTML and PDF image — the cells' hover title and `sr-only` text alone left
+          the default view, the keyboard and every exported picture with three dashes. */}
+      <StatedRefusalNotes rows={rows} />
+
       {/* #1329 (D51): a group shown here and left out of its row's tests is
           SAID, once per row — the server names it; nothing is re-derived. */}
       <UntestedGroupsNotes rows={rows} />
@@ -297,6 +303,27 @@ export default function GroupComparisonTable({
 }
 
 // ── Sub-components ──────────────────────────────────────────────────────────
+
+/**
+ * #1887 — the refusal the strip says under every other figure (`isStatedRefusal`), said
+ * here as visible text. One sentence when every row is refused (it is about all of them,
+ * and the rows share one grouping); otherwise each refused row's sentence carries its
+ * label, as `UntestedGroupsNotes` does. The first cell's `sr-only` sentence stays: it
+ * is the table's own reading of the row.
+ */
+function StatedRefusalNotes({ rows }: { rows: ComparisonRow[] }) {
+  const refused = rows.filter(isStatedRefusal)
+  const sentence = describeUndefined(STATED_REFUSAL)
+  if (refused.length === 0 || !sentence) return null
+  const notes = refused.length === rows.length
+    ? [{ key: 'all', text: sentence }]
+    : refused.map(r => ({ key: `${r.source_id}-${r.source_type}`, text: `${r.label}: ${sentence}` }))
+  return (
+    <div className="mt-2 space-y-0.5 text-[11px] text-mm-text-muted" data-testid="stated-refusal-notes">
+      {notes.map(n => <p key={n.key}>{n.text}</p>)}
+    </div>
+  )
+}
 
 function UntestedGroupsNotes({ rows }: { rows: ComparisonRow[] }) {
   const several = rows.length > 1

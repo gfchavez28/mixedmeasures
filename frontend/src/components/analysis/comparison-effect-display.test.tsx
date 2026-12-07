@@ -109,8 +109,9 @@ describe('#742 — the word beside the number describes that number', () => {
 
 describe('#746 — the header names the statistic printed under it', () => {
   it('a 3-group t-test is headed d, not ω²', () => {
-    // Reachable: "Welch's t-test" is selectable at any group count, and the
-    // service runs it on the first two groups. Cohen's d is what comes back.
+    // Reachable: "Welch's t-test" chosen over three groups of which one holds a
+    // single value runs on the other two (#1856 refuses it only over MORE than two
+    // testable groups). Cohen's d is what comes back.
     const t = test_({
       test_type: 'independent_t_test',
       effect_size: -0.6971,
