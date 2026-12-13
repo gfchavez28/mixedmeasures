@@ -21,7 +21,7 @@ import type {
   QuoteLayout,
 } from '@/lib/qual-analysis-types'
 import { orientationFromToken } from '@/lib/qual-analysis-types'
-import { DEFAULT_FORMATTING, type ChartFormatting } from '@/lib/chart-data'
+import { DEFAULT_FORMATTING, toPatternMode, type ChartFormatting, type PatternMode } from '@/lib/chart-data'
 import type { DemographicFilter, MaterialResponse } from '@/lib/api'
 import { asLayerScope, type LayerScope } from '@/lib/coding-layers'
 import { choiceProducedList, resolveFilterValues, type FilterChoice, type FilterValues } from '@/lib/participant-filter'
@@ -46,6 +46,7 @@ function getDefaultForKey(key: string): string {
     case 'timedMode': return 'code'
     case 'coPreset': return 'green'
     case 'compPalette': return 'default'
+    case 'compPatterns': return 'off'
     case 'showEffect': return '1'
     case 'showChartN': return ''
     case 'showSum': return '1'
@@ -111,6 +112,8 @@ export interface QualitativeAnalysisState {
   /** #685 — the Timeline's table breakdown, a per-CHART property so it survives a save. */
   timelineTableMode: QualTimelineTableMode
   comparisonPalette: string
+  /** The *Patterns* option beside the comparison palette (`compPatterns`, saved `comparison_patterns`). */
+  comparisonPatterns: PatternMode
   showEffectSize: boolean
   groupBy: string | null
 
@@ -191,6 +194,7 @@ export interface QualitativeAnalysisActions {
   setComparisonChartMode: (mode: QualComparisonChartMode) => void
   setTimelineTableMode: (mode: QualTimelineTableMode) => void
   setComparisonPalette: (palette: string) => void
+  setComparisonPatterns: (mode: PatternMode) => void
   setShowEffectSize: (show: boolean) => void
   setGroupBy: (groupBy: string | null) => void
   setDescTitle: (v: string) => void
@@ -280,6 +284,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
   const compModeRaw = searchParams.get('compMode') || 'table'
   const timedModeRaw = searchParams.get('timedMode') === 'coder' ? 'coder' : 'code'
   const compPaletteRaw = searchParams.get('compPalette') || 'default'
+  const comparisonPatterns = toPatternMode(searchParams.get('compPatterns'))
   const showEffectRaw = searchParams.get('showEffect') ?? '1'
   const showSumRaw = searchParams.get('showSum') ?? '1'
   const showRowNRaw = searchParams.get('showRowN') ?? '1'
@@ -540,6 +545,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
   const setComparisonChartMode = useCallback((v: QualComparisonChartMode) => setUrlParam('compMode', v), [setUrlParam])
   const setTimelineTableMode = useCallback((v: QualTimelineTableMode) => setUrlParam('timedMode', v), [setUrlParam])
   const setComparisonPalette = useCallback((v: string) => setUrlParam('compPalette', v), [setUrlParam])
+  const setComparisonPatterns = useCallback((v: PatternMode) => setUrlParam('compPatterns', v), [setUrlParam])
   const setShowEffectSize = useCallback((v: boolean) => setUrlParam('showEffect', v ? '1' : '0'), [setUrlParam])
   const setShowSummaryRow = useCallback((v: boolean) => setUrlParam('showSum', v ? '1' : '0'), [setUrlParam])
   const setShowRowN = useCallback((v: boolean) => setUrlParam('showRowN', v ? '1' : '0'), [setUrlParam])
@@ -695,6 +701,8 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       comparison_chart_mode: comparisonChartMode,
       timeline_table_mode: timelineTableMode,
       comparison_palette: comparisonPalette,
+      // Stored only when on, so a chart saved with Off is byte-for-byte what it was.
+      comparison_patterns: comparisonPatterns !== 'off' ? comparisonPatterns : undefined,
       show_effect_size: showEffectSize,
       group_by: groupBy,
       content_mode: contentMode,
@@ -728,7 +736,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     tab, source, codeMode, selectedCodeIds, selectedConversationIds,
     selectedTextColumnIds, selectedDocumentIds, selectedObservationIds, excludeFacilitator, participantIds, layerScope,
     chartType, valueMode, denominatorMode, sortOrder, orientRaw,
-    relView, cooccurrenceLevel, showProportion, cooccurrencePreset, comparisonChartMode, timelineTableMode, comparisonPalette, showEffectSize, showSummaryRow, showRowN, showChartN, groupBy, contentMode, contentCodeId, contentSource,
+    relView, cooccurrenceLevel, showProportion, cooccurrencePreset, comparisonChartMode, timelineTableMode, comparisonPalette, comparisonPatterns, showEffectSize, showSummaryRow, showRowN, showChartN, groupBy, contentMode, contentCodeId, contentSource,
     descTitle, descSubtitle, descFootnote, relTitle, relSubtitle, relFootnote,
     formatting, customOrder,
   ])
@@ -830,6 +838,8 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       // Comparison palette
       if (config.comparison_palette && config.comparison_palette !== 'default') next.set('compPalette', config.comparison_palette)
       else next.delete('compPalette')
+      if (toPatternMode(config.comparison_patterns) !== 'off') next.set('compPatterns', toPatternMode(config.comparison_patterns))
+      else next.delete('compPatterns')
 
       // Show effect size
       if (config.show_effect_size === false) next.set('showEffect', '0')
@@ -920,6 +930,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     comparisonChartMode,
     timelineTableMode,
     comparisonPalette,
+    comparisonPatterns,
     showEffectSize,
     showSummaryRow,
     showRowN,
@@ -974,6 +985,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     setComparisonChartMode,
     setTimelineTableMode,
     setComparisonPalette,
+    setComparisonPatterns,
     setShowEffectSize,
     setShowSummaryRow,
     setShowRowN,

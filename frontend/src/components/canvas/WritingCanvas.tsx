@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect, useRef, type MutableRefObject } from 'react'
-import { DndContext, PointerSensor, useSensor, useSensors, closestCenter, type DragEndEvent } from '@dnd-kit/core'
+import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core'
 import { useDraggable } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -18,9 +18,10 @@ import { extractMaterialSummary, computeNestingDepth } from './canvas-utils'
 import type { ThemeMentionItem } from './ThemeMentionList'
 import type { SlashCommand } from './extensions/slash-commands'
 import ThemeEditor from './ThemeEditor'
-import type { InsertNodeHandle } from './ThemeEditor'
+import type { InsertNodeHandle, ThemeFlush } from './ThemeEditor'
 import { themeSaveFailureIsSaid, type ThemeSaveCause } from './canvas-utils'
 import type { WritingSaves } from './writing-saves'
+import { useCanvasDragSensors } from './canvas-drag-sensors'
 import { toast } from 'sonner'
 
 // ── Props ────────────────────────────────────────────────────────────────────
@@ -105,8 +106,8 @@ export default function WritingCanvas({
   const hasSections = themes.length > 0
   const hasPendingItems = pendingItems.length > 0
 
-  // DnD section reordering
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
+  // DnD section reordering — the Canvas's one drag setup, shared with `CanvasView`'s context (#1982)
+  const sensors = useCanvasDragSensors()
 
   const handleSectionDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event
@@ -170,17 +171,29 @@ export default function WritingCanvas({
   // each editor's waiting save, and a gate that drops every save once the restore is sent.
   const savesClosedRef = useRef(false)
   const savesInFlightRef = useRef(new Set<Promise<void>>())
-  const flushersRef = useRef(new Set<() => void>())
-  const registerFlush = useCallback((flush: () => void) => {
-    flushersRef.current.add(flush)
-    return () => { flushersRef.current.delete(flush) }
+  // Each mounted editor's flush, with the section it saves (#1884: settle re-sends a section by id).
+  const flushersRef = useRef(new Map<ThemeFlush, number>())
+  // 🔴 #1884 — the sections whose LATEST save failed (a 404 aside: the section left the canvas).
+  // Such an editor holds the only copy of its change, so a restore re-sends it and stops if it
+  // fails again. Only the latest save's answer counts (`saveSeqRef`): saves can answer out of order.
+  const failedSavesRef = useRef(new Set<number>())
+  const saveSeqRef = useRef(new Map<number, number>())
+  const registerFlush = useCallback((themeId: number, flush: ThemeFlush) => {
+    flushersRef.current.set(flush, themeId)
+    return () => {
+      flushersRef.current.delete(flush)
+      // An editor gone from the page holds nothing a restore could still save.
+      if (![...flushersRef.current.values()].includes(themeId)) failedSavesRef.current.delete(themeId)
+    }
   }, [])
   useEffect(() => {
     const saves: WritingSaves = {
       settle: async () => {
         // A flush adds its save to the set synchronously, so the wait below includes it.
-        for (const flush of [...flushersRef.current]) flush()
+        for (const [flush, themeId] of [...flushersRef.current]) flush(failedSavesRef.current.has(themeId))
         await Promise.allSettled([...savesInFlightRef.current])
+        const mounted = new Set(flushersRef.current.values())
+        return [...failedSavesRef.current].filter(id => mounted.has(id))
       },
       close: () => { savesClosedRef.current = true },
     }
@@ -195,9 +208,22 @@ export default function WritingCanvas({
     // 🔴 #1815 — closed by a snapshot restore: these editors hold the content from BEFORE it,
     // and the restore can hand this id to another section. Dropped, never sent.
     if (savesClosedRef.current) return
-    const save =canvasApi.updateTheme(Number(projectId), canvas.id, themeId, { content: json })
-      .then(() => { dirtyRef.current = false; showSaved(); onContentSaved?.() })
+    const seq = (saveSeqRef.current.get(themeId) ?? 0) + 1
+    saveSeqRef.current.set(themeId, seq)
+    const isLatest = () => saveSeqRef.current.get(themeId) === seq
+    const save = canvasApi.updateTheme(Number(projectId), canvas.id, themeId, { content: json })
+      .then(() => {
+        if (isLatest()) failedSavesRef.current.delete(themeId)
+        dirtyRef.current = false; showSaved(); onContentSaved?.()
+      })
       .catch((err: unknown) => {
+        // #1884 — a closing save's editor is gone, and a 404's section left the canvas: no
+        // retry can save either, so neither holds a restore back.
+        if (isLatest()) {
+          const gone = cause === 'closing' || (err as { status?: unknown } | null)?.status === 404
+          if (gone) failedSavesRef.current.delete(themeId)
+          else failedSavesRef.current.add(themeId)
+        }
         // #1807 — the save an editor sends as it CLOSES also reaches a section that left the
         // canvas first (deleted, or replaced by a snapshot restore made in another window — this
         // view's own restore closes its saves first, #1815): nothing to save into.
@@ -467,7 +493,7 @@ interface ThemeSectionProps {
   onFocusTheme?: (id: number) => void
   onSlashCommand: (cmd: SlashCommand) => void
   onSaveThemeContent: (themeId: number, json: Record<string, unknown>, cause?: ThemeSaveCause) => void
-  registerFlush: (flush: () => void) => () => void
+  registerFlush: (themeId: number, flush: ThemeFlush) => () => void
   projectId: string
   mentionItems?: ThemeMentionItem[]
   onMentionClick?: (id: string) => void
@@ -507,6 +533,9 @@ function ThemeSection({
   const [nameValue, setNameValue] = useState(theme.name)
   const [prevName, setPrevName] = useState(theme.name)
   const inputRef = useRef<HTMLInputElement>(null)
+  // #1884 — the editor's flush, registered under this section's id.
+  const themeId = theme.id
+  const registerOwnFlush = useCallback((flush: ThemeFlush) => registerFlush(themeId, flush), [registerFlush, themeId])
 
   // Sync name from server. Done during render (adjust-state-on-prop-change)
   // rather than in an effect: when the server-provided name changes, resync the
@@ -717,7 +746,7 @@ function ThemeSection({
                   content={theme.content}
                   ariaLabel={`Edit ${theme.section_type === 'prose' ? 'section' : 'theme'}: ${theme.name}`}
                   onUpdate={(json, cause) => onSaveThemeContent(theme.id, json, cause)}
-                  registerFlush={registerFlush}
+                  registerFlush={registerOwnFlush}
                   onContentChange={onContentChange}
                   insertNodeRef={insertNodeRef}
                   onFocus={onEditorFocus}
@@ -797,42 +826,44 @@ function UnsortedSection({ pendingItems, onInsertPendingItem, onRemovePendingIte
 // ── Draggable wrapper for pending items ──────────────────────────────────────
 
 function DraggablePendingItem({ item, children }: { item: PendingItem; children: React.ReactNode }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+  const { listeners, setNodeRef, isDragging } = useDraggable({
     id: `pending-item-${item.id}`,
     data: { pendingItemId: item.id, itemType: item.item_type, sourceId: item.source_id },
   })
-  // 🔴 #854(d) — the LISTENERS are spread; the a11y ATTRIBUTES deliberately are
-  // not. dnd-kit's defaults are `role: 'button'`, `tabIndex: 0` and
-  // `aria-roledescription: 'draggable'`, and this wrapper CONTAINS two real
-  // buttons (insert and dismiss) — so spreading them nested interactive content
-  // inside an interactive role and cost THREE tab stops per item (measured: 18
-  // on a six-item inbox).
+  // 🔴 #854(d) + #2008 — the LISTENERS are spread; NONE of dnd-kit's `attributes`
+  // is. All six are a drag HANDLE's ARIA (dnd-kit 6.3.1: `role: 'button'`,
+  // `tabIndex: 0`, `aria-disabled`, `aria-pressed` while dragging,
+  // `aria-roledescription: 'draggable'`, and `aria-describedby` pointing at its
+  // "press the space bar to pick up" instructions), and this wrapper CONTAINS two
+  // real buttons (insert and dismiss) — so spreading them nested interactive
+  // content inside an interactive role and cost THREE tab stops per item
+  // (measured: 18 on a six-item inbox). #854(d) stripped the first three and
+  // spread the rest; once #1982 took the KeyboardSensor away, the description it
+  // left described a keyboard drag that no longer exists (#2008, Chrome's tree:
+  // `generic description="To pick up a draggable item, press the space bar. …"`).
   //
-  // ⚠️ **Nothing is lost, and that is the whole argument.** This canvas's
-  // `DndContext` is `PointerSensor` ONLY (see `sensors` above), so there is no
+  // ⚠️ **Nothing is lost, and that is the whole argument.** This wrapper
+  // registers with its NEAREST `DndContext` — `CanvasView`'s, around the whole
+  // body, NOT the sections' one above (the inbox renders outside it). #1982:
+  // that context passed no sensors until 1.9.0, so it ran dnd-kit's DEFAULTS —
+  // a pointer sensor that turned every click into a drag and swallowed it, and
+  // a KeyboardSensor that took the insert button's Enter as "pick up". Both
+  // contexts now take `canvas-drag-sensors.ts::useCanvasDragSensors` — pointer
+  // ONLY, a drag starting after the pointer moves — so there is no
   // KeyboardSensor for that tab stop to activate: it was a stop that did
-  // nothing, wrapping two controls that do. Mouse drag is unaffected — the
-  // pointer sensor works off `listeners`.
+  // nothing, wrapping two controls that do. Mouse drag (onto an outline theme)
+  // is unaffected — the pointer sensor works off `listeners`.
   //
   // ⚠️ **If a KeyboardSensor is ever added, this needs a real drag HANDLE**,
   // not the attributes back on the wrapper — the crosswalk's `Bracket` already
   // establishes that shape (attributes/listeners on the grip alone, #327).
   // #776's rule is the general one: a library's ARIA defaults are copy you did
-  // not write and did not review.
-  // ⚠️ `aria-roledescription` goes too: it is only meaningful on an element
-  // that HAS a role, so leaving it on a now-role-less div trades one finding for
-  // another.
-  const {
-    role: _role,
-    tabIndex: _tabIndex,
-    'aria-roledescription': _roleDesc,
-    ...dragAttributes
-  } = attributes
+  // not write and did not review — and #2008's: when a fix changes what the
+  // library RUNS (its sensors), every attribute still spread from it is re-read.
   return (
     <div
       ref={setNodeRef}
       className={`flex items-center gap-1 ${isDragging ? 'opacity-40' : ''}`}
-      {...dragAttributes}
       {...listeners}
     >
       {children}

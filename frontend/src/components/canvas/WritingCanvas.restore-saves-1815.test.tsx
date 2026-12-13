@@ -20,6 +20,8 @@ interface StandIn {
   onUpdate: OnUpdate
   /** A change waiting for its debounce: sent by the flush. */
   waiting: Record<string, unknown> | null
+  /** What the editor shows: the last content it sent (a forced flush sends it, #1884). */
+  current: Record<string, unknown> | null
 }
 const { editors, updateTheme } = vi.hoisted(() => ({
   editors: new Map<string, StandIn>(),
@@ -30,21 +32,24 @@ vi.mock('./ThemeEditor', () => ({
   default: function ThemeEditorStandIn(props: {
     ariaLabel?: string
     onUpdate: OnUpdate
-    registerFlush?: (flush: () => void) => () => void
+    registerFlush?: (flush: (force: boolean) => void) => () => void
   }) {
     const name = props.ariaLabel ?? '?'
-    const entry: StandIn = editors.get(name) ?? { onUpdate: props.onUpdate, waiting: null }
-    entry.onUpdate = props.onUpdate
+    const entry: StandIn = editors.get(name) ?? { onUpdate: props.onUpdate, waiting: null, current: null }
+    entry.onUpdate = (json, cause) => { entry.current = json; props.onUpdate(json, cause) }
     editors.set(name, entry)
     const { registerFlush } = props
     useEffect(() => {
       if (!registerFlush) return
-      return registerFlush(() => {
+      return registerFlush((force) => {
         const e = editors.get(name)
-        if (!e?.waiting) return
-        const json = e.waiting
-        e.waiting = null
-        e.onUpdate(json)
+        if (e?.waiting) {
+          const json = e.waiting
+          e.waiting = null
+          e.onUpdate(json)
+        } else if (force && e?.current) {
+          e.onUpdate(e.current)
+        }
       })
     }, [registerFlush, name])
     return <div data-testid={`editor-${name}`} />
@@ -137,8 +142,97 @@ describe('#1815 — settle: every waiting save is sent, and every save in flight
   it('nothing waiting and nothing in flight: settle sends nothing', async () => {
     const savesRef: MutableRefObject<WritingSaves | null> = { current: null }
     mount(savesRef)
-    await act(async () => { await savesRef.current!.settle() })
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
     expect(updateTheme).not.toHaveBeenCalled()
+    expect(unsaved).toEqual([])
+  })
+})
+
+const boom = (status: number) => Object.assign(new Error('Boom'), { status })
+
+describe('🔴 #1884 — a section whose last save FAILED is sent again, and still unsaved it is named', () => {
+  async function failOnce(status = 500) {
+    const savesRef: MutableRefObject<WritingSaves | null> = { current: null }
+    const view = mount(savesRef)
+    updateTheme.mockRejectedValueOnce(boom(status))
+    act(() => { editors.get(A)!.onUpdate(doc('AAA, typed then failed')) })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    updateTheme.mockClear()
+    return { savesRef, view }
+  }
+
+  it('nothing waits, but settle re-sends the failed section’s content; when that lands, nothing is unsaved', async () => {
+    const { savesRef } = await failOnce()
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(updateTheme).toHaveBeenCalledTimes(1)
+    expect(updateTheme.mock.calls[0].slice(2)).toEqual([3, { content: doc('AAA, typed then failed') }])
+    expect(unsaved).toEqual([])
+  })
+
+  it('the re-send fails too: settle names the section (the restore stops on it)', async () => {
+    const { savesRef } = await failOnce()
+    updateTheme.mockRejectedValueOnce(boom(500))
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(unsaved).toEqual([3])
+  })
+
+  it('a 404 is not held against the restore: the section left the canvas, so nothing can save it', async () => {
+    const { savesRef } = await failOnce(404)
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(updateTheme).not.toHaveBeenCalled()
+    expect(unsaved).toEqual([])
+  })
+
+  it('a later save that lands clears it; only the LATEST save’s answer counts', async () => {
+    const savesRef: MutableRefObject<WritingSaves | null> = { current: null }
+    mount(savesRef)
+    const first = deferred()
+    updateTheme.mockReturnValueOnce(first.promise.then(() => { throw boom(500) }))
+    act(() => { editors.get(A)!.onUpdate(doc('one')) })
+    act(() => { editors.get(A)!.onUpdate(doc('two')) })     // lands at once
+    await act(async () => { await Promise.resolve() })
+    first.resolve()                                            // the OLDER save fails after it
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+    updateTheme.mockClear()
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(updateTheme).not.toHaveBeenCalled()
+    expect(unsaved).toEqual([])
+  })
+
+  it('a section no longer on the page is not named: its editor holds nothing left to save', async () => {
+    const { savesRef, view } = await failOnce()
+    const withoutA = { ...CANVAS, themes: CANVAS.themes.filter(t => t.id !== 3) } as CanvasDetail
+    view.rerender(
+      <WritingCanvas
+        projectId="1" canvas={withoutA} onCreateTheme={() => {}} onUpdateTheme={() => {}}
+        onDeleteTheme={() => {}} onReorderThemes={() => {}} pendingItems={[]}
+        onRemovePendingItem={() => {}} onInsertPendingItem={() => {}}
+        focusedEditorRef={{ current: null }} themeInsertNodeRefs={new Map()} savesRef={savesRef}
+      />,
+    )
+    updateTheme.mockClear()
+    let unsaved: number[] | null = null
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(unsaved).toEqual([])
+
+    // Back on the page, its new editor shows the server's content: nothing to send again.
+    view.rerender(
+      <WritingCanvas
+        projectId="1" canvas={CANVAS} onCreateTheme={() => {}} onUpdateTheme={() => {}}
+        onDeleteTheme={() => {}} onReorderThemes={() => {}} pendingItems={[]}
+        onRemovePendingItem={() => {}} onInsertPendingItem={() => {}}
+        focusedEditorRef={{ current: null }} themeInsertNodeRefs={new Map()} savesRef={savesRef}
+      />,
+    )
+    updateTheme.mockClear()
+    await act(async () => { unsaved = await savesRef.current!.settle() })
+    expect(updateTheme).not.toHaveBeenCalled()
+    expect(unsaved).toEqual([])
   })
 })
 

@@ -1,4 +1,5 @@
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from sqlalchemy.pool import StaticPool
 from contextlib import contextmanager
@@ -157,7 +158,9 @@ def driver_message(err: BaseException) -> str:
     return str(getattr(err, "orig", None) or err).strip()
 
 
-def unreadable_database_guidance(db_path: Path, driver_text: str) -> str:
+def unreadable_database_guidance(
+    db_path: Path, driver_text: str, *, known_damaged: bool = False,
+) -> str:
     """What the crash dialog says when the database will not open (#953).
 
     ONE line, at most `startup_errors.MAX_FATAL_MESSAGE_CHARS`, cut from the END —
@@ -168,27 +171,36 @@ def unreadable_database_guidance(db_path: Path, driver_text: str) -> str:
     and restoring a backup from Settings works, but a `-wal` left beside the renamed
     file is replayed into the new one, the old projects' files sit under the numbers
     a new project takes until the restore runs (#1185), and a Windows install may
-    have no backup at all (#1186). A *Restore the newest backup* button, beside the
-    recovery-key import, is #1742's (open, not scheduled; it was #1120's, planned for 1.5.8 and
-    in no release). Unlike the shell's key messages
+    have no backup at all (#1186). The crash dialog offers *Restore the newest backup*
+    instead (#1742's second half, 2026-12-10) on the two kinds `unreadable_database_kind`
+    names, which `unreadable_at_startup` marks; the shell adds its own sentence about
+    the button, so these words stay true where no button is offered.
+    Unlike the shell's key messages
     (`electron/key-manager.js::startFreshAdvice`), this one does NOT say to rename
     the folder: the key here is fine, so the backups in the folder are the way
     back, and a fresh folder would mint a key that cannot open them.
+
+    `known_damaged` (#1742): the damage was established another way — the startup
+    check asked `integrity_check` after a read failed in words that are not the
+    driver's for damage (SQLCipher's `MemoryError`) — so the damaged sentence is
+    right whatever `driver_text` says. `driver_text` is then that check's problem.
     """
-    if UNREADABLE_LOCKED in driver_text:
+    if known_damaged:
+        driver_text = " ".join(str(driver_text).split())[:200]
+    if UNREADABLE_LOCKED in driver_text and not known_damaged:
         lead = (
             "Another program has the Mixed Measures database open, so it could not be "
             "read. Nothing has been changed. Close the other program (a backup, sync or "
             "security tool, or another copy of Mixed Measures) and open Mixed Measures again."
         )
-    elif UNREADABLE_NO_ACCESS in driver_text:
+    elif UNREADABLE_NO_ACCESS in driver_text and not known_damaged:
         lead = (
             "Mixed Measures is not allowed to open its database file. Nothing has been "
             "changed. Check that your account can read and change the file and that "
             "security software is not blocking it, then open Mixed Measures again."
         )
     else:
-        if UNREADABLE_DAMAGED in driver_text:
+        if known_damaged or UNREADABLE_DAMAGED in driver_text:
             what = "The Mixed Measures database is damaged and could not be read."
         elif UNREADABLE_NOT_A_DATABASE in driver_text:
             what = (
@@ -214,6 +226,52 @@ def unreadable_database_guidance(db_path: Path, driver_text: str) -> str:
     except OSError:
         size = "size unknown"
     return f"{lead} The file is: {db_path} ({size}; {driver_text})."
+
+
+def unreadable_database_kind(driver_text: str) -> str | None:
+    """Which way out the crash dialog can offer for an unreadable database (#1742).
+
+    One of `startup_errors.FATAL_KINDS`, or None when restoring a backup is not the
+    answer — another program holding the file, no permission (the restore would meet
+    the same wall), or words the driver never gave us for damage. Keyed on the
+    driver's own words, like `unreadable_database_guidance` (#953), and bound for real
+    by `test_unreadable_database_guidance.py`'s canary.
+
+    - ``database_damaged`` — "database disk image is malformed": the key is right
+      (or there is none) and a page is damaged. The way out is the newest backup.
+    - ``database_not_opened`` — "file is not a database": damage at the file's start,
+      a database another installation made (its recovery key would open it), or not
+      a database at all. SQLCipher cannot tell these apart (measured 2026-12-10:
+      page 1 damaged, another installation's database and random bytes all read so),
+      so the shell offers the backup AND, on an encrypted install, the import.
+    """
+    if UNREADABLE_DAMAGED in driver_text:
+        return "database_damaged"
+    if UNREADABLE_NOT_A_DATABASE in driver_text:
+        return "database_not_opened"
+    return None
+
+
+def unreadable_at_startup(db_path: Path, driver_text: str) -> DatabaseUnreadableError:
+    """The startup error for a database that will not read: its guidance for the
+    dialog (#953) and, as `fatal_kind`, the way out the shell may offer (#1742) — which
+    `startup_errors.emit_fatal_startup` writes on its own marked line. Every startup
+    site that refuses an unreadable database raises what this returns."""
+    err = DatabaseUnreadableError(unreadable_database_guidance(db_path, driver_text))
+    err.fatal_kind = unreadable_database_kind(driver_text)
+    return err
+
+
+def damaged_at_startup(db_path: Path, problem: str) -> DatabaseUnreadableError:
+    """The startup error for a database `integrity_check` found damaged after a read
+    failed in other words (#1742's startup check: SQLCipher reports a failed page check
+    to Python as `MemoryError`). The damaged guidance and kind, with the check's problem
+    as the diagnostic."""
+    err = DatabaseUnreadableError(
+        unreadable_database_guidance(db_path, problem, known_damaged=True)
+    )
+    err.fatal_kind = "database_damaged"
+    return err
 
 
 #: SQLite's own words for SQLITE_FULL — a full disk, or `max_page_count` reached. The
@@ -279,6 +337,69 @@ class Base(DeclarativeBase):
     pass
 
 
+#: The key, in a pooled connection's own `info`, recording that a statement on it raised
+#: an error from the driver (#1937). Read at the connection's next checkout.
+MET_A_DATABASE_ERROR = "mm_met_a_database_error"
+
+
+def discard_connections_after_errors(engine):
+    """A pooled connection on which the driver raised an error is never lent to another
+    request: it is discarded at its next checkout and a fresh one opened (#1937).
+
+    MEASURED 2026-12-10 (the internal design notes): once a
+    statement meets a page that fails its check, SQLCipher keeps the failure as the
+    CONNECTION's error, and every later statement on it that reads a page raises
+    `MemoryError` (SQLite's out-of-memory code), whatever table it reads — so the pool
+    handed a poisoned connection to the next request, and Settings' backup list and
+    status failed after the project list met the damage, until the app was restarted.
+    The way out of such damage is Backup history's restore (#1741), which those very
+    requests lead to. Plaintext SQLite does not do this (same measurement); the rule
+    applies to both anyway, because a fresh connection is cheap and the alternative is
+    a list of which driver errors poison a connection.
+
+    🔴 **Marked at the error, discarded at the NEXT checkout — never invalidated at
+    once.** An immediate invalidation ends the transaction the failing request is still
+    in: `routers/codes.py` catches an `IntegrityError`, rolls back and retries, and a
+    caller that recovers inside a SAVEPOINT would lose its outer work. So the request
+    that met the error goes on exactly as before; the next borrower gets a fresh
+    connection (`DisconnectionError` from a checkout listener is SQLAlchemy's way to say
+    so: the pool invalidates that one connection, never the pool, and reconnects — the
+    connect listener keys it again; the record's `info` starts empty).
+
+    What marks: an error raised by the DRIVER (`loaded_dbapi.Error`) or `MemoryError`.
+    An error in SQLAlchemy's own handling (a parameter it cannot bind) says nothing about
+    the connection. Errors when CONNECTING never reach a pooled connection.
+
+    ⚠️ **The `handle_error` listener must never raise:** an exception from it REPLACES the
+    error being reported. It only reads attributes and sets a dict key.
+
+    ⚠️ **Never on a `:memory:` database** (the caller decides): its one connection
+    (`StaticPool`) IS the database, so a discard would empty it.
+
+    Returns the engine.
+    """
+
+    @event.listens_for(engine, "handle_error")
+    def _remember_the_error(context):
+        if not isinstance(
+            context.original_exception, (context.dialect.loaded_dbapi.Error, MemoryError)
+        ):
+            return
+        conn = context.connection
+        if conn is None or conn.closed or conn.invalidated:
+            return
+        conn.info[MET_A_DATABASE_ERROR] = True
+
+    @event.listens_for(engine, "checkout")
+    def _discard_a_connection_that_met_one(dbapi_connection, connection_record, connection_proxy):
+        if connection_record.info.get(MET_A_DATABASE_ERROR):
+            raise DisconnectionError(
+                "this connection met a database error; a fresh one is opened (#1937)"
+            )
+
+    return engine
+
+
 def get_engine():
     # StaticPool for :memory: databases ensures all connections share the same DB
     pool_kwargs = {}
@@ -289,7 +410,7 @@ def get_engine():
     # use) stays plaintext, with zero SQLCipher overhead. Only a real file path
     # with the flag ON takes the encrypted branch.
     if settings.mm_encryption_enabled and settings.mm_database_path != ":memory:":
-        return _get_encrypted_engine(pool_kwargs)
+        return discard_connections_after_errors(_get_encrypted_engine(pool_kwargs))
 
     # --- Plaintext path (default; unchanged) ---
     engine = create_engine(
@@ -306,7 +427,9 @@ def get_engine():
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.close()
 
-    return engine
+    if settings.mm_database_path == ":memory:":
+        return engine  # its one connection IS the database: never discarded (#1937)
+    return discard_connections_after_errors(engine)
 
 
 def _get_encrypted_engine(pool_kwargs):
@@ -792,9 +915,7 @@ def _probe_engine_readable():
             "(corruption, or a wrong/missing encryption key): %s",
             settings.mm_database_path, e,
         )
-        raise DatabaseUnreadableError(
-            unreadable_database_guidance(Path(settings.mm_database_path), driver_message(e))
-        ) from e
+        raise unreadable_at_startup(Path(settings.mm_database_path), driver_message(e)) from e
 
 
 def _script_only_alembic_config():
@@ -837,6 +958,33 @@ def classify_revision(revision: str | None) -> str:
         return "current"
     known = {s.revision for s in script.walk_revisions()}
     return "older" if revision in known else "unknown"
+
+
+def check_database_key(db_path: Path) -> str:
+    """Does the configured key open the database at `db_path`? (#1742)
+
+    One of `startup_errors.KEY_CHECK_RESULTS`. The shell asks it of a RECOVERY KEY
+    before it stores that key: `run_server.py` runs this in a short process of its own
+    (`MM_KEY_CHECK=1`, the candidate as `MM_ENCRYPTION_KEY`), so a wrong key is refused
+    before anything is stored and no startup runs on it — no migration, no copy, no
+    sweep, no repair.
+
+    It is `_get_current_revision`'s read: the same first read `run_migrations` makes,
+    through `open_raw_connection`. ⚠️ With the RIGHT key it is an ordinary open, so a
+    `-wal` a crash left is replayed into the file as any open replays it (the startup
+    that follows would do the same). With a WRONG key SQLCipher cannot read page 1, and
+    the file, its size and its side files are left as they were —
+    `test_key_check_1742.py` measures the bytes, because the 2026-10-12 review (#1120
+    F7) could only read it.
+    """
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return "absent"
+    try:
+        _get_current_revision(db_path)
+    except DatabaseUnreadableError as exc:
+        words = driver_message(exc.__cause__ or exc)
+        return "not_a_database" if UNREADABLE_NOT_A_DATABASE in words else "unreadable"
+    return "opens"
 
 
 def database_file_revision(db_path: Path) -> str | None:
@@ -892,9 +1040,7 @@ def run_migrations():
         )
         # #953: the reader's message is a diagnostic (the restore shares the reader
         # and quotes it); the crash dialog gets guidance, composed here.
-        raise DatabaseUnreadableError(
-            unreadable_database_guidance(db_path, driver_message(exc.__cause__ or exc))
-        ) from exc
+        raise unreadable_at_startup(db_path, driver_message(exc.__cause__ or exc)) from exc
 
     # #1476: a revision these scripts do not contain was written by a NEWER build, and
     # nothing here can update it. Refused BEFORE the phase line and the copy below: it
@@ -977,8 +1123,20 @@ def run_migrations():
         # #1312: the chain is one transaction, so a failed update has been undone —
         # which is what lets the dialog say so. At head nothing was being updated
         # (only `env.py`'s foreign-key check ran), so that failure keeps the
-        # lifespan's generic framing.
+        # lifespan's generic framing — UNLESS the driver says the database is
+        # damaged (#1742): the foreign-key check reads every table, and MEASURED
+        # 2026-12-10 it is where 44 of 201 single damaged pages first surface, as
+        # "could not start. DatabaseError: … [SQL: PRAGMA foreign_key_check]
+        # (Background on this error at: https://sqlalche.me/…)". That is the
+        # unreadable-database case, and it gets its guidance and its way out.
         if not pending:
+            words = driver_message(exc)
+            if unreadable_database_kind(words) is not None:
+                logger.error(
+                    "Refusing to start: the database could not be read at its update "
+                    "check: %s", exc,
+                )
+                raise unreadable_at_startup(db_path, words) from exc
             raise
         logger.exception("Migration from %s failed and was rolled back", current_rev)
         raise MigrationFailedError(

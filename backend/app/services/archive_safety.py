@@ -242,6 +242,18 @@ def _stream_ends_at(content: bytes, info: zipfile.ZipInfo) -> bool:
                 pending = decompressor.unconsumed_tail
             if decompressor.eof:
                 break
+        # #1879: a step capped at `_MEASURE_CHUNK` can consume the last input while
+        # zlib still HOLDS output, so `eof` is not reached until it is asked again —
+        # with no input, in bounded steps, until the stream ends or yields nothing.
+        # Without this drain an honest, highly compressible part just past a MiB
+        # boundary read as one that does not end where it says.
+        while not decompressor.eof:
+            held = decompressor.decompress(b"", _MEASURE_CHUNK)
+            if not held:
+                break
+            produced += len(held)
+            if produced > info.file_size:
+                return False
     except zlib.error:
         return False
     return decompressor.eof and produced == info.file_size

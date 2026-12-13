@@ -245,7 +245,11 @@ function waitForHealth(port, { token, timeoutMs = 60_000, intervalMs = 300, atte
   const clock = deadline || createStartupDeadline({ startupMs: timeoutMs })
   return new Promise((resolve, reject) => {
     const attempt = () => {
-      if (isExited()) return reject(new Error('Backend process exited before it became healthy'))
+      // #1742: `exited` lets the caller leave the report to the engine's own 'close' (or
+      // its fallback timer), which has the fatal line — and its kind — in hand.
+      if (isExited()) {
+        return reject(Object.assign(new Error('Backend process exited before it became healthy'), { exited: true }))
+      }
       if (clock.expired()) {
         // `phase` rides the error, so the caller can tell an update that ran out of time
         // (stop it hard, then say it was undone) from an engine that never answered.
@@ -404,18 +408,228 @@ function spawnEngine(spawn, exe, options) {
   }
 }
 
+/**
+ * #1742 — the line the engine's key check prints. Must match `KEY_CHECK_PREFIX` and
+ * `KEY_CHECK_RESULTS` in backend/app/startup_errors.py, hand-mirrored like the fatal and
+ * phase prefixes; `backend/tests/test_key_check_1742.py` reads this file and fails on drift.
+ */
+const KEY_CHECK_PREFIX = 'MM-KEY-CHECK: '
+const KEY_CHECK_RESULTS = ['opens', 'absent', 'not_a_database', 'unreadable']
+
+/** A frozen engine starting under a slow antivirus scan can take a while; the check is one read. */
+const KEY_CHECK_TIMEOUT_MS = 120_000
+
+/** Stdout we keep while waiting for the line: far more than it is, so only noise is dropped. */
+const KEY_CHECK_MAX_OUTPUT_CHARS = 64 * 1024
+
+/** The result word on the check's line, or null when the output holds none (matched anywhere in a line, as the fatal marker is). */
+function parseKeyCheckOutput(text) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const at = line.indexOf(KEY_CHECK_PREFIX)
+    if (at === -1) continue
+    const word = line.slice(at + KEY_CHECK_PREFIX.length).trim()
+    if (KEY_CHECK_RESULTS.includes(word)) return word
+  }
+  return null
+}
+
+/**
+ * #1742 — does `keyHex` open the database? Asked of a RECOVERY KEY before it is stored.
+ *
+ * The engine answers in a short process of its own (`MM_KEY_CHECK=1`: run_server.py opens
+ * the database with the key, prints one line and exits — no server, no lifespan), so a
+ * wrong key is refused with nothing written (measured: `test_key_check_1742.py`) and no
+ * startup's repairs or sweeps run on it. `env` is `buildSpawnEnv`'s, with the candidate as
+ * its key.
+ *
+ * Resolves `{ result }` — one of KEY_CHECK_RESULTS — or `{ result: 'failed', reason }` when
+ * the engine gave no answer (it could not start, exited without the line, or took longer
+ * than `timeoutMs`). Never rejects: the caller shows the reason and offers the import again.
+ * `spawn` and the timers are injected so every path is tested without a real engine.
+ */
+function checkKeyOpensDatabase({
+  spawn,
+  exe,
+  env,
+  timeoutMs = KEY_CHECK_TIMEOUT_MS,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  log = () => {},
+}) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawnEngine(spawn, exe, { env: { ...env, MM_KEY_CHECK: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (err) {
+      resolve({ result: 'failed', reason: (err && err.message) || String(err) })
+      return
+    }
+    let settled = false
+    let out = ''
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimer(timer)
+      resolve(value)
+    }
+    const timer = setTimer(() => {
+      try { child.kill() } catch { /* already gone */ }
+      finish({ result: 'failed', reason: 'the check did not finish in time' })
+    }, timeoutMs)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d) => {
+      out += d
+      if (out.length > KEY_CHECK_MAX_OUTPUT_CHARS) out = out.slice(-KEY_CHECK_MAX_OUTPUT_CHARS / 8)
+    })
+    // The engine's own diagnostics, for the developer's terminal; never a dialog's text.
+    child.stderr.on('data', (d) => log(`key check: ${String(d).trimEnd()}`))
+    child.on('error', (err) => {
+      // A child that ran has a pid, and its 'close' still comes; only a failed start ends here.
+      if (child.pid !== undefined) return
+      finish({ result: 'failed', reason: backendSpawnFailureMessage(err, exe) })
+    })
+    child.on('close', (code, signal) => {
+      const word = parseKeyCheckOutput(out)
+      if (word) finish({ result: word })
+      else {
+        const how = signal ? `signal ${signal}` : `exit code ${code}`
+        finish({ result: 'failed', reason: `the engine gave no answer (${how})` })
+      }
+    })
+  })
+}
+
+/**
+ * #1742 (its second half) — the line the engine's startup restore prints. Must match
+ * `STARTUP_RESTORE_PREFIX` and `STARTUP_RESTORE_RESULTS` in backend/app/startup_errors.py,
+ * hand-mirrored like the key check's, pinned by `test_startup_restore_1742.py`.
+ */
+const STARTUP_RESTORE_PREFIX = 'MM-RESTORE: '
+const STARTUP_RESTORE_RESULTS = ['found', 'none', 'restored', 'not_started', 'partway', 'failed']
+
+/**
+ * How long `find` may take: it previews each candidate (an integrity check of its whole
+ * database, ~20 s for a 546 MB encrypted one) until one passes. `run` has NO timeout — a
+ * restore stopped partway is worse than a slow one, and the splash says to wait.
+ */
+const STARTUP_RESTORE_FIND_TIMEOUT_MS = 30 * 60_000
+
+/** The engine's answer in its stdout, or null: the LAST well-formed line wins. */
+function parseStartupRestoreOutput(text) {
+  let answer = null
+  for (const line of String(text).split(/\r?\n/)) {
+    const at = line.indexOf(STARTUP_RESTORE_PREFIX)
+    if (at === -1) continue
+    try {
+      const value = JSON.parse(line.slice(at + STARTUP_RESTORE_PREFIX.length))
+      if (value && typeof value === 'object' && STARTUP_RESTORE_RESULTS.includes(value.result)) {
+        answer = value
+      }
+    } catch {
+      // Not our line after all; keep looking.
+    }
+  }
+  return answer
+}
+
+/**
+ * Run one step of the crash dialog's restore (#1742) in the engine, in a process of its
+ * own: `find` (the newest backup it may restore) or `run` (restore `backup`). Resolves the
+ * engine's answer — `{ result, … }`, `result` one of `STARTUP_RESTORE_RESULTS` — or, when
+ * the engine gave none, `{ result: 'failed', reason }`, where `reason` is the shell's own
+ * clause (a start failure, a timeout, an exit without the line). Never rejects.
+ */
+function runStartupRestoreStep({
+  spawn,
+  exe,
+  env,
+  step,
+  backup = '',
+  unusable = {},
+  timeoutMs = step === 'find' ? STARTUP_RESTORE_FIND_TIMEOUT_MS : null,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  log = () => {},
+}) {
+  return new Promise((resolve) => {
+    let child
+    const stepEnv = { ...env, MM_STARTUP_RESTORE: step }
+    if (step === 'run') stepEnv.MM_STARTUP_RESTORE_BACKUP = backup
+    // #1958: `find` skips the backups a `run` in this dialog refused as unrestorable
+    // (`{ filename: reason }`), so it never names the same one again.
+    if (step === 'find' && Object.keys(unusable).length > 0) {
+      stepEnv.MM_STARTUP_RESTORE_SKIP = JSON.stringify(unusable)
+    }
+    try {
+      child = spawnEngine(spawn, exe, { env: stepEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (err) {
+      resolve({ result: 'failed', reason: (err && err.message) || String(err) })
+      return
+    }
+    let settled = false
+    let out = ''
+    let timer = null
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimer(timer)
+      resolve(value)
+    }
+    if (timeoutMs) {
+      timer = setTimer(() => {
+        try { child.kill() } catch { /* already gone */ }
+        finish({ result: 'failed', reason: 'it did not finish in time' })
+      }, timeoutMs)
+    }
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d) => {
+      out += d
+      if (out.length > KEY_CHECK_MAX_OUTPUT_CHARS * 16) out = out.slice(-KEY_CHECK_MAX_OUTPUT_CHARS * 8)
+    })
+    // The engine's own log, for the developer's terminal; never a dialog's text.
+    child.stderr.on('data', (d) => log(`restore (${step}): ${String(d).trimEnd()}`))
+    child.on('error', (err) => {
+      if (child.pid !== undefined) return
+      finish({ result: 'failed', reason: backendSpawnFailureMessage(err, exe) })
+    })
+    child.on('close', (code, signal) => {
+      const answer = parseStartupRestoreOutput(out)
+      if (answer) finish(answer)
+      else {
+        const how = signal ? `signal ${signal}` : `exit code ${code}`
+        finish({ result: 'failed', reason: `the engine gave no answer (${how})` })
+      }
+    })
+  })
+}
+
 /** The splash's line while the backend updates the database (#1362). */
 const SPLASH_UPDATING_TEXT = 'Updating your data for this version. A large project can take '
   + 'several minutes. Keep Mixed Measures open until it finishes.'
 
+/** #1742: the splash's line while the crash dialog's restore looks for a backup… */
+const SPLASH_FINDING_TEXT = 'Looking for a backup that can be restored. This can take a '
+  + 'minute for a large project.'
+/** …and while it restores the one the researcher confirmed. */
+const SPLASH_RESTORING_TEXT = 'Restoring your data from the backup. A large project can take '
+  + 'several minutes. Keep Mixed Measures open until it finishes.'
+
+const SPLASH_TEXTS = {
+  migrating: SPLASH_UPDATING_TEXT,
+  finding: SPLASH_FINDING_TEXT,
+  restoring: SPLASH_RESTORING_TEXT,
+}
+
 /**
  * The splash page for a startup phase. Pure, so it is tested without Electron: the page
  * has no script (its CSP is `default-src 'none'`), so main.js reloads it with this text.
- * Only the one `class="sub"` line changes; a page without it is returned unchanged.
+ * Only the one `class="sub"` line changes; a page without it is returned unchanged, and
+ * so is any phase without its own text ('starting').
  */
 function splashHtmlFor(html, phase) {
-  if (phase !== 'migrating') return html
-  return html.replace(/(<div class="sub">)[^<]*(<\/div>)/, `$1${SPLASH_UPDATING_TEXT}$2`)
+  const text = Object.prototype.hasOwnProperty.call(SPLASH_TEXTS, phase) ? SPLASH_TEXTS[phase] : null
+  if (text === null) return html
+  return html.replace(/(<div class="sub">)[^<]*(<\/div>)/, `$1${text}$2`)
 }
 
 module.exports = {
@@ -436,4 +650,16 @@ module.exports = {
   spawnEngine,
   waitForHealth,
   stopBackend,
+  KEY_CHECK_PREFIX,
+  KEY_CHECK_RESULTS,
+  KEY_CHECK_TIMEOUT_MS,
+  parseKeyCheckOutput,
+  checkKeyOpensDatabase,
+  STARTUP_RESTORE_PREFIX,
+  STARTUP_RESTORE_RESULTS,
+  STARTUP_RESTORE_FIND_TIMEOUT_MS,
+  parseStartupRestoreOutput,
+  runStartupRestoreStep,
+  SPLASH_FINDING_TEXT,
+  SPLASH_RESTORING_TEXT,
 }

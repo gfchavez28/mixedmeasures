@@ -368,6 +368,9 @@ export default function Dashboard() {
       setImportFile(null)
       setImportPreview(null)
       navigate(`/projects/${result.project_id}/overview`)
+      // #1907: the pressed button leaves with its dialog and this page — land as the
+      // example door does (#1828 a); the closing dialog stands down for it.
+      landOnMainContentAfterNavigate()
     } catch (err) {
       // The server's reason (a refused file says why), or — when no answer came —
       // that nobody knows yet; the list is refreshed either way, because an
@@ -445,6 +448,9 @@ export default function Dashboard() {
     setImportPreview(null)
     if (importFileRef.current) importFileRef.current.value = ''
     navigate(`/projects/${targetId}/merge`)
+    // #1907: as the import's own success does — the Merge page opens on a loading
+    // step, which takes no focus on arrival (`useStepFocus`).
+    landOnMainContentAfterNavigate()
   }, [importFile, importLoading, importPreview, navigate])
 
   const handleImportCancel = useCallback(() => {
@@ -479,6 +485,10 @@ export default function Dashboard() {
       setNewProjectName('')
       setNewProjectDescription('')
       navigate(`/projects/${project.id}/overview`)
+      // #1907: focus went back to *New Project* as the dialog closed, then to the
+      // next page's skip link when that button left with its page. One landing for
+      // every door that brings a project in (#1828 a's).
+      landOnMainContentAfterNavigate()
     },
   })
 

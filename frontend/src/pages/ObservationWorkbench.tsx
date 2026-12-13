@@ -46,10 +46,12 @@ import {
 
 import {
   categoriesApi, codesApi, codingApi, excerptsApi, notesApi, observationsApi,
-  retryUnanswered,
+  retryUnanswered, isNotFoundAnswer,
   type Code, type Observation, type ObservationNote, type ObservationSegment,
 } from '@/lib/api'
 import { LoadState } from '@/components/LoadStatus'
+import { NotFoundState } from '@/components/NotFoundState'
+import { parseRouteId } from '@/lib/route-id'
 import FloatingCreateCode from '@/components/FloatingCreateCode'
 import FloatingCreateNote from '@/components/FloatingCreateNote'
 import { coordsFromElement, selectionPrefill, type FloatingCoords } from '@/lib/floating-utils'
@@ -97,7 +99,9 @@ import {
 } from '@/lib/source-kind-copy'
 import { NOW_PLAYING_ROW, SELECTED_ROW } from '@/lib/selection'
 import { useScrollbarGutter } from '@/hooks/useScrollbarGutter'
+import { useKeepInView } from '@/hooks/useKeepInView'
 import { clipContainsRange, isQuoteExcerpt, isWholeExcerpt } from '@/lib/excerpt-shape'
+import { mergeSelectedLabel, ROW_MENU } from '@/lib/row-menu-vocabulary'
 import { cn, formatTimecode, formatTimestamp, getCodeColor, parseTimecode } from '@/lib/utils'
 import { codePointLength, sliceByCodePoints } from '@/lib/text-offsets'
 import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
@@ -292,7 +296,14 @@ function clipMatchesSearch(clip: { text: string }, searchText: string): boolean 
 export default function ObservationWorkbench() {
   const { projectId, openKeyboardHelp, setBreadcrumbLabel } = useProjectLayout()
   const { observationId: observationIdParam } = useParams()
-  const observationId = Number(observationIdParam)
+  // #1906 — one strict reader (`Number('1e1')` is 10). An address that names no
+  // observation is 0, which every `observationId > 0` query below reads as "do not
+  // ask"; the page says so before render (it used to return a blank `null`).
+  // ⚠️ Never `NaN`: the selection's source check (`selectionSourceId !==
+  // observationId`, adjusted while rendering) is never equal for NaN, so `/obs/abc`
+  // re-rendered until React stopped it ("Too many re-renders").
+  const parsedObservationId = parseRouteId(observationIdParam)
+  const observationId = parsedObservationId ?? 0
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
@@ -329,10 +340,10 @@ export default function ObservationWorkbench() {
   )
 
   // The breadcrumb (ProjectLayout) reads EXACTLY this key to resolve the name.
-  const { data: observation } = useQuery({
+  const { data: observation, error: observationFailure } = useQuery({
     queryKey: ['observation', projectId, observationId],
     queryFn: () => observationsApi.get(projectId, observationId),
-    enabled: Number.isFinite(observationId),
+    enabled: observationId > 0,
   })
 
   // #1134 — the breadcrumb (and so a jotted note's "From …", #1002) names the
@@ -346,7 +357,7 @@ export default function ObservationWorkbench() {
   const clipsQuery = useQuery({
     queryKey: ['observation-segments', projectId, observationId],
     queryFn: () => observationsApi.listSegments(projectId, observationId),
-    enabled: Number.isFinite(observationId),
+    enabled: observationId > 0,
     retry: retryUnanswered,
   })
   const clips = useMemo(() => clipsQuery.data ?? [], [clipsQuery.data])
@@ -420,7 +431,7 @@ export default function ObservationWorkbench() {
   const { data: obsNotes = [] } = useQuery({
     queryKey: ['observation-notes', projectId, observationId],
     queryFn: () => notesApi.listForObservation(projectId, observationId),
-    enabled: Number.isFinite(observationId),
+    enabled: observationId > 0,
   })
 
   // Whole-clip excerpt state (D24): the clip payload carries no excerpt info, so
@@ -434,10 +445,18 @@ export default function ObservationWorkbench() {
   const [selectedClips, setSelectedClips] = useState<number[]>([])
   // #1766 review — a selection belongs to ONE observation; the route is not
   // keyed, so moving to another kept the old clip selected and a chord coded it.
+  // #35 magnitude — which clip application awaits a rating (the strip at the foot of the clip
+  // column; more where `ratingCode` is derived). Declared here so the source change below can
+  // close it.
+  const [ratingTarget, setRatingTarget] = useState<{ clipId: number; code: Code } | null>(null)
   const [selectionSourceId, setSelectionSourceId] = useState(observationId)
   if (selectionSourceId !== observationId) {
     setSelectionSourceId(observationId)
     setSelectedClips([])
+    // 🔴 #1965 — an open strip belongs to the observation it opened on: kept across a move, a
+    // click rated the old observation's clip from this page and its undo wrote "unrated" over
+    // the stored rating (the "previous" read from THIS page's clip list).
+    setRatingTarget(null)
   }
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(observationId, setSelectedClips)
@@ -941,11 +960,21 @@ export default function ObservationWorkbench() {
   // (segment groups are conversation-scoped). ⚠️ A rating is ANNOTATION, not
   // segmentation, so it stays legal on a FROZEN observation exactly like a
   // label edit or a quote (D22/D29) — no `refuseFrozen()` anywhere below.
-  const [ratingTarget, setRatingTarget] = useState<{ clipId: number; code: Code } | null>(null)
+  // (`ratingTarget` is declared beside the source-change reset that closes it, #1965.)
   // #1112: the strip shows the LIVE code, so a scale saved while it is open
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
   const ratingCode = ratingTarget ? liveRatingCode(ratingTarget.code, codeMap) : null
+  // #1952 — the strip opens at the foot of the clip column. The video pane gives
+  // way first and the clip list keeps two rows; when even that cannot hold the
+  // column, the page scrolls just enough to show the strip (`useKeepInView`).
+  const clipColumnRef = useRef<HTMLDivElement | null>(null)
+  const ratingStripRef = useRef<HTMLDivElement | null>(null)
+  useKeepInView(
+    ratingStripRef,
+    clipColumnRef,
+    ratingTarget && ratingCode?.magnitude_scale ? `${ratingTarget.clipId}-${ratingTarget.code.id}` : null,
+  )
 
   // The rating THIS coder holds on this clip, read from the cache the chips
   // render from. `?? null`, never `|| null` — a stored 0 is a real rating.
@@ -2175,7 +2204,14 @@ export default function ObservationWorkbench() {
   const isVideo = observation?.media_type === 'video'
   const clipListContext: ClipListContext = { activeDescendantId }
 
-  if (!Number.isFinite(observationId)) return null
+  if (parsedObservationId === null) {
+    return <NotFoundState kind="observation" reason="address" projectId={projectId} />
+  }
+  // #1906 — a missing observation drew the whole workbench around a "…" name and a
+  // clip list that could not load. A 404 is an answer a Retry cannot change.
+  if (isNotFoundAnswer(observationFailure)) {
+    return <NotFoundState kind="observation" reason="missing" projectId={projectId} />
+  }
 
   return (
     <div className="h-full flex flex-col bg-mm-bg">
@@ -2440,38 +2476,40 @@ export default function ObservationWorkbench() {
       {/* ── The horizontal split (slab 4d): content column + the coding rail ── */}
       <div className="flex-1 min-h-0 flex">
       {/* ── Video / audio + clip list ── */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div ref={clipColumnRef} className="flex-1 min-w-0 flex flex-col">
+        {/* #1952: the pane is a DIRECT child of this column — it is the part
+          * that gives way (its docked floor is its own). A wrapper here would
+          * be the flex item instead, and a block wrapper's automatic minimum is
+          * its content's full height, so nothing would shrink. */}
         {isVideo && hasPlayableMedia && observation && (
-          <div className="flex-shrink-0">
-            <VideoPane
-              key={observationId}
-              ref={videoPaneHandleRef}
-              projectId={projectId}
-              ownerKind="observation"
-              ownerId={observationId}
-              mediaRef={mediaElementRef}
-              mediaVersion={observation.media_version}
-              segments={clips}
-              mediaDuration={observation.media_duration_seconds}
-              mediaOffset={0}
-              isVbr={observation.media_is_vbr === true}
-              isPlaying={isPlaying}
-              isMediaReady={isMediaReady}
-              isBuffering={isBuffering}
-              mediaError={mediaError}
-              isTranscriptOnly={isTranscriptOnly}
-              currentTime={currentPlaybackTime}
-              playbackSpeed={playbackSpeed}
-              onTogglePlayback={togglePlayback}
-              onCycleSpeed={cyclePlaybackSpeed}
-              onTimeChange={(t) => { handleTimeSeek(t) }}
-              // #662: the ClipTimeline below is the seek surface — wider, with
-              // a hover time ticker, and the one the clips are actually drawn
-              // against. A second slider at a different scale meant reading one
-              // and clicking the other; the divergence reached 31 s at the tail.
-              hasExternalScrubber
-            />
-          </div>
+          <VideoPane
+            key={observationId}
+            ref={videoPaneHandleRef}
+            projectId={projectId}
+            ownerKind="observation"
+            ownerId={observationId}
+            mediaRef={mediaElementRef}
+            mediaVersion={observation.media_version}
+            segments={clips}
+            mediaDuration={observation.media_duration_seconds}
+            mediaOffset={0}
+            isVbr={observation.media_is_vbr === true}
+            isPlaying={isPlaying}
+            isMediaReady={isMediaReady}
+            isBuffering={isBuffering}
+            mediaError={mediaError}
+            isTranscriptOnly={isTranscriptOnly}
+            currentTime={currentPlaybackTime}
+            playbackSpeed={playbackSpeed}
+            onTogglePlayback={togglePlayback}
+            onCycleSpeed={cyclePlaybackSpeed}
+            onTimeChange={(t) => { handleTimeSeek(t) }}
+            // #662: the ClipTimeline below is the seek surface — wider, with
+            // a hover time ticker, and the one the clips are actually drawn
+            // against. A second slider at a different scale meant reading one
+            // and clicking the other; the divergence reached 31 s at the tail.
+            hasExternalScrubber
+          />
         )}
         {!isVideo && hasPlayableMedia && observation && (
           // Audio observation: the hidden element + a minimal transport row.
@@ -2660,7 +2698,12 @@ export default function ObservationWorkbench() {
             </Button>
           </div>
         ) : (
-          <div className="flex-1 min-h-0">
+          // #1952: the list keeps TWO rows (a row is 51 px, measured) rather than
+          // `min-h-0`'s nothing — the video pane gives way first, and past its
+          // floor the column scrolls with the list still in it. At 1366×768 with
+          // a scaled code applied it had been 0 px, so its virtualiser mounted no
+          // row at all.
+          <div className="flex-1 min-h-[102px]">
             <Virtuoso<ObservationSegment, ClipListContext>
               ref={virtuosoRef}
               scrollerRef={clipGutter.setScroller}
@@ -2896,9 +2939,11 @@ export default function ObservationWorkbench() {
                   </div>
                   </ContextMenuTrigger>
                   <ContextMenuContent className="w-60">
-                    {/* Coding — the rail and the chord keys do the same thing. */}
+                    {/* Coding — the rail and the chord keys do the same thing. #1904: the
+                      * shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order — coding
+                      * and quoting, then the clip set, then copy last. */}
                     <ContextMenuSub>
-                      <ContextMenuSubTrigger>Apply Code</ContextMenuSubTrigger>
+                      <ContextMenuSubTrigger>{ROW_MENU.applyCode}</ContextMenuSubTrigger>
                       <ContextMenuSubContent className="max-h-64 overflow-y-auto w-56">
                         {/* Parity with SegmentRow: the menu can also MAKE the
                           * code, which is the answer when none of the listed
@@ -2950,7 +2995,7 @@ export default function ObservationWorkbench() {
                       </ContextMenuSubContent>
                     </ContextMenuSub>
                     <ContextMenuItem onClick={() => openNoteDialog(clip.id)}>
-                      Add Note
+                      {ROW_MENU.addNote}
                     </ContextMenuItem>
                     {/* #868 (c) — one item per code THIS coder has applied that
                         declares a scale (the document row's shape). The pointer
@@ -2960,45 +3005,10 @@ export default function ObservationWorkbench() {
                         Rate &ldquo;{code.name}&rdquo;… <span className="text-xs text-mm-text-faint ml-2 font-mono">r</span>
                       </ContextMenuItem>
                     ))}
-
-                    <ContextMenuSeparator />
-
-                    {/* #669 — Conversations carries four clipboard actions and
-                      * Documents two; clips had none. A clip's quotable content
-                      * is its LABEL and, just as often, its TIME RANGE — that is
-                      * what gets pasted into a memo or a paper. */}
-                    <ContextMenuItem
-                      onClick={() => void navigator.clipboard?.writeText(range)}
-                    >
-                      Copy Timecode Range
-                    </ContextMenuItem>
-                    <ContextMenuItem
-                      disabled={!clip.text}
-                      onClick={() => void navigator.clipboard?.writeText(clip.text ?? '')}
-                    >
-                      Copy Label
-                    </ContextMenuItem>
-                    <ContextMenuItem
-                      onClick={() => void navigator.clipboard?.writeText(
-                        // Mirrors SegmentRow's `"text" - speaker` shape, with the
-                        // observation and timecode standing in for the speaker —
-                        // a clip's attribution is WHERE it is, not who spoke.
-                        clip.text
-                          ? `"${clip.text}" — ${observation?.name ?? 'Observation'}, ${range}`
-                          : `${observation?.name ?? 'Observation'}, ${range}`,
-                      )}
-                    >
-                      Copy as Quote
-                    </ContextMenuItem>
-
-                    <ContextMenuSeparator />
-
-                    {/* Annotation — legal while frozen (D22/D29). */}
-                    <ContextMenuItem onClick={() => startLabelEdit(clip)}>
-                      Rename Label
-                    </ContextMenuItem>
+                    {/* Quoting — legal while frozen (D22/D29). #1904: *Quote* / *Unquote*,
+                      * as the other pages say it (it read *Quote Clip*). */}
                     <ContextMenuItem onClick={handleToggleQuote}>
-                      {wholeQuoted.has(clip.id) ? 'Unquote Clip' : 'Quote Clip'}
+                      {wholeQuoted.has(clip.id) ? ROW_MENU.unquote : ROW_MENU.quote}
                     </ContextMenuItem>
                     <ContextMenuItem
                       onClick={() => {
@@ -3011,9 +3021,13 @@ export default function ObservationWorkbench() {
 
                     <ContextMenuSeparator />
 
-                    {/* Segmentation — the clip SET, so all three refuse while
-                      * frozen (D22). Split reads the ROW's clip, not the shared
-                      * selection, for the reason splitAtPlayhead documents. */}
+                    {/* The clip — renaming is legal while frozen (D22/D29); the clip SET
+                      * (split, merges, delete) refuses while frozen (D22). Split reads the
+                      * ROW's clip, not the shared selection, for the reason splitAtPlayhead
+                      * documents. */}
+                    <ContextMenuItem onClick={() => startLabelEdit(clip)}>
+                      Rename Label
+                    </ContextMenuItem>
                     <ContextMenuItem
                       disabled={frozen || !playheadInside(clip)}
                       onClick={() => void splitAtPlayhead(clip)}
@@ -3023,21 +3037,22 @@ export default function ObservationWorkbench() {
                     {/* #670 — adjacent merge from a SINGLE selection, the
                       * Conversations affordance. `clips` is sequence_order'd
                       * (resequenced by time after every op), so neighbours are
-                      * simply the next and previous entries. */}
-                    <ContextMenuItem
-                      disabled={frozen || nextClip === undefined || nextHidden}
-                      onClick={() => { if (nextClip && !nextHidden) void mergeClipIds([clip.id, nextClip.id]) }}
-                    >
-                      Merge with Next{nextHidden && !frozen && ' — hidden by the search'}
-                    </ContextMenuItem>
+                      * simply the next and previous entries. #1904: Previous
+                      * before Next, as the conversation lists them. */}
                     <ContextMenuItem
                       disabled={frozen || prevClip === undefined || prevHidden}
                       onClick={() => { if (prevClip && !prevHidden) void mergeClipIds([prevClip.id, clip.id]) }}
                     >
-                      Merge with Previous{prevHidden && !frozen && ' — hidden by the search'}
+                      {ROW_MENU.mergeWithPrevious}{prevHidden && !frozen && ' — hidden by the search'}
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      disabled={frozen || nextClip === undefined || nextHidden}
+                      onClick={() => { if (nextClip && !nextHidden) void mergeClipIds([clip.id, nextClip.id]) }}
+                    >
+                      {ROW_MENU.mergeWithNext}{nextHidden && !frozen && ' — hidden by the search'}
                     </ContextMenuItem>
                     <ContextMenuItem disabled={!canMerge} onClick={() => void mergeSelection()}>
-                      Merge Selected Clips
+                      {mergeSelectedLabel(selectedClips.length, 'clips')}
                     </ContextMenuItem>
                     <ContextMenuItem
                       disabled={frozen}
@@ -3045,6 +3060,37 @@ export default function ObservationWorkbench() {
                       onClick={() => void deleteClip(clip)}
                     >
                       Delete Clip
+                    </ContextMenuItem>
+
+                    <ContextMenuSeparator />
+
+                    {/* #669 — Conversations carries four clipboard actions and
+                      * Documents two; clips had none. A clip's quotable content
+                      * is its LABEL and, just as often, its TIME RANGE — that is
+                      * what gets pasted into a memo or a paper. #1904: last, as on
+                      * the other pages, the label first as their *Copy Text* is. */}
+                    <ContextMenuItem
+                      disabled={!clip.text}
+                      onClick={() => void navigator.clipboard?.writeText(clip.text ?? '')}
+                    >
+                      Copy Label
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      onClick={() => void navigator.clipboard?.writeText(range)}
+                    >
+                      Copy Timecode Range
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      onClick={() => void navigator.clipboard?.writeText(
+                        // Mirrors SegmentRow's `"text" - speaker` shape, with the
+                        // observation and timecode standing in for the speaker —
+                        // a clip's attribution is WHERE it is, not who spoke.
+                        clip.text
+                          ? `"${clip.text}" — ${observation?.name ?? 'Observation'}, ${range}`
+                          : `${observation?.name ?? 'Observation'}, ${range}`,
+                      )}
+                    >
+                      {ROW_MENU.copyAsQuote}
                     </ContextMenuItem>
                   </ContextMenuContent>
                   </ContextMenu>
@@ -3065,7 +3111,8 @@ export default function ObservationWorkbench() {
           // py-1, not py-2: the vertical budget at 640×360 is 85px for the whole
           // control on the document workbench, and this page stacks a video
           // pane and a timeline above the list (measured after mounting).
-          <div className="border-t border-border bg-mm-surface px-3 py-1 shrink-0">
+          // #1952: `ratingStripRef` — kept in view while open (`useKeepInView`).
+          <div ref={ratingStripRef} className="border-t border-border bg-mm-surface px-3 py-1 shrink-0">
             <MagnitudeStrip
               key={`${ratingTarget.clipId}-${ratingTarget.code.id}-${scaleSignature(ratingCode.magnitude_scale)}`}
               codeName={ratingCode.name}

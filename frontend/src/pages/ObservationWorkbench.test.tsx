@@ -19,6 +19,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import type { Code, Observation, ObservationSegment } from '@/lib/api'
+import { ApiError } from '@/lib/api/client'
 import { toast } from 'sonner'
 import { HIDDEN_SELECTION_TOAST_ID } from '@/hooks/useDropHiddenSelection'
 import { LINKED_CLIP_HIDDEN_MESSAGE, LINKED_PASSAGE_HIDDEN_TOAST_ID } from '@/lib/note-passage-hidden'
@@ -232,11 +233,11 @@ const CLIPS = [
   }),
 ]
 
-function renderWorkbench() {
+function renderWorkbench(path = '/obs/5') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/obs/5']}>
+      <MemoryRouter initialEntries={[path]}>
         <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
           <Routes>
             <Route path="/obs/:observationId" element={<ObservationWorkbench />} />
@@ -693,11 +694,19 @@ describe('#654 — the clip-row context menu', () => {
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
 
     for (const label of [
-      'Apply Code', 'Add Note', 'Rename Label', 'Quote Clip',
+      'Apply Code', 'Add Note', 'Rename Label', 'Quote',
       'Quote a Portion…', 'Split at Playhead', 'Merge Selected Clips', 'Delete Clip',
     ]) {
       expect(within(menu).getByText(label)).toBeInTheDocument()
     }
+    // #1904 — the other pages' order: coding and quoting, the clip, then copy last; Previous
+    // before Next. (It listed copy second, Next before Previous, and said *Quote Clip*.)
+    const order = [...menu.querySelectorAll('[role="menuitem"]')].map(i => (i.textContent ?? '').trim())
+    expect(order).toEqual([
+      'Apply Code', 'Add Note', 'Quote', 'Quote a Portion…',
+      'Rename Label', 'Split at Playhead', 'Merge with Previous', 'Merge with Next', 'Merge Selected Clips', 'Delete Clip',
+      'Copy Label', 'Copy Timecode Range', 'Copy as Quote',
+    ])
   })
 
   // The wrapper is the risk: Radix's Root renders no DOM and Trigger asChild
@@ -721,7 +730,8 @@ describe('#654 — the clip-row context menu', () => {
 
     const menu = await openMenuOn(rows[1])
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
-    expect(within(menu).getByText('Merge Selected Clips').closest('[role="menuitem"]'))
+    // #1904 — the count, as the conversation says it (*Merge Selected (2 segments)*).
+    expect(within(menu).getByText('Merge Selected (2 clips)').closest('[role="menuitem"]'))
       .not.toHaveAttribute('data-disabled')
   })
 
@@ -798,7 +808,7 @@ describe('#654 — the clip-row context menu', () => {
     for (const label of ['Split at Playhead', 'Merge Selected Clips', 'Delete Clip']) {
       expect(item(label)).toHaveAttribute('data-disabled')
     }
-    for (const label of ['Rename Label', 'Quote Clip', 'Quote a Portion…']) {
+    for (const label of ['Rename Label', 'Quote', 'Quote a Portion…']) {
       expect(item(label)).not.toHaveAttribute('data-disabled')
     }
   })
@@ -814,7 +824,8 @@ describe('#654 — the clip-row context menu', () => {
     renderWorkbench()
     const rows = await screen.findAllByRole('option')
     const menu = await openMenuOn(rows[0])
-    expect(within(menu).getByText('Quote Clip')).toBeInTheDocument()
+    expect(within(menu).getByText('Quote')).toBeInTheDocument()
+    expect(within(menu).queryByText('Unquote')).toBeNull()
   })
 })
 
@@ -2567,6 +2578,44 @@ describe('#868 (c) — the rating strip on the observation workbench', () => {
     // The undo of the RATING, not of the apply: the code stays on the clip.
     expect(removeCode).not.toHaveBeenCalled()
   })
+
+  // 🔴 #1965 — driven 2026-12-13 (the pre-cut `/ux-audit`, P1, on a copy's *Video V1*): from
+  // observation 2's page a click on a strip opened on observation 1 rated 1's clip, and Ctrl+Z
+  // wrote NULL over its earlier rating.
+  it('#1965: an open strip closes on a move to another observation, so nothing there rates the old clip', async () => {
+    function GoToSix() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate('/obs/6')}>go-to-6</button>
+    }
+    const SIX = { ...OBSERVATION, id: 6, name: 'Classroom Obs — Day 3' }
+    getObservation.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : OBSERVATION))
+    listObservations.mockResolvedValue([OBSERVATION, SIX])
+    listSegments.mockImplementation(async (_p: number, id: number) => (id === 6
+      ? [clip(61, 0, 10, 'Six a'), clip(62, 20, 30, 'Six b')]
+      : ratedClips()))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/obs/5']}>
+          <GoToSix />
+          <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+            <Routes>
+              <Route path="/obs/:observationId" element={<ObservationWorkbench />} />
+            </Routes>
+          </VirtuosoMockContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click((await screen.findAllByRole('option'))[1])   // clip 14: Engagement rated 0
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')   // positive control: it opened on 5
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('clip-61')).not.toBeNull())
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '3' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
 })
 
 /**
@@ -2819,6 +2868,91 @@ describe('#1800 — an undo replayed on another observation', () => {
     expect(bulkCode).not.toHaveBeenCalled()
   })
 
+  // #1885 (b) — the merge's undo was the only inverse driven across a move; the new clip's
+  // redo and the split's redo and undo write to the open page too (a selection, a search
+  // clear, an announcement), so each is driven the same way.
+  function sixIsAnotherObservation(base = OBSERVATION) {
+    const SIX = { ...base, id: 6, name: 'Classroom Obs — Day 3' }
+    getObservation.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : base))
+    listObservations.mockResolvedValue([base, SIX])
+    listSegments.mockImplementation(async (_p: number, id: number) => (id === 6
+      ? [clip(61, 0, 10, 'Six a'), clip(62, 20, 30, 'Six b')]
+      : CLIPS))
+  }
+  async function onSixWithSearch() {
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('clip-61')).not.toBeNull())
+    fireEvent.change(screen.getByLabelText('Search clips'), { target: { value: 'Six' } })
+    ;(document.activeElement as HTMLElement | null)?.blur()
+  }
+  const nothingSelected = () => screen.getAllByRole('option').every(o => o.getAttribute('aria-selected') !== 'true')
+
+  it('🔴 #1885 (b) — a new clip REDONE after a move goes to 5, and leaves 6’s search and selection alone', async () => {
+    sixIsAnotherObservation()
+    createClip.mockResolvedValue(clip(99, 0, 0, ''))
+    renderWithNav()
+    await screen.findAllByRole('option')
+    fireEvent.keyDown(window, { key: 'p' })
+    await waitFor(() => expect(createClip).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(deleteClip).toHaveBeenCalledWith(1, 5, 99))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled())
+
+    await onSixWithSearch()
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    await waitFor(() => expect(createClip).toHaveBeenCalledTimes(2))
+    expect(createClip).toHaveBeenLastCalledWith(1, 5, { start_time: 0, end_time: 0 })
+    await new Promise(r => setTimeout(r, 50))
+    // The new clip has no label, so on its own observation the search would be cleared.
+    expect(screen.getByLabelText('Search clips')).toHaveValue('Six')
+    expect(nothingSelected()).toBe(true)
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '1' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
+  it('🔴 #1885 (b) — a split UNDONE and REDONE after a move goes to 5, and selects and announces nothing on 6', async () => {
+    const VIDEO = {
+      ...OBSERVATION, media_type: 'video' as const, media_filename: 'nasa.mp4', media_format: 'mp4',
+      media_size_bytes: 1234, media_version: 'v1', has_media: true,
+    }
+    sixIsAnotherObservation(VIDEO)
+    splitClip.mockResolvedValue([clip(21, 0, 1, ''), clip(22, 1, 130, '')])
+    unsplitClip.mockResolvedValue([CLIPS[0]])
+    renderWithNav()
+    fireEvent.click((await screen.findAllByRole('option'))[0]) // clip 11: 0–130
+    fireEvent.keyDown(window, { key: '>' }) // playhead 1.0, inside it
+    const splitBtn = screen.getByRole('button', { name: 'Split clip at playhead' })
+    await waitFor(() => expect(splitBtn).not.toBeDisabled())
+    fireEvent.click(splitBtn)
+    await waitFor(() => expect(splitClip).toHaveBeenCalledWith(1, 5, 11, 1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+
+    // ⚠️ The announcement is not asserted here: the region still holds 5's "Clip split." after
+    // the move (the page does not clear it), so the redo's same sentence would change nothing a
+    // test can read. A write outside the hook is the source scan's to catch.
+    await onSixWithSearch()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(unsplitClip).toHaveBeenCalledWith(1, 5, [21, 22]))
+    await new Promise(r => setTimeout(r, 50))
+    expect(nothingSelected()).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    await waitFor(() => expect(splitClip).toHaveBeenCalledTimes(2))
+    expect(splitClip).toHaveBeenLastCalledWith(1, 5, 11, 1)
+    await new Promise(r => setTimeout(r, 50))
+    expect(nothingSelected()).toBe(true)
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '1' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(applyCode).not.toHaveBeenCalled()
+    expect(bulkCode).not.toHaveBeenCalled()
+  })
+
   it('positive control: an undo on the same observation selects the clips it restored', async () => {
     renderWithNav()
     await mergeFirstTwo()
@@ -2828,5 +2962,28 @@ describe('#1800 — an undo replayed on another observation', () => {
     await waitFor(() => expect(unmergeClip).toHaveBeenCalledWith(1, 5, 31))
     await waitFor(() => expect(document.getElementById('clip-11')).toHaveAttribute('aria-selected', 'true'))
     expect(document.getElementById('clip-12')).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+describe('an address that names no observation says so (#1906)', () => {
+  it('an id that is not a number: the sentence and the way back (it was a blank page)', async () => {
+    renderWorkbench('/obs/5x')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This address does not name an observation.')
+    expect(screen.getByRole('link', { name: 'Back to Observations' })).toHaveAttribute('href', '/projects/1/observations')
+    expect(getObservation).not.toHaveBeenCalled()
+  })
+
+  it('a 404: the observation is not there, and no workbench is drawn around it', async () => {
+    getObservation.mockRejectedValue(new ApiError(404, { detail: 'Observation not found' }, {}))
+    listSegments.mockRejectedValue(new ApiError(404, { detail: 'Observation not found' }, {}))
+    renderWorkbench()
+    expect(await screen.findByText('This observation could not be found. It may have been deleted.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Previous observation/ })).toBeNull()
+  })
+
+  it('the workbench still opens on a real observation (the positive control)', async () => {
+    renderWorkbench()
+    expect(await screen.findByRole('button', { name: /Previous observation/ })).toBeInTheDocument()
+    expect(screen.queryByText(/could not be found|does not name/)).toBeNull()
   })
 })

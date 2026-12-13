@@ -594,6 +594,7 @@ export default function CrosswalkView() {
     projectId: pid,
     searchQuery: search.query,
     setSearchQuery: search.setQuery,
+    ready: crosswalkLoad.status === 'ready',
   })
 
   // ── Mutation invocation helpers for children ─────────────────────────────
@@ -666,15 +667,18 @@ export default function CrosswalkView() {
    * own toolbar Add… button. */
   const handleAddRow = useCallback((bracket: BracketData) => {
     if (unassigned.length === 0) {
+      // #1900 — the same check the Unassigned panel makes: no columns at all is
+      // not every column already grouped.
       toast.info('No unassigned columns to add', {
-        description:
-          'All columns are already in a variable group. Remove a column from another group first.',
+        description: allColumns.length === 0
+          ? 'This project has no dataset columns yet. Import a dataset first.'
+          : 'All columns are already in a variable group. Remove a column from another group first.',
       })
       return
     }
     if (!panelOpen) togglePanel()
     setPulseAddRowDomainId(bracket.domain_id)
-  }, [unassigned.length, panelOpen, togglePanel])
+  }, [unassigned.length, allColumns.length, panelOpen, togglePanel])
 
   const handleDeleteRow = useCallback((row: RowData, cellCount: number) => {
     if (row.kind === 'unlinked') {
@@ -994,6 +998,9 @@ export default function CrosswalkView() {
           toggleState={toggleState}
           bracketCount={grid.brackets.length}
           onCreateDomain={() => setCreateDialogOpen(true)}
+          // #1900 — nothing to group. The page waits for the column list
+          // (`useListLoad`), so an empty one here is an answer, not a load.
+          createDomainBlockedReason={allColumns.length === 0 ? 'unavailable until a dataset has been imported' : null}
           onSuggestGroups={handleSuggestClick}
           isSuggestLoading={suggestLoading}
           datasetCount={projectDatasets.length}
@@ -1105,6 +1112,7 @@ export default function CrosswalkView() {
           {!showAllDatasetsOff && panelOpen && (
             <UnassignedPanel
               unassigned={unassigned}
+              columnCount={allColumns.length}
               selectedIds={selectedUnassignedIds}
               onToggle={toggleUnassigned}
               searchHighlightIds={search.searchHighlightIds}

@@ -20,7 +20,7 @@ vi.mock('@/lib/api', () => ({
 import { docxDisplayTables, fetchDisplayReports } from './canvas-export'
 import { MISFIT_COUNT_UNREAD_TEXT } from './joint-display-vocabulary'
 
-const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const NAMES = () => null
 const MISFIT = { rule: { conditions: [{ kind: 'group', group: 'High' }] }, added: [{ participant_id: 11, reason: 'Moved schools' }], removed: [] }
 const display = (misfit: unknown) => ({

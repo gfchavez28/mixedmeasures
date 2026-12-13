@@ -189,6 +189,8 @@ describe('#1077 (b) — every Timeline lens gets the machine set from the hook',
   it('the canvas export', () => {
     const src = read('pages/CanvasView.tsx')
     expect(src).toMatch(/const machineCoderIds = useMachineCoderIds\(\)/)
-    expect(src).toMatch(/blind: withholding, self: [^}]*, machineCoderIds \}/)
+    // #1899 added `selfName` after the machine set: the lens may carry more, never another set.
+    expect(src).toMatch(/blind: withholding, self: [^}]*, machineCoderIds(?: \}|, )/)
+    expect(src).not.toMatch(/blind: withholding, self: [^}]*, machineCoderIds: /)
   })
 })

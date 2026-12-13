@@ -22,7 +22,8 @@ export type LoadStatusSize = 'page' | 'panel'
 // 1280×720 window at 200% zoom) the Codebook page leaves 87 px for content, and
 // `py-16` alone put the failure notice's Retry button below it. Height, not
 // width, is what runs out, so this keys on `max-height`, not a width breakpoint.
-const PAGE_PADDING = 'py-16 [@media(max-height:480px)]:py-3'
+// Exported for `NotFoundState`, which stands where a page's load state would (#1906).
+export const PAGE_PADDING = 'py-16 [@media(max-height:480px)]:py-3'
 
 const LOADING_CLASS: Record<LoadStatusSize, string> = {
   page: `flex flex-col items-center gap-1 ${PAGE_PADDING} text-center text-mm-text-muted outline-none`,

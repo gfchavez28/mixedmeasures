@@ -76,12 +76,12 @@ const CORRELATION = [
 ]
 const COMPARISON = [
   'compare_by', 'compare_by_2', 'test_type', 'nonparametric', 'post_hoc_expanded',
-  'rc_chart_type', 'exclude_groups', 'rc_palette',
+  'rc_chart_type', 'exclude_groups', 'rc_palette', 'rc_patterns',
 ]
 const ALL_RC = [...SHARED, ...CORRELATION, ...COMPARISON]
 
 const never = () => new Promise(() => {})
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>(), selfName: null }
 
 class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
 beforeEach(() => {
@@ -261,6 +261,18 @@ describe('#1315 — each R&C save carries its OWN sub-view’s keys', () => {
     expect(present(saved.config, CORRELATION)).toEqual([])
     expect(quantChartKind(saved.config)).toBe('comparison')
     expect(await exportBranch(saved.config)).toBe('groupComparison')
+  })
+
+  it('the *Patterns* option rides a comparison as `rc_patterns` beside its palette', async () => {
+    renderAt('?tab=rc&rcView=comparisons&compareBy=7&columns=5,6&rcPalette=warm&rcPatterns=bw')
+    const saved = await save()
+    expect(saved.config.rc_palette).toBe('warm')
+    expect(saved.config.rc_patterns).toBe('bw')
+  })
+
+  it('…and Off is not written (a chart saved with Off is what it was before the option)', async () => {
+    renderAt('?tab=rc&rcView=comparisons&compareBy=7&columns=5,6')
+    expect('rc_patterns' in (await save()).config).toBe(false)
   })
 
   it('🔴 arm 3: a comparison saved with scatter and Spearman on carries neither', async () => {

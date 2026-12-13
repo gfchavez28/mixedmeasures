@@ -39,11 +39,13 @@ function renderPanel(overrides: {
   selectedIds?: Set<number>
   onToggle?: (id: number) => void
   activeDragColumnId?: number | null
+  columnCount?: number
 } = {}) {
   return render(
     <DndContext>
       <UnassignedPanel
         unassigned={overrides.unassigned ?? [col({ id: 1, dataset_id: 10 })]}
+        columnCount={overrides.columnCount ?? 5}
         selectedIds={overrides.selectedIds ?? new Set()}
         onToggle={overrides.onToggle ?? vi.fn()}
         searchHighlightIds={new Set()}
@@ -107,6 +109,12 @@ describe('UnassignedPanel — draggable card extraction (commit 2)', () => {
     expect(
       screen.getByText(/All columns are assigned to a variable group/i),
     ).toBeInTheDocument()
+  })
+
+  it('#1900 — a project with no columns is not told every column is assigned', () => {
+    renderPanel({ unassigned: [], columnCount: 0 })
+    expect(screen.getByText(/no dataset columns yet/i)).toBeInTheDocument()
+    expect(screen.queryByText(/All columns are assigned/i)).toBeNull()
   })
 
   it('active-state hint mentions drag as the primary gesture', () => {

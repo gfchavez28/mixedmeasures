@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   LineChart,
   Line,
@@ -8,11 +8,15 @@ import {
   Tooltip,
   ResponsiveContainer,
   ReferenceLine,
+  Text,
+  type TextProps,
 } from 'recharts'
 import { useChartColors } from '@/lib/theme-context'
 import type { SaturationResponse } from '@/lib/api'
 import type { RechartsTooltipProps } from '@/lib/chart-types'
 import { ChartFigure } from '@/components/charts/ChartFigure'
+import { SlantedNameStep } from '@/components/charts/SlantedNameStep'
+import { estimateTextWidth, LINE_ASCENT_EM, LINE_DESCENT_EM } from '@/lib/chart-text-layout'
 import { saturationAxisLabel, saturationCaveat } from '@/lib/saturation-ordering'
 import { SATURATION_ANSWERS_NOTE, SATURATION_NO_PASSAGE } from '@/lib/qual-comparison'
 
@@ -25,6 +29,31 @@ interface SaturationCurveProps {
    */
   answersSelected: boolean
 }
+
+/** The "Total: N" label: drawn beside the reference line's right end, outside the plot. */
+const TOTAL_LABEL_FONT_SIZE = 10
+const TOTAL_LABEL_OFFSET = 5
+
+/**
+ * #1911 (d) = #1603: the chart's right margin, wide enough for its "Total: N" label.
+ *
+ * The label sits OUTSIDE the plot, `TOTAL_LABEL_OFFSET` px past the line's end, and the
+ * margin was a fixed 24 px — so *"Total: 30"* (about 40 px at 10 px) read *"Tota"* at every
+ * width, on screen and in every export (Phase 0 measured it at 1,427 to 368 px and saw it in
+ * the Word image). The margin now takes the label's width from the chart-legibility module's
+ * calibrated estimate, plus a pixel; it never shrinks below the old 24. Inside the plot was the
+ * other option (#1603's Direction), but there it would sit where the curve ends — at the
+ * total, on the line, at the right.
+ */
+function saturationRightMargin(totalLabel: string): number {
+  return Math.max(24, Math.ceil(TOTAL_LABEL_OFFSET + estimateTextWidth(totalLabel, TOTAL_LABEL_FONT_SIZE) + 1))
+}
+
+/** The source names under the axis: one line each, turned −45°. */
+const NAME_FONT_SIZE = 10
+const NAME_ANGLE = -45
+/** One name's thickness across its line — `slantedTickStep`'s `depth`. */
+const NAME_DEPTH = (LINE_ASCENT_EM + LINE_DESCENT_EM) * NAME_FONT_SIZE
 
 function SaturationTooltip({ active, payload, label }: RechartsTooltipProps) {
   if (!active || !payload?.length) return null
@@ -57,6 +86,13 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
     }))
   }, [data.points])
 
+  // #1927: name every `nameStep`-th source, the first always: the vertical bars' rule (D1). A
+  // curve is drawn BECAUSE there are many sources, and every name at every width ran into one
+  // band. The unnamed sources keep their tick and their point; the tooltip names each.
+  const [nameStep, setNameStep] = useState(1)
+  const categories = useMemo(() => chartData.map(d => d.label), [chartData])
+  const nameWidths = useMemo(() => categories.map(c => estimateTextWidth(c, NAME_FONT_SIZE)), [categories])
+
   // #1544: every source in scope is a point, coded or not, so no point means no
   // interview, document or clip in the selection (questions alone, say) — said as such,
   // where "No saturation data available." read as a fault.
@@ -65,6 +101,7 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
   }
 
   const maxCodes = data.total_unique_codes
+  const totalLabel = `Total: ${maxCodes}`
 
   // #708(i): the x-axis had NO label at all — only rotated source names — so
   // nothing on the chart said that the order is import order and that the curve
@@ -86,15 +123,20 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
         <ResponsiveContainer width="100%" height={360}>
           <LineChart
             data={chartData}
-            margin={{ top: 8, right: 24, bottom: axisLabel ? 56 : 40, left: 8 }}
+            margin={{ top: 8, right: saturationRightMargin(totalLabel), bottom: axisLabel ? 56 : 40, left: 8 }}
           >
             <CartesianGrid stroke={chartTheme.grid} strokeDasharray="3 3" />
             <XAxis
               dataKey="label"
-              tick={{ fontSize: 10, fill: chartTheme.text }}
+              // recharts' own drawing of a name (its `Text`), for the named sources only.
+              tick={(props: TextProps & { index?: number; payload?: { value?: unknown } }) => {
+                const { index, payload, ...text } = props
+                if (nameStep > 1 && index != null && index % nameStep !== 0) return <g />
+                return <Text {...text} fontSize={NAME_FONT_SIZE} fill={chartTheme.text}>{String(payload?.value ?? '')}</Text>
+              }}
               axisLine={{ stroke: chartTheme.axis }}
               tickLine={{ stroke: chartTheme.axis }}
-              angle={-45}
+              angle={NAME_ANGLE}
               textAnchor="end"
               height={60}
               interval={0}
@@ -129,9 +171,10 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
               stroke={chartTheme.textMuted}
               strokeDasharray="5 5"
               label={{
-                value: `Total: ${maxCodes}`,
+                value: totalLabel,
                 position: 'right',
-                style: { fontSize: 10, fill: chartTheme.textMuted },
+                offset: TOTAL_LABEL_OFFSET,
+                style: { fontSize: TOTAL_LABEL_FONT_SIZE, fill: chartTheme.textMuted },
               }}
             />
             <Line
@@ -142,6 +185,7 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
               dot={{ fill: chartTheme.accent, r: 3 }}
               activeDot={{ r: 5 }}
             />
+            <SlantedNameStep categories={categories} widths={nameWidths} depth={NAME_DEPTH} angleDeg={NAME_ANGLE} onStep={setNameStep} />
           </LineChart>
         </ResponsiveContainer>
       </ChartFigure>

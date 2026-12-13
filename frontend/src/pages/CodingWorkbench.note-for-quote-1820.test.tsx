@@ -198,6 +198,48 @@ describe('#1820 — a note for a quote keeps its quote, whatever the panel layou
     expect(await writeTheNote()).toEqual([9, { content: 'Why it matters', excerpt_id: 300, segment_id: 51 }])
   })
 
+  it('🔴 #1882 — a pending quote does not follow a move to another conversation: no banner there, and the note is that conversation\'s own', async () => {
+    // Measured 2026-12-06e: only when the destination was CACHED did the panel stay mounted, so the
+    // walk starts on 10, steps back to 9 (caching 10), asks on 9, then steps forward to 10.
+    const TEN: Conversation = { ...CONVERSATION, id: 10, name: 'Interview 10' }
+    h.listConversations.mockResolvedValue({ conversations: [CONVERSATION, TEN], total: 2 })
+    h.getConversation.mockImplementation(async (_pid: number, id: number) => (id === 10 ? TEN : CONVERSATION))
+    h.listSegments.mockImplementation(async (id: number) => (id === 10
+      ? { segments: [segment(61, 0, 'Ten, first turn.', { conversation_id: 10 })], total: 1, coded_count: 0, participant_total: 1, participant_coded: 0 }
+      : { segments: SEGMENTS, total: 2, coded_count: 0, participant_total: 2, participant_coded: 0 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/projects/1/conversations/10']}>
+              <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+                <Routes>
+                  <Route path="/projects/:projectId/conversations/:conversationId" element={<CodingWorkbench />} />
+                </Routes>
+              </VirtuosoMockContext.Provider>
+            </MemoryRouter>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Ten, first turn.')
+    fireEvent.click(await screen.findByRole('button', { name: 'Previous conversation' }))
+    await screen.findByText('The first turn of the interview.')
+    await addNoteToTheQuote()
+    expect(await screen.findByText(BANNER)).toBeInTheDocument()
+    const draft = await screen.findByRole('textbox', { name: 'Search or add note' })
+    fireEvent.change(draft, { target: { value: 'half typed' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next conversation' }))
+    await screen.findByText('Ten, first turn.')
+    expect(screen.queryByText(BANNER)).toBeNull()
+    // The half-typed note stays with the conversation it was typed in (the recommended call).
+    const input = await screen.findByRole('textbox', { name: 'Search or add note' })
+    expect(input).toHaveValue('')
+    expect(await writeTheNote()).toEqual([10, { content: 'Why it matters' }])
+  })
+
   it('the request is taken ONCE: closing and reopening the panel after dismissing it does not ask again', async () => {
     renderWorkbench()
     await screen.findAllByRole('option')

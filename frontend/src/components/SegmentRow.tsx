@@ -53,6 +53,7 @@ import {
 } from '@/components/ui/select'
 import { sliceByCodePoints, codePointLength } from '@/lib/text-offsets'
 import { quoteRuns, quoteRunClass, quoteLabel, compareQuotesInPassageOrder } from '@/lib/quote-runs'
+import { mergeSelectedLabel, ROW_MENU } from '@/lib/row-menu-vocabulary'
 
 // Speaker background colors using mm-* tokens (dark mode aware)
 const SPEAKER_BG_TOKENS = [
@@ -786,7 +787,8 @@ function SegmentRow({
           {/* ── Primary coding actions ── */}
           {onContextCodeApply && (
             <ContextMenuSub>
-              <ContextMenuSubTrigger>Apply Code</ContextMenuSubTrigger>
+              {/* #1904 — the shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order. */}
+              <ContextMenuSubTrigger>{ROW_MENU.applyCode}</ContextMenuSubTrigger>
               <ContextMenuSubContent className="max-h-64 overflow-y-auto w-52">
                 {onContextCreateCode && (
                   <>
@@ -823,7 +825,7 @@ function SegmentRow({
           )}
           {onContextCreateNote && (
             <ContextMenuItem onClick={() => onContextCreateNote(segment.id, lastCoordsRef.current)}>
-              Add Note
+              {ROW_MENU.addNote}
             </ContextMenuItem>
           )}
           {/* #868 (e/f) — the pointer route to re-rating. One item per code THIS
@@ -839,12 +841,13 @@ function SegmentRow({
           {/* Quote/Excerpt actions */}
           {textSelection && textSelection.start < textSelection.end && onSaveExcerpt && (
             <ContextMenuItem onClick={() => onSaveExcerpt(segment.id, textSelection.start, textSelection.end)}>
-              Save Excerpt
+              {/* #1904 — was *Save Excerpt*: the one quoting item not saying "Quote". */}
+              {ROW_MENU.quoteSelectedText}
             </ContextMenuItem>
           )}
           {onToggleQuote && !(textSelection && textSelection.start < textSelection.end) && (
             <ContextMenuItem onClick={() => onToggleQuote(segment.id)}>
-              {segment.excerpts.some(e => e.start_offset === null) ? 'Unquote' : 'Quote'}
+              {segment.excerpts.some(e => e.start_offset === null) ? ROW_MENU.unquote : ROW_MENU.quote}
             </ContextMenuItem>
           )}
           {onDeleteExcerpt && segment.excerpts.filter(e => e.start_offset !== null).length > 0 && (
@@ -896,17 +899,17 @@ function SegmentRow({
           )}
           {canMergeWithPrev && onMergeWithPrev && (
             <ContextMenuItem onClick={onMergeWithPrev}>
-              Merge with Previous
+              {ROW_MENU.mergeWithPrevious}
             </ContextMenuItem>
           )}
           {canMergeWithNext && onMergeWithNext && (
             <ContextMenuItem onClick={onMergeWithNext}>
-              Merge with Next
+              {ROW_MENU.mergeWithNext}
             </ContextMenuItem>
           )}
           {canMergeSelected && selectedCount > 1 && onMergeSelected && (
             <ContextMenuItem onClick={onMergeSelected}>
-              Merge Selected ({selectedCount} segments)
+              {mergeSelectedLabel(selectedCount, 'segments')}
             </ContextMenuItem>
           )}
           {segment.is_merged && onUnmerge && (
@@ -991,7 +994,7 @@ function SegmentRow({
               navigator.clipboard.writeText(segment.text)
             }}
           >
-            Copy Text
+            {ROW_MENU.copyText}
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
@@ -999,7 +1002,7 @@ function SegmentRow({
               navigator.clipboard.writeText(quote)
             }}
           >
-            Copy as Quote
+            {ROW_MENU.copyAsQuote}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>

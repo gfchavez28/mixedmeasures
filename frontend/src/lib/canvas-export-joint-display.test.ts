@@ -25,7 +25,7 @@ vi.mock('@/lib/api', () => ({
 
 import { docxDisplayTables, exportCanvasHtml, exportCanvasMarkdown, fetchDisplayReports } from './canvas-export'
 
-const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const NAMES = (id: number) => (id === 7 ? 'Me' : id === 2 ? 'Colleague' : null)
 const CANVAS = { id: 1, name: 'Report' } as never
 

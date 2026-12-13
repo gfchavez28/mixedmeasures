@@ -18,6 +18,32 @@ const wrapper = (initial: string) =>
     <MemoryRouter initialEntries={[initial]}>{children}</MemoryRouter>
   )
 
+describe('useQualitativeAnalysis — the comparison’s *Patterns* option (2026-12-08)', () => {
+  it('reads ?compPatterns, anything unknown as Off', () => {
+    expect(renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?compPatterns=bw') }).result.current.comparisonPatterns).toBe('bw')
+    cleanup()
+    expect(renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?compPatterns=stripes') }).result.current.comparisonPatterns).toBe('off')
+  })
+
+  it('saves it as `comparison_patterns` only when on, and a saved chart restores it — and a chart saved Off clears it', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/') })
+    // As the server stores it (JSON drops an undefined member).
+    const stored = (c: Record<string, unknown>) => JSON.parse(JSON.stringify(c)) as Record<string, unknown>
+    expect('comparison_patterns' in stored(result.current.buildCurrentConfig([]))).toBe(false)
+    act(() => result.current.setComparisonPatterns('color'))
+    expect(result.current.buildCurrentConfig([]).comparison_patterns).toBe('color')
+    act(() => result.current.loadMaterial({ id: 1, config: { comparison_patterns: 'bw' } } as unknown as MaterialResponse))
+    expect(result.current.comparisonPatterns).toBe('bw')
+    act(() => result.current.loadMaterial({ id: 2, config: {} } as unknown as MaterialResponse))
+    expect(result.current.comparisonPatterns).toBe('off')
+  })
+
+  it('the Canvas reads the saved key the page wrote', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?compPatterns=bw') })
+    expect(extractQualComputeParams(result.current.buildCurrentConfig([])).comparisonPatterns).toBe('bw')
+  })
+})
+
 describe('useQualitativeAnalysis — layerScope', () => {
   it('defaults to human when there is no ?layer param', () => {
     const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/') })

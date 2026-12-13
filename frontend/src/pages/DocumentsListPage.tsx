@@ -279,7 +279,8 @@ export default function DocumentsListPage() {
           }`}
           {...dragHandlers()}
         >
-          <div className="text-[32px] mb-4"><FileText className="w-8 h-8 mx-auto text-purple-400" aria-hidden="true" /></div>
+          {/* #1902 (b) — the siblings' form: a faint icon, not the section's purple. */}
+          <FileText className="w-8 h-8 mx-auto mb-4 text-mm-text-faint" aria-hidden="true" />
           {isDragOver ? (
             <>
               <h2 className="text-lg font-semibold text-purple-600 dark:text-purple-400 mb-2">Drop files to import</h2>
@@ -291,12 +292,14 @@ export default function DocumentsListPage() {
               <p className="text-sm text-mm-text-muted mb-6">
                 Import a document to get started, or drag and drop files here — {DOCUMENT_FORMAT_LABEL}.
               </p>
+              {/* #1902 (b) — singular, as its siblings' are, and the purple FILL
+                  token: white on raw purple-600 is the §3c shape (#1009/#1016). */}
               <button
                 onClick={() => navigate(`/projects/${projectId}/documents/import`)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 transition-colors dark:bg-purple-700 dark:hover:bg-purple-600"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium text-mm-on-fill bg-mm-purple-fill hover:opacity-90 transition-opacity"
               >
                 <FileInput className="w-4 h-4" />
-                Import Documents
+                Import Document
               </button>
             </>
           )}

@@ -87,11 +87,15 @@ describe('#1363 — the grouped bar charts name the empty group', () => {
     expect(marks[0].textContent).not.toContain('B')
   })
 
-  it('VerticalBarChart (grouped): the tick names "A —" and the reason', () => {
+  // #1430 (2026-12-08c): the mark stands in A's own slot (`VerticalBarChart.missing-slot-1430`
+  // holds where); the tick's title names A and the reason, as it did.
+  it('VerticalBarChart (grouped): A is marked "—", and the tick\'s title gives the reason', () => {
     const { container } = render(<VerticalBarChart groupedScalarData={groupedMeans()} groupValues={['A', 'B', 'C']} metricType="mean" />)
     const marks = container.querySelectorAll('[data-undefined-statistic]')
     expect(marks).toHaveLength(1)
-    expect(marks[0].textContent).toBe('A —')
+    expect(marks[0].textContent).toBe('—')
+    const titles = Array.from(container.querySelectorAll('title')).map(t => t.textContent ?? '')
+    expect(titles.some(t => t.includes('A: Not computable for this data.'))).toBe(true)
   })
 
   it('VerticalBarChart (scalar): the undefined row is marked, the real-zero row is not', () => {

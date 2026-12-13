@@ -19,11 +19,49 @@ const SQLITE_PLAINTEXT_HEADER = Buffer.from('SQLite format 3\x00')
  * Where a key error sends the researcher for help (#1120, 2026-11-21) — the crash
  * dialog's own sentence (`fatal-error.js::migrationTimeoutMessage`, and the backend's
  * `database.py` guidance), word for word, so the dialog never says it two ways.
- * It replaced "restore from your recovery key": no version can import one yet.
  */
 const HELP_SENTENCE =
   'For help, email contact@mixedmeasures.com with this message (Copy details copies ' +
   'it), but never your recovery key or your database.'
+
+/**
+ * The button the startup offers on a key error it can recover from (#1742) — and the
+ * words the error's own message uses for it, so the text and the button never disagree
+ * (`key-manager.test.js` holds the two together, and `key-import.js` draws the button).
+ */
+const IMPORT_BUTTON_NAME = 'Import recovery key'
+
+/**
+ * #1742: what a key error says when the startup OFFERS the import (`err.recoveryKeyImport`).
+ * Until 1.9.0 it said "this version of Mixed Measures cannot import it yet" (#1120).
+ */
+const IMPORT_OFFERED =
+  `If you saved a recovery key, choose ${IMPORT_BUTTON_NAME} and pick that file: Mixed ` +
+  'Measures checks that it opens your data before it uses it.'
+
+/**
+ * The import is offered only where it can work (#1742): a keyring to store the key in
+ * (`importRecoveryKey` refuses without one — #1120's rule for `KEYRING_UNAVAILABLE`) and
+ * an encrypted database for the key to open. Otherwise the message offers nothing.
+ */
+function canOfferImport(usable, dbFilePath, fs) {
+  if (!usable) return false
+  try {
+    return inspectDatabaseFile(dbFilePath, fs) === 'encrypted'
+  } catch {
+    // A header that cannot be read must not replace the key error with a raw file error:
+    // the error is still thrown, with nothing offered.
+    return false
+  }
+}
+
+/** A key error, marked with whether the startup can offer the import for it (#1742). */
+function keyError(code, message, recoveryKeyImport) {
+  const err = new Error(message)
+  err.code = code
+  err.recoveryKeyImport = recoveryKeyImport
+  return err
+}
 
 /**
  * Classify the database file at dbFilePath: 'absent' | 'plaintext' | 'encrypted'.
@@ -113,41 +151,45 @@ function resolveKey({ safeStorage, keyFilePath, dbFilePath, fs, randomBytes }) {
     // be recoverable, or we'd risk migrating/serving over unreadable data.
     if (!usable) {
       // No recovery-key clause here (#1120): the key must be stored through the
-      // keyring, so a recovery key cannot help until the keyring is back.
-      const err = new Error(
+      // keyring, so a recovery key cannot help until the keyring is back — and then
+      // the stored key itself may open again.
+      throw keyError(
+        'KEYRING_UNAVAILABLE_WITH_EXISTING_KEY',
         'A stored encryption key exists but the system keyring is unavailable, ' +
         'so your encrypted data cannot be opened. Your data is still on this ' +
         'computer, unchanged. Start the system keyring (on Linux, a Secret Service ' +
         'such as GNOME Keyring) and relaunch Mixed Measures.',
+        false,
       )
-      err.code = 'KEYRING_UNAVAILABLE_WITH_EXISTING_KEY'
-      throw err
     }
     let keyHex
     try {
       keyHex = safeStorage.decryptString(fs.readFileSync(keyFilePath))
     } catch (e) {
-      // #1120 (2026-11-21): it said "Restore from your recovery key", and no version
-      // can import one (`importRecoveryKey` has no caller). The help sentence is
-      // `fatal-error.js::migrationTimeoutMessage`'s, word for word.
-      const err = new Error(
+      // #1120 (2026-11-21) made this say the key "cannot be imported yet"; #1742 (1.9.0)
+      // offers the import here. The help sentence is `migrationTimeoutMessage`'s.
+      const offer = canOfferImport(usable, dbFilePath, fs)
+      throw keyError(
+        'KEY_DECRYPT_FAILED',
         'The stored encryption key could not be decrypted (the system keyring may ' +
         'have changed), so your encrypted data cannot be opened. Your data is still on ' +
-        'this computer, unchanged. If you saved a recovery key, keep that file: this ' +
-        'version of Mixed Measures cannot import it yet. ' + HELP_SENTENCE,
+        'this computer, unchanged. ' +
+        (offer ? IMPORT_OFFERED : 'If you saved a recovery key, keep that file.') +
+        ' ' + HELP_SENTENCE,
+        offer,
       )
-      err.code = 'KEY_DECRYPT_FAILED'
-      throw err
     }
     if (!KEY_HEX_RE.test(keyHex)) {
       // #1120: this used to end at "malformed", the one key error with no next step.
-      const err = new Error(
+      const offer = canOfferImport(usable, dbFilePath, fs)
+      throw keyError(
+        'KEY_MALFORMED',
         'The stored encryption key file is damaged, so your encrypted data cannot ' +
-        'be opened. Your data is still on this computer, unchanged. If you saved a ' +
-        'recovery key, keep that file. ' + startFreshAdvice(dbFilePath),
+        'be opened. Your data is still on this computer, unchanged. ' +
+        (offer ? IMPORT_OFFERED : 'If you saved a recovery key, keep that file.') +
+        ' ' + startFreshAdvice(dbFilePath),
+        offer,
       )
-      err.code = 'KEY_MALFORMED'
-      throw err
     }
     return { mode: 'encrypted', keyHex: keyHex.toLowerCase() }
   }
@@ -166,18 +208,26 @@ function resolveKey({ safeStorage, keyFilePath, dbFilePath, fs, randomBytes }) {
     return { mode: 'plaintext', reason: 'existing_plaintext_db' }
   }
   if (dbState === 'encrypted') {
-    const err = new Error(
+    // #1742: without a keyring nothing can store an imported key, so the message says how
+    // to get to the import instead of offering it.
+    const offer = usable
+    throw keyError(
+      'KEY_FILE_MISSING_FOR_ENCRYPTED_DB',
       'This device has an encrypted Mixed Measures database, but its stored ' +
       'encryption key file is missing (it may have been deleted, or the app data ' +
       'was partially restored from another machine). A newly generated key cannot ' +
-      'open the existing data. If you saved a recovery key, keep that file: this ' +
-      'version of Mixed Measures cannot import it yet. ' + HELP_SENTENCE + ' ' +
+      'open the existing data. ' +
+      (offer
+        ? IMPORT_OFFERED
+        : 'If you saved a recovery key, keep that file: start the system keyring (on ' +
+          'Linux, a Secret Service such as GNOME Keyring) and open Mixed Measures again ' +
+          'to import it.') +
+      ' ' + HELP_SENTENCE + ' ' +
       // #1185: it said to move "the database file" aside, which leaves the old
       // projects' documents, recordings and backups where a fresh start reuses them.
       startFreshAdvice(dbFilePath),
+      offer,
     )
-    err.code = 'KEY_FILE_MISSING_FOR_ENCRYPTED_DB'
-    throw err
   }
 
   // DB absent → genuine first run; nothing is encrypted yet.
@@ -216,9 +266,11 @@ function exportRecoveryKey({ safeStorage, keyFilePath, fs }) {
  * encryption plan decided that backups stay on the machine that made them and that
  * `.mmproject` is the way between machines (SECURITY.md says the same). The file
  * used to name a new machine as a reason to keep it. It also said "reinstall Mixed
- * Measures and import this key when prompted", for an at-startup import decided for
- * 1.5.8 that no release has carried; since 2026-11-21 it says the import does not
- * exist yet (#1120). Files saved before that keep the old sentence.
+ * Measures and import this key when prompted", for an at-startup import no release
+ * carried; from 2026-11-21 it said the import did not exist yet (#1120). Since #1742
+ * (1.9.0) the import exists, where THIS installation cannot open its data — never on a
+ * fresh install, which has nothing to open (#1120's F10, a separate decision). Files
+ * saved before keep their sentence; `key-import.js::parseRecoveryKeyFile` reads them all.
  */
 function recoveryKeyFileContents(keyHex) {
   return [
@@ -232,9 +284,9 @@ function recoveryKeyFileContents(keyHex) {
     'Export Project (.mmproject) for each project, then Import Project on the',
     'other computer.',
     '',
-    'This version of Mixed Measures cannot import this key yet. Keep the file',
-    'anyway: without it, your encrypted data cannot be opened once the keychain',
-    'is lost. For help, email contact@mixedmeasures.com, but never send this key.',
+    'If Mixed Measures says at startup that it cannot open your data because',
+    `its stored key is lost or damaged, choose ${IMPORT_BUTTON_NAME} and pick`,
+    'this file. For help, email contact@mixedmeasures.com, but never send this key.',
     '',
     `Recovery key: ${keyHex}`,
     '',
@@ -294,11 +346,32 @@ function recoveryKeySaveOptions(defaultDir) {
   }
 }
 
+/** What a set-aside key file is called: beside it, stamped, never a name in use. */
+function setAsideKeyFileName(keyFilePath, now, fs) {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+  const base = `${keyFilePath}.replaced-${stamp}`
+  let candidate = base
+  for (let n = 2; fs.existsSync(candidate); n += 1) candidate = `${base}-${n}`
+  return candidate
+}
+
 /**
- * Re-store a key from a recovery key (e.g. after keychain loss / on a new
- * machine). Re-wraps it with the local keyring. Validates the hex first.
+ * Store a recovery key as this installation's key (#1742) — CALLED ONLY AFTER the engine
+ * has opened the database with it (`key-import.js` asks `checkKeyOpensDatabase` first, so a
+ * wrong key never reaches here). Re-wraps it with the local keyring. Returns
+ * `{ keyHex, setAside }`: the normalised key, and where the key file it replaced now is
+ * (null when there was none — the missing-key case).
+ *
+ * 🔴 **The old key file is SET ASIDE, never overwritten (#1120 review F8).** Under
+ * `KEY_DECRYPT_FAILED` it may decrypt again later (a Linux keyring that was only locked),
+ * and when the database came from another installation it is the only key to this
+ * folder's backups. So: the new key is wrapped and read back FIRST (a keyring that does
+ * not round-trip stores nothing), written to a temporary file beside the key file, the
+ * old file renamed aside, and the temporary one renamed into place — every step on one
+ * folder, so a failure part-way never leaves a half-written key where the app reads it;
+ * the old file goes back if the last rename fails.
  */
-function importRecoveryKey(keyHex, { safeStorage, keyFilePath, fs }) {
+function importRecoveryKey(keyHex, { safeStorage, keyFilePath, fs, now = () => new Date() }) {
   if (typeof keyHex !== 'string' || !KEY_HEX_RE.test(keyHex.trim())) {
     throw new Error('Recovery key must be 64 hexadecimal characters (a 256-bit key).')
   }
@@ -306,13 +379,52 @@ function importRecoveryKey(keyHex, { safeStorage, keyFilePath, fs }) {
     throw new Error('The system keyring is unavailable, so the recovery key cannot be stored.')
   }
   const normalized = keyHex.trim().toLowerCase()
-  fs.writeFileSync(keyFilePath, safeStorage.encryptString(normalized), { mode: 0o600 })
-  return normalized
+  const wrapped = safeStorage.encryptString(normalized)
+  let readBack = null
+  try {
+    readBack = safeStorage.decryptString(wrapped)
+  } catch {
+    /* reported below */
+  }
+  if (readBack !== normalized) {
+    throw new Error('The system keyring did not give the key back unchanged. Nothing was changed.')
+  }
+  const staged = `${keyFilePath}.importing`
+  let setAside = null
+  try {
+    fs.writeFileSync(staged, wrapped, { mode: 0o600 })
+    if (fs.existsSync(keyFilePath)) {
+      setAside = setAsideKeyFileName(keyFilePath, now(), fs)
+      fs.renameSync(keyFilePath, setAside)
+    }
+  } catch (e) {
+    // Nothing the app reads has changed: the key file is where it was, or never existed.
+    throw new Error(`It could not be written (${e.message}). Nothing was changed.`)
+  }
+  try {
+    fs.renameSync(staged, keyFilePath)
+  } catch (e) {
+    if (setAside) {
+      try {
+        fs.renameSync(setAside, keyFilePath)
+      } catch {
+        throw new Error(
+          `It could not be written (${e.message}), and the key file used before could ` +
+          `not be put back. That file is kept, at: ${setAside}`,
+        )
+      }
+    }
+    throw new Error(`It could not be written (${e.message}). Nothing was changed.`)
+  }
+  return { keyHex: normalized, setAside }
 }
 
 module.exports = {
   KEY_HEX_RE,
   RECOVERY_KEY_FILE_NAME,
+  IMPORT_BUTTON_NAME,
+  IMPORT_OFFERED,
+  HELP_SENTENCE,
   startFreshAdvice,
   recoveryKeySaveOptions,
   encryptionBackendUsable,

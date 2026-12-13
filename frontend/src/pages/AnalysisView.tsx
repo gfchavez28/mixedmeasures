@@ -32,6 +32,7 @@ import {
   formatPValue,
   effectiveCategoryOrder,
   parseCategoryOrder,
+  toPatternMode,
   type CategoryOrder,
   type ChartType,
   type MetricType,
@@ -39,6 +40,7 @@ import {
   type LabelMode,
   type GroupOrganization,
 } from '@/lib/chart-data'
+import { comparisonFormatting } from '@/lib/chart-fills'
 import { computeInvalidAnalysisParams } from '@/lib/analysis-url-params'
 import { pickGroupDifferenceTest, groupDifferenceTestLabel } from '@/lib/group-test-pick'
 import { ChartErrorBoundary } from '@/components/ChartErrorBoundary'
@@ -72,6 +74,7 @@ import {
 } from '@/components/ui/select'
 import { metricDisplayLabel } from '@/lib/metric-label'
 import { TEST_TYPE_LABELS, savedTestLabel } from '@/lib/saved-test-label'
+import { comparisonAnnouncement, comparisonTestState, type ComparisonTestState } from '@/lib/comparison-announcement'
 import { generateMaterialAutoName } from '@/lib/material-auto-name'
 import { VALUE_NUMERIC_TYPES } from '@/lib/dataset-constants'
 import { untestedGroupsNote } from '@/lib/untested-groups'
@@ -192,7 +195,7 @@ export default function AnalysisView() {
     activeTab,
     rcView, corrType, sigLevelsRaw, sigLevels, bonferroniOn,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
-    compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette,
+    compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette, rcPatterns,
     dqView, dqIncludeNA, dqIncludeEmpty, dqSort,
     activeMaterialId,
     columnsRaw, domainsRaw, metricType, selectedColumnIds, selectedDomainIds, decompose,
@@ -365,10 +368,11 @@ export default function AnalysisView() {
     staleTime: 30_000,
   })
 
-  // Formatting override for R&C comparison charts
+  // Formatting override for R&C comparison charts — the Appearance section's palette and
+  // *Patterns* (a Canvas embed reads the same two saved keys, `inline-chart-params.ts`).
   const rcFormatting = useMemo<Partial<ChartFormatting>>(
-    () => ({ colorPalette: rcPalette }),
-    [rcPalette],
+    () => comparisonFormatting(rcPalette, rcPatterns),
+    [rcPalette, rcPatterns],
   )
 
   // Domains and columns for color mapping + backward compat
@@ -775,23 +779,18 @@ export default function AnalysisView() {
     return () => clearTimeout(timer)
   }, [activeChartType, hasAnySelection])
 
-  // Comparison test type announcement (screen reader)
+  // Comparison test announcement (screen reader) — a change of test AND a refused test,
+  // through `lib/comparison-announcement.ts` (#1890). No answer yet keeps the last state,
+  // so a reload in between swallows nothing.
   const [compAnnouncement, setCompAnnouncement] = useState('')
-  const prevCompTestType = useRef<string | null>(null)
+  const prevCompTest = useRef<ComparisonTestState | null>(null)
   useEffect(() => {
-    const currentType = comparisonData?.rows[0]?.test?.test_type ?? null
-    if (currentType && prevCompTestType.current !== null && currentType !== prevCompTestType.current) {
-      const labels: Record<string, string> = {
-        independent_t_test: "Welch's t-test",
-        one_way_anova: 'One-way ANOVA',
-        mann_whitney_u: 'Mann-Whitney U test',
-        kruskal_wallis: 'Kruskal-Wallis H test',
-      }
-      // ARIA announcement when comparison test type changes
-      setCompAnnouncement(`Test changed to ${labels[currentType] || currentType}`)
-    }
-    prevCompTestType.current = currentType
-  }, [comparisonData?.rows])
+    const next = comparisonTestState(comparisonData)
+    if (next == null) return
+    const said = comparisonAnnouncement(prevCompTest.current, next)
+    if (said) setCompAnnouncement(said)
+    prevCompTest.current = next
+  }, [comparisonData])
 
   // #1315 — the R&C sub-view a save is ON, or null on Descriptives / Data
   // Quality. ONE derivation feeds the config's R&C keys below AND the row's
@@ -889,6 +888,7 @@ export default function AnalysisView() {
     rc_chart_type: savingComparisons && rcChartType !== 'comparison_table' ? rcChartType : undefined,
     exclude_groups: savingComparisons && excludeGroups.length > 0 ? excludeGroups : undefined,
     rc_palette: savingComparisons && rcPalette !== 'default' ? rcPalette : undefined,
+    rc_patterns: savingComparisons && rcPatterns !== 'off' ? rcPatterns : undefined,
     show_scatter: savingCorrelations && showScatter ? true : undefined,
     show_reg_line: savingCorrelations ? showRegLine : undefined,
     show_jitter: savingCorrelations && showJitter ? true : undefined,
@@ -903,7 +903,7 @@ export default function AnalysisView() {
     crossTabColumnId, crossTabDisplay,
     rcSubView, savingCorrelations, savingComparisons,
     corrType, sigLevels, bonferroniOn, corrCellFormat, corrColors, compareBy, compareBy2, testType, nonparametric, postHocExpanded, rcChartType, showScatter, showRegLine, showJitter,
-    excludeGroups, rcPalette,
+    excludeGroups, rcPalette, rcPatterns,
   ])
 
   // Relevant statistical tests — filter to those matching selected metrics/domains
@@ -1204,6 +1204,8 @@ export default function AnalysisView() {
       else next.delete('excludeGroups')
       if (config.rc_palette && config.rc_palette !== 'default') next.set('rcPalette', config.rc_palette)
       else next.delete('rcPalette')
+      if (toPatternMode(config.rc_patterns) !== 'off') next.set('rcPatterns', toPatternMode(config.rc_patterns))
+      else next.delete('rcPatterns')
       if (config.show_scatter) next.set('showScatter', '1')
       else next.delete('showScatter')
       if (config.show_reg_line === false) next.set('showRegLine', '0')
@@ -1553,6 +1555,7 @@ export default function AnalysisView() {
             nonparametric={nonparametric}
             excludeGroups={excludeGroups}
             rcPalette={rcPalette}
+            rcPatterns={rcPatterns}
             comparisonData={comparisonData}
             analysisColumnsData={analysisColumnsData}
             hasComparisonSelection={hasComparisonSelection}
@@ -1582,7 +1585,9 @@ export default function AnalysisView() {
 
         {/* Main area */}
         <Panel id="main" defaultSize="78" minSize="50">
-          <div className="h-full overflow-y-auto p-4">
+          {/* #1995: `relative` — the chart's `sr-only` caption ("Histogram, 6 bins") is absolutely
+              positioned; unpositioned, this scroller let it lengthen the DOCUMENT (+50 px at 640×360). */}
+          <div className="relative h-full overflow-y-auto p-4">
             {/* #1615 — a selection naming a rating score the viewer cannot see while blind
                 (the picker no longer offers one; a link or a Material still can). One line
                 above every tab, since the score is left out of each. */}
@@ -1597,6 +1602,12 @@ export default function AnalysisView() {
                 {withheldDoorText}
               </p>
             )}
+            {/* #791 / #1890 — the comparison's live region, above the tabs so it is in the page
+                (and stays mounted) where comparisons render: R&C › Comparisons. A live region
+                must exist before its text changes, so it is never mounted conditionally. */}
+            <div role="status" aria-live="polite" className="sr-only" id="comparison-announcements">
+              {compAnnouncement}
+            </div>
             {activeTab === 'rc' ? (
               <CorrelationsComparisonsContent
                 pid={pid}
@@ -1697,13 +1708,12 @@ export default function AnalysisView() {
               These are unrelated facts on independent clocks: the chart's own
               state, and which statistical test the comparison picked. Sharing one
               region meant neither could clear the other, so a stale sentence about
-              one kept sitting beside a live sentence about the other.
+              one kept sitting beside a live sentence about the other. The
+              comparison's region is mounted above the tabs (#1890): here, in the
+              Descriptives branch, it was never in the page where comparisons render.
             */}
             <div role="status" aria-live="polite" className="sr-only" id="chart-announcements">
               {chartAnnouncement}
-            </div>
-            <div role="status" aria-live="polite" className="sr-only" id="comparison-announcements">
-              {compAnnouncement}
             </div>
 
             {/* #786 — chart type changed itself; say why, where the chart is. */}

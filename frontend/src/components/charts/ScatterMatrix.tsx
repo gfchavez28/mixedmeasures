@@ -18,6 +18,16 @@ interface ScatterMatrixProps {
   isLoading?: boolean
 }
 
+/**
+ * The small scatter's *r* (#1930): 9 px, its baseline 12 px from the cell's top — so its line box
+ * ends near 14.7 px. The points start `R_STRIP` below the 8-px padding, at 22 px: clear of the
+ * line box by a 2-px gap, a point's 2-px radius and the jitter's reach above the plot (at most
+ * 2.25 % of its height, under 3 px at the largest, 160-px cell).
+ */
+const R_FONT_SIZE = 9
+const R_BASELINE = 12
+const R_STRIP = 14
+
 const MiniScatter = memo(function MiniScatter({
   pair,
   size,
@@ -33,7 +43,12 @@ const MiniScatter = memo(function MiniScatter({
 }) {
   const handleClick = useCallback(() => onClick(pair), [onClick, pair])
   const padding = 8
-  const inner = size - padding * 2
+  // #1930: the *r* stands in a strip of its own above the points. It was drawn in the plotting
+  // square's top-right corner — where a positive correlation's highest points are (".90" on a
+  // point by 1.7 px in every lower cell). The points now start below the strip.
+  const strip = showRegLine ? R_STRIP : 0
+  const innerW = size - padding * 2
+  const innerH = size - padding * 2 - strip
 
   // Compute ranges
   const xMin = Math.min(...pair.x)
@@ -43,8 +58,8 @@ const MiniScatter = memo(function MiniScatter({
   const xRange = xMax - xMin || 1
   const yRange = yMax - yMin || 1
 
-  const scaleX = (v: number) => padding + ((v - xMin) / xRange) * inner
-  const scaleY = (v: number) => size - padding - ((v - yMin) / yRange) * inner
+  const scaleX = (v: number) => padding + ((v - xMin) / xRange) * innerW
+  const scaleY = (v: number) => size - padding - ((v - yMin) / yRange) * innerH
 
   return (
     <svg
@@ -96,14 +111,14 @@ const MiniScatter = memo(function MiniScatter({
         />
       )}
 
-      {/* R value in corner */}
+      {/* R value, top right, in its strip (#1930) */}
       {showRegLine && (
         <text
           x={size - padding - 2}
-          y={padding + 8}
+          y={R_BASELINE}
           textAnchor="end"
           className="fill-mm-text-muted"
-          fontSize={9}
+          fontSize={R_FONT_SIZE}
           fontFamily="var(--font-mono, monospace)"
         >
           {formatStat(pair.regression.r).replace(/^0/, '').replace(/^-0/, '-')}

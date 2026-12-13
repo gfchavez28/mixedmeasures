@@ -321,6 +321,22 @@ test('every ticket-service call in release.yml goes through scripts/stapler.js, 
   assert.ok(selfTest < code.indexOf('- name: Package & publish'), 'the retry self-test must run before anything is published')
 })
 
+test("the frozen engine's key check and startup restore run on every leg, before packaging (#1935)", () => {
+  // The one step that enters MM_KEY_CHECK and MM_STARTUP_RESTORE inside the frozen bundle. An
+  // `if:` on it would drop a leg (Windows is the one whose console cannot print a non-ASCII line,
+  // #873), and after "Package & publish" a broken bundle would already be on the draft.
+  const name = "- name: Smoke — the frozen engine's key check and startup restore (#1935)"
+  const at = releaseYml.indexOf(name)
+  assert.notEqual(at, -1, 'release.yml no longer runs the frozen-modes check')
+  const step = releaseYml.slice(at)
+  const body = step.slice(0, step.indexOf('\n      - name:', 1))
+  assert.ok(body.includes('python scripts/check_frozen_modes.py "$BIN"'), 'the step no longer runs the check')
+  assert.ok(body.includes('BIN="./dist/mm-backend/mm-backend.exe"'), 'the step no longer names the Windows binary')
+  assert.doesNotMatch(body, /^\s+if:/m, 'the frozen-modes check must run on every leg')
+  assert.ok(at > releaseYml.indexOf('- name: Freeze backend (PyInstaller)'), 'the check must follow the freeze')
+  assert.ok(at < releaseYml.indexOf('- name: Package & publish'), 'the check must run before anything is packaged')
+})
+
 test('the licence-notice check runs on every leg, not only the mac one (#1122)', () => {
   // The step reads the .app on mac and <target>-unpacked elsewhere; an `if:` added to it would
   // silently drop Windows and Linux.

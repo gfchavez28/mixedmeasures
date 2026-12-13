@@ -68,9 +68,96 @@ def _preflight() -> None:
     sys.exit(0)
 
 
+def _key_check() -> None:
+    """MM_KEY_CHECK=1 (#1742): does MM_ENCRYPTION_KEY open the database? Prints ONE line,
+    `MM-KEY-CHECK: <result>`, and exits 0 — no server, no lifespan, no migration.
+
+    The shell runs this with a RECOVERY KEY the researcher chose, before it stores that
+    key (`electron/backend-process.js::checkKeyOpensDatabase`): a wrong key must be
+    refused with nothing written, and a startup on it would run the lifespan's repairs
+    and sweeps first. The result is a word from `KEY_CHECK_RESULTS`, so the line is ASCII
+    (#873). Anything that stops the check before the line (a key that is not 64 hex
+    characters, a missing module) exits without one, and the shell says it could not
+    check the key — never that the key is wrong.
+    """
+    from pathlib import Path
+
+    from app.config import get_settings
+    from app.startup_errors import KEY_CHECK_PREFIX
+
+    settings = get_settings()
+    if not settings.mm_encryption_enabled:
+        print("key check: encryption is not enabled, so there is no key to check",
+              file=sys.stderr, flush=True)
+        sys.exit(2)
+    from app.database import check_database_key
+
+    result = check_database_key(Path(settings.mm_database_path))
+    print(f"{KEY_CHECK_PREFIX}{result}", flush=True)
+    sys.exit(0)
+
+
+def _startup_restore(step: str) -> None:
+    """MM_STARTUP_RESTORE=find|run (#1742, its second half): the crash dialog's *Restore
+    the newest backup*, after a startup refused a database that will not read. Prints
+    ONE line, `MM-RESTORE: <json>`, and exits 0 — no server, no lifespan.
+
+    `find` names the newest backup the dialog may restore (or why there is none);
+    `run` restores the one in `MM_STARTUP_RESTORE_BACKUP` through the running app's own
+    restore (`services/startup_restore.py` says which backups, and why). The JSON is
+    `json.dumps`'s default, so the line is ASCII (#873) whatever the project names hold.
+    Anything that stops the step before the line (a missing module, a bad setting) exits
+    without one, and the shell says the restore could not run — never that it did.
+    """
+    import json
+    from pathlib import Path
+
+    from app.config import get_backup_dir, get_documents_dir, get_media_dir, get_settings
+    from app.startup_errors import STARTUP_RESTORE_PREFIX
+
+    if step == "find":
+        from app.services.startup_restore import find_restore_candidate
+
+        # #1958: the backups a `run` in this dialog refused as unrestorable, by name, each
+        # with its reason (`{"<filename>": "<reason>"}`) — skipped, not chosen again. Only
+        # the shell writes it; anything but that shape is ignored, so `find` still answers.
+        unusable: dict[str, str] = {}
+        try:
+            raw = json.loads(os.environ.get("MM_STARTUP_RESTORE_SKIP") or "{}")
+            if isinstance(raw, dict):
+                unusable = {str(k): str(v) for k, v in raw.items()}
+        except ValueError:
+            print("startup restore: MM_STARTUP_RESTORE_SKIP is not JSON; ignored",
+                  file=sys.stderr, flush=True)
+        result = find_restore_candidate(get_backup_dir(), get_media_dir(), unusable=unusable)
+    elif step == "run":
+        from app.database import SessionLocal
+        from app.services.startup_restore import run_startup_restore
+
+        result = run_startup_restore(
+            os.environ.get("MM_STARTUP_RESTORE_BACKUP", ""),
+            db_path=Path(get_settings().mm_database_path),
+            docs_dir=get_documents_dir(),
+            media_dir=get_media_dir(),
+            backup_dir=get_backup_dir(),
+            session_factory=SessionLocal,
+        )
+    else:
+        print(f"startup restore: unknown step {step!r}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    print(f"{STARTUP_RESTORE_PREFIX}{json.dumps(result)}", flush=True)
+    sys.exit(0)
+
+
 def main() -> None:
     if os.environ.get("MM_PREFLIGHT") == "1":
         _preflight()
+        return
+    if os.environ.get("MM_KEY_CHECK") == "1":
+        _key_check()
+        return
+    if os.environ.get("MM_STARTUP_RESTORE"):
+        _startup_restore(os.environ["MM_STARTUP_RESTORE"])
         return
 
     import uvicorn

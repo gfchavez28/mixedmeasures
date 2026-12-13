@@ -184,4 +184,19 @@ describe('TextCodePanel (Text Coding) — a WINDOW listener', () => {
     keyOn(document.body, 'n')
     expect(screen.getByRole('textbox', { name: 'Search or add codes' })).toHaveFocus()
   })
+
+  // #1940 — MEASURED before the fix (2026-12-10h): on Text Coding with nothing selected,
+  // Ctrl+N moved focus into this search box. `n` is a bare-key shortcut; with Ctrl, Cmd
+  // or Alt the key is the browser's or the app's.
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+    ['Alt', { altKey: true }],
+  ])('%s+n does not jump to the search box, and is left to the browser', (_name, mods) => {
+    renderPanel()
+    const search = screen.getByRole('textbox', { name: 'Search or add codes' })
+    const notCancelled = fireEvent.keyDown(document.body, { key: 'n', ...mods })
+    expect(search).not.toHaveFocus()
+    expect(notCancelled).toBe(true)
+  })
 })

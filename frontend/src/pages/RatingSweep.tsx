@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { ChevronLeft, ChevronRight, Gauge, SkipForward } from 'lucide-react'
 import { toast } from 'sonner'
 
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { Button } from '@/components/ui/button'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
-import { codingApi } from '@/lib/api'
+import { codingApi, codesApi } from '@/lib/api'
+import { listStatus } from '@/lib/list-status'
+import { EMPTY_QUEUE_SENTENCE, emptyQueueReason, type EmptyQueueReason } from '@/lib/rating-queue-empty'
 import { invalidateAfterRating } from '@/lib/coding-cache'
 import type { RatingQueueCodeCount, RatingQueueEntry, RatingQueueResponse } from '@/lib/api/coding'
 import { serverDetailMessage } from '@/lib/api/error-utils'
@@ -84,6 +87,15 @@ export default function RatingSweep() {
   const [cursor, setCursor] = useState(0)
   /** What this session recorded, per entry — the value, or null for skipped. */
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
+
+  // #1905 — the codes list says WHY an empty queue is empty (`emptyQueueReason`).
+  // The workbenches' key, so a visit after coding reads it from the cache.
+  const codesQuery = useQuery({
+    queryKey: ['codes', projectId],
+    queryFn: () => codesApi.list(projectId),
+  })
+  const codesStatus = listStatus(codesQuery)
+  const emptyReason = emptyQueueReason(codesStatus, codesQuery.data?.codes ?? [])
 
   const queryKey = ['rating-queue', projectId, codeFilter] as const
   const { data, isError, error, refetch, isFetching, isStale } = useQuery({
@@ -404,6 +416,8 @@ export default function RatingSweep() {
                                // work is instead of reading as "all done".
                                elsewhere={Math.max(0, allTotal - total)}
                                filtered={codeFilter != null}
+                               reason={emptyReason}
+                               codebookHref={`/projects/${projectId}/analysis/codebook`}
                                onRefetch={loadNextBatch}
                                busy={isFetching}
                                // A skip records its key too, so any key means the
@@ -508,8 +522,10 @@ function FilterChip({
  * filter chip that emptied the list keeps the focus it has.
  */
 function Exhausted({
-  total, elsewhere, filtered, onRefetch, busy, takeFocus,
+  total, elsewhere, filtered, onRefetch, busy, takeFocus, reason, codebookHref,
 }: {
+  /** #1946 (c): where a scale is set. */
+  codebookHref: string
   total: number
   /** Outstanding acts on codes the current filter excludes. */
   elsewhere: number
@@ -517,6 +533,8 @@ function Exhausted({
   onRefetch: () => void
   busy: boolean
   takeFocus: boolean
+  /** #1905 — why the unfiltered queue is empty (`emptyQueueReason`). */
+  reason: EmptyQueueReason
 }) {
   const more = total > 0
   const messageId = useId()
@@ -540,14 +558,18 @@ function Exhausted({
             ? elsewhere > 0
               ? `Nothing left to rate for this code — ${elsewhere} still waiting on other codes.`
               : 'Nothing left to rate for this code.'
-            : 'Every coded passage that has a rating scale has been rated.'}
+            : EMPTY_QUEUE_SENTENCE[reason]}
       </p>
       {!more && !filtered && (
         // The empty state names the precondition, because the commonest reason
         // this list is empty is that no code declares a scale yet — and that is
-        // a different screen (the code's Options menu on a coding surface).
+        // set on another screen. #1946 (c): it says which, and links the one a
+        // researcher defining codes is likeliest to want (the Codebook page's
+        // code panel, #1946 (a)); the Options menu on a coding page is the other.
         <p className="mt-1.5 text-xs text-mm-text-secondary">
-          A code only appears here once it declares a rating scale.
+          A code appears here once it declares a rating scale — set one on the{' '}
+          <Link to={codebookHref} className="text-mm-blue-text underline underline-offset-2">Codebook page</Link>
+          {' '}(select the code), or from a code’s Options menu on a coding page.
         </p>
       )}
       {more && (

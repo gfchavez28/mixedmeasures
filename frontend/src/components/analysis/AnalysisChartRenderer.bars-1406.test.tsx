@@ -30,6 +30,11 @@ vi.mock('@/components/charts/HorizontalBarChart', () => recorder('HorizontalBarC
 vi.mock('@/components/charts/GroupedScalarBarChart', () => recorder('GroupedScalarBarChart'))
 vi.mock('@/components/charts/VerticalBarChart', () => recorder('VerticalBarChart'))
 vi.mock('@/components/charts/SummaryStatsTable', () => recorder('SummaryStatsTable'))
+// The renderer reads the theme (#1918); rendered here with no ThemeProvider.
+vi.mock('@/lib/theme-context', async () => {
+  const { CHART_COLORS } = await import('@/lib/chart-data')
+  return { useChartColors: () => CHART_COLORS }
+})
 vi.mock('@/components/charts/ChartExportWrapper', () => ({
   default: (props: Record<string, unknown> & { children?: ReactNode }) => {
     seen.push({ name: 'ChartExportWrapper', props })

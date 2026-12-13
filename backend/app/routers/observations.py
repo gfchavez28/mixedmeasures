@@ -1146,9 +1146,11 @@ async def create_observation_note(
     # second entity id (the D17 lesson), so this cross-tenant guard is enforced by
     # hand here and pinned by a behavioral test — never trust the sweep for it.
     if data.segment_id is not None:
+        # #1881: and SHOWN — a clip a merge or split hid is no workbench's to note.
         clip = db.query(Segment).filter(
             Segment.id == data.segment_id,
             Segment.observation_id == observation_id,
+            *visible_segment_filter(),
         ).first()
         if not clip:
             raise HTTPException(status_code=404, detail="Clip not found in this observation")

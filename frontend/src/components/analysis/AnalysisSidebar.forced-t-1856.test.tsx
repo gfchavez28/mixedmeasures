@@ -17,7 +17,7 @@ import type { GroupComparisonResponse } from '@/lib/api'
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 2, username: 'Alice' } }) }))
 
 import AnalysisSidebar from './AnalysisSidebar'
-import { T_TEST_MORE_THAN_TWO_GROUPS } from '@/lib/untested-groups'
+import { NONPARAMETRIC_BLOCKS_TEST_TYPE, T_TEST_MORE_THAN_TWO_GROUPS } from '@/lib/untested-groups'
 
 afterEach(cleanup)
 
@@ -115,10 +115,36 @@ describe('#1856 — Welch’s t-test over more than two testable groups', () => 
     expect(welch()).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('the non-parametric switch still disables every test type natively', () => {
+  // #1910 (c): the non-parametric switch is a MODE the researcher chose, its remedy one control
+  // below — so every test type takes the mode arm: focusable, the reason in its name, and
+  // choosing it does nothing. Natively disabled (until 1.9.0) they left the Tab order and the
+  // reason was a hover title on the label's text. A radio acts through `onChange` too (#1856),
+  // so a mutant dropping that check chooses — the click below kills it.
+  it.each([
+    ['auto', 'Auto (t-test / ANOVA)'],
+    ['t_test', "Welch's t-test"],
+    ['anova', 'One-way ANOVA'],
+  ] as const)('with the non-parametric test on, %s is focusable, says why, and cannot be chosen', (_value, label) => {
+    const setUrlParam = renderSidebar({ comparisonData: comparison([5, 4]), nonparametric: true })
+    const radio = screen.getByRole('radio', { name: `${label} — ${NONPARAMETRIC_BLOCKS_TEST_TYPE}` })
+    expect(radio).toHaveAttribute('aria-disabled', 'true')
+    expect(radio).not.toBeDisabled()                 // in the Tab order: the tab stop is the disclosure
+    expect(radio).not.toBeChecked()
+    fireEvent.click(radio)
+    expect(setUrlParam).not.toHaveBeenCalled()
+    expect(radio).not.toBeChecked()
+  })
+
+  it('with the non-parametric test on, the t-test’s own reason gives way to the mode’s', () => {
     renderSidebar({ comparisonData: comparison([5, 4, 6]), nonparametric: true })
-    expect(welch()).toBeDisabled()
-    expect(welch()).toHaveAccessibleName("Welch's t-test")
-    expect(screen.getByRole('radio', { name: 'One-way ANOVA' })).toBeDisabled()
+    expect(welch()).toHaveAccessibleName(`Welch's t-test — ${NONPARAMETRIC_BLOCKS_TEST_TYPE}`)
+  })
+
+  it('positive control: the switch itself stays an ordinary checkbox', () => {
+    const setUrlParam = renderSidebar({ comparisonData: comparison([5, 4]), nonparametric: true })
+    const box = screen.getByRole('checkbox', { name: 'Use non-parametric test' })
+    expect(box).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(box)
+    expect(setUrlParam).toHaveBeenCalledWith('nonparametric', '')
   })
 })

@@ -102,6 +102,8 @@ AREAS: dict[str, tuple[str, ...]] = {
         ".github/workflows/**",         # build-config.test.js reads every workflow file
         "SECURITY.md",                  # key-manager.test.js: no text promises a recovery-key
                                         #   import while none exists (#1120)
+        "frontend/src/lib/backup-history.ts",  # startup-restore.test.js: the crash dialog names a
+                                        #   backup as Backup history's labels do (#1742)
     ),
 }
 

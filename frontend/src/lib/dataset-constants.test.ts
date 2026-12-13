@@ -122,10 +122,18 @@ describe('variableRulesRefusal', () => {
      * one of them, and a missing-values rule was written to a score column from
      * the Variables view (measured live, 2026-09-10).
      */
-    for (const column_type of ['numeric', 'ordinal', 'nominal', 'identifier']) {
+    for (const column_type of ['numeric', 'ordinal', 'nominal']) {
       expect(variableRulesRefusal({ column_type, source: 'managed' }), column_type)
         .toBe('managed')
     }
+  })
+
+  it('#1894 — the participant table\'s ID column is its own arm, not a score', () => {
+    // Managed + the identifier type, the server's rule. The score arm's words
+    // ("recomputed from your coding") are false of a column of participant IDs.
+    expect(variableRulesRefusal({ column_type: 'identifier', source: 'managed' })).toBe('managed_identifier')
+    // An identifier the researcher brought in is still refused by its TYPE.
+    expect(variableRulesRefusal({ column_type: 'identifier', source: 'imported' })).toBe('ineligible_type')
   })
 
   it('does not refuse an IMPORTED or hand-made variable', () => {

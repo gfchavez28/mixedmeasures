@@ -6,11 +6,13 @@ import {
   formatMagnitude,
 
   isUnrated,
+  scaleRange,
   tickValues,
   type Magnitude,
   type MagnitudeScale,
 } from '@/lib/magnitude'
 import { SELECTION_TEXT_FLOOR } from '@/lib/selection'
+import { isBareKey } from '@/lib/keyboard-scope'
 
 /**
  * The rating control for magnitude coding — variant A's "rate at apply" strip (#35).
@@ -190,7 +192,12 @@ export default function MagnitudeStrip({
     // value 7, and a coder typing "7" means seven. A scale whose values are not
     // single digits simply has no digit shortcut — honest, and `isTickable` keeps
     // that case rare.
-    if (e.key.length === 1 && e.key >= '0' && e.key <= '9') {
+    //
+    // ⚠️ A BARE digit only (#1940), as the coding pages' own digits are: Ctrl+0 and
+    // Cmd+0 are the app's zoom reset (`lib/zoom.ts`), and the same press ALSO committed
+    // a rating of 0 here. A modified digit falls to the last line, which leaves modifier
+    // chords alone.
+    if (isBareKey(e) && e.key.length === 1 && e.key >= '0' && e.key <= '9') {
       const asValue = Number(e.key)
       const idx = ticks.indexOf(asValue)
       if (idx >= 0) {
@@ -215,7 +222,9 @@ export default function MagnitudeStrip({
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault()
   }, [tickable, ticks, cursor, commitAt, onSkip, codeName, setCursorAt])
 
-  const rangeLabel = `${formatMagnitude(scale.min)}–${formatMagnitude(scale.max)}`
+  // #1520 (d) / #1985: the ONE range format — `−2 to 2` once a bound is below
+  // zero (`−2–2` read as two dashes, here and in the radiogroup's name).
+  const rangeLabel = scaleRange(scale)
   // #1113: EVERY anchor, each under its own point — the line printed only the
   // two ends, so a middle anchor was declared, saved and never shown.
   const anchors = useMemo(() => anchorLayout(scale, ticks.length), [scale, ticks.length])
@@ -230,7 +239,12 @@ export default function MagnitudeStrip({
       // control, and py-2 here plus py-2 on the mount's wrapper put the anchors
       // line under the status bar. Measured after the trim: 84px, all three
       // lines visible. Widen either and re-measure at that viewport.
-      className={`rounded-lg border border-mm-blue/50 bg-mm-bg px-2.5 py-1.5 ${SELECTION_TEXT_FLOOR}`}
+      // `relative` (#1955): the `sr-only` live region below is absolutely
+      // positioned, and without a positioned ancestor it was placed against the
+      // PAGE — in a scrolled column it lay below the window and lengthened the
+      // document, a second scrollbar (measured: 66 px at 1280×720). #878's rule:
+      // a component that owns an absolute child is its containing block.
+      className={`relative rounded-lg border border-mm-blue/50 bg-mm-bg px-2.5 py-1.5 ${SELECTION_TEXT_FLOOR}`}
       data-testid="magnitude-strip"
     >
       {/*

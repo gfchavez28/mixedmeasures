@@ -26,6 +26,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Code, DocumentDetailResponse, DocumentSegmentResponse } from '@/lib/api'
+import { ApiError } from '@/lib/api/client'
 
 const getDetail = vi.fn()
 const listDocuments = vi.fn()
@@ -604,7 +605,7 @@ describe('#1800 — an undo replayed on another document', () => {
     fireEvent.mouseDown(rows[0], { button: 0 })
     fireEvent.mouseDown(rows[1], { button: 0, shiftKey: true })
     fireEvent.contextMenu(rows[1])
-    fireEvent.click(await screen.findByText('Merge 2 Segments'))
+    fireEvent.click(await screen.findByText('Merge Selected (2 segments)'))  // #1904: was *Merge 2 Segments*
     await waitFor(() => expect(mergeDoc).toHaveBeenCalledWith(1, 5, [51, 52]))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
   }
@@ -634,6 +635,26 @@ describe('#1800 — an undo replayed on another document', () => {
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
     await waitFor(() => expect(unmergeDoc).toHaveBeenCalledWith(1, 5, 99))
     await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
+  })
+})
+
+// 🔴 #1965 — driven 2026-12-13 (the pre-cut `/ux-audit`, P1): from document 6's page a click on
+// a strip opened on document 5 rated 5's passage, and Ctrl+Z wrote NULL over its earlier rating.
+describe('#1965 — an open rating strip on a move to another document', () => {
+  it('closes, so nothing on document 6 rates document 5’s passage', async () => {
+    const SIX = { ...DOC, id: 6, name: 'Other notes', segments: [segment(61, 0, 'Six one.'), segment(62, 1, 'Six two.')] }
+    getDetail.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : DOC))
+    renderWithNav()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[1], { button: 0 })   // 52: Engagement rated 0
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')   // positive control: it opened on 5
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '3' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(setMagnitude).not.toHaveBeenCalled()
   })
 })
 
@@ -906,5 +927,41 @@ describe('#1819 — a note on a paragraph a merge hid selects nothing, and says 
     ;(document.activeElement as HTMLElement | null)?.blur()
     fireEvent.keyDown(window, { key: '2' })
     await waitFor(() => expect(applyCode).toHaveBeenCalledWith(52, 8))
+  })
+})
+
+describe('an address that names no document says so (#1906)', () => {
+  it('an id that is not a number: the sentence and the way back, and nothing is read', async () => {
+    // `Number('1e1')` is 10: the old reader opened document 10 here.
+    renderWorkbench(undefined, '/docs/1e1')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This address does not name a document.')
+    expect(screen.getByRole('link', { name: 'Back to Documents' })).toHaveAttribute('href', '/projects/1/documents')
+    expect(getDetail).not.toHaveBeenCalled()
+  })
+
+  it('a 404: the document is not there, and no Retry is offered', async () => {
+    getDetail.mockRejectedValue(new ApiError(404, { detail: 'Document not found' }, {}))
+    renderWorkbench()
+    expect(await screen.findByRole('alert')).toHaveTextContent('This document could not be found. It may have been deleted.')
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('a Retry that answers 404 lands focus on the main region (its button unmounts)', async () => {
+    getDetail.mockRejectedValueOnce(new Error('network down'))
+      .mockRejectedValue(new ApiError(404, { detail: 'Document not found' }, {}))
+    const main = document.createElement('main')
+    main.id = 'main-content'
+    main.tabIndex = -1
+    document.body.appendChild(main)
+    try {
+      renderWorkbench()
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      retry.focus()
+      fireEvent.click(retry)
+      expect(await screen.findByText('This document could not be found. It may have been deleted.')).toBeInTheDocument()
+      await waitFor(() => expect(document.activeElement).toBe(main))
+    } finally {
+      main.remove()
+    }
   })
 })

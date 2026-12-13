@@ -534,7 +534,7 @@ class TestArchiveEndpoints:
         _fake(backup_dir, "auto_20260101_000000.mmbackup", payload=b"not a zip")
         with pytest.raises(HTTPException) as exc:
             backup_router.backup_validate_local(
-                "auto_20260101_000000.mmbackup", user=_user(db_session)
+                "auto_20260101_000000.mmbackup", user=_user(db_session), db=db_session
             )
         assert exc.value.status_code == 400
 
@@ -546,9 +546,12 @@ class TestArchiveEndpoints:
         wall one step earlier."""
         db = _db(tmp_path / "t.db")
         info = create_backup(db, tmp_path / "docs", tmp_path / "media", backup_dir, "manual")
-        preview = backup_router.backup_validate_local(info.filename, user=_user(db_session))
+        preview = backup_router.backup_validate_local(
+            info.filename, user=_user(db_session), db=db_session,
+        )
         assert preview.manifest.backup_type == "manual"
         assert [p.name for p in preview.manifest.project_summaries] == ["Study"]
+        assert preview.warnings == []  # no one withdrawn here (#1936)
 
 
 class TestRestoreInPlace:
@@ -571,8 +574,8 @@ class TestRestoreInPlace:
 
         def spy(zip_path, *a, **kw):
             called.append(Path(zip_path))
-            from app.schemas.backup import BackupInfo
-            return BackupInfo(
+            from app.schemas.backup import PreRestoreBackupInfo
+            return PreRestoreBackupInfo(
                 filename="pre_restore_20260101_000000.mmbackup",
                 created_at="2026-01-01T00:00:00+00:00", size_bytes=1,
                 backup_type="pre_restore",
@@ -637,6 +640,7 @@ class TestRestoreInPlace:
 class _BackupInfoStub:
     filename = "pre_restore_20260101_000000.mmbackup"
     created_at = "2026-01-01T00:00:00+00:00"
+    database_damaged = False
 
 
 class TestTheUploadCeilingIsNotTheRestoreCeiling:

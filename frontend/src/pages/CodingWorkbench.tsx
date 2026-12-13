@@ -19,7 +19,10 @@ import {
   type Code,
   mediaApi,
   retryUnanswered,
+  isNotFoundAnswer,
 } from '@/lib/api'
+import { parseRouteId } from '@/lib/route-id'
+import { NotFoundState } from '@/components/NotFoundState'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
@@ -94,7 +97,11 @@ export default function CodingWorkbench() {
   const queryClient = useQueryClient()
   const { openCodebook, setBreadcrumbLabel } = useProjectLayout()
   const pid = parseInt(projectId || '0')
-  const cid = parseInt(conversationId || '0')
+  // #1906 — `parseInt` read `/conversations/12abc` as conversation 12. An address
+  // that names none is 0 to the queries below (each gated on `!!cid`) and the page
+  // says so (the not-found arms before render).
+  const parsedConversationId = parseRouteId(conversationId)
+  const cid = parsedConversationId ?? 0
 
   // Coder roster lens (Track J · J1) — attribution badges + visibility filter only in multi-coder mode.
   const { coders, coderMap, multiCoder, multiHumanCoder } = useCoders()
@@ -121,10 +128,17 @@ export default function CodingWorkbench() {
   // route is not keyed, so moving to another kept the old turn selected (out of
   // `useDropHiddenSelection`'s reach: the new list does not know its id) and a
   // chord coded it. Adjusted while rendering, so no render pairs the two.
+  // #35 magnitude — which application awaits a rating (the strip below the transcript; more where
+  // `ratingCode` is derived). Declared here so the source change below can close it.
+  const [ratingTarget, setRatingTarget] = useState<{ segmentId: number; code: Code } | null>(null)
   const [selectionSourceId, setSelectionSourceId] = useState(cid)
   if (selectionSourceId !== cid) {
     setSelectionSourceId(cid)
     setSelectedSegments([])
+    // 🔴 #1965 — an open strip belongs to the conversation it opened on. Kept across a move, a
+    // click rated the OLD conversation's turn from this page, and its undo read the "previous"
+    // rating from THIS page's cache (no such turn → null) and wrote "unrated" over the stored one.
+    setRatingTarget(null)
   }
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(cid, setSelectedSegments)
@@ -223,7 +237,9 @@ export default function CodingWorkbench() {
     enabled: !!pid,
   })
 
-  const { data: conversation, isLoading: conversationLoading, isError: conversationError } = useQuery({
+  const {
+    data: conversation, isLoading: conversationLoading, isError: conversationError, error: conversationFailure,
+  } = useQuery({
     queryKey: ['conversation', pid, cid],
     queryFn: () => conversationsApi.get(pid, cid),
     enabled: !!pid && !!cid,
@@ -930,9 +946,9 @@ export default function CodingWorkbench() {
   )
 
   // ── #35 magnitude: rate at apply (variant A) ────────────────────────────────
-  // Which application is awaiting a rating. Set after a single-segment APPLY of a
-  // code that declares a scale; the strip below the transcript is the surface.
-  const [ratingTarget, setRatingTarget] = useState<{ segmentId: number; code: Code } | null>(null)
+  // Which application is awaiting a rating (`ratingTarget`, declared beside the source-change
+  // reset that closes it, #1965). Set after a single-segment APPLY of a code that declares a
+  // scale; the strip below the transcript is the surface.
   // #1112: the strip shows the LIVE code, so a scale saved while it is open
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
@@ -1881,6 +1897,12 @@ export default function CodingWorkbench() {
   const pendingCategoryName =
     pendingCategoryId !== null ? codes.find(c => c.category_id === pendingCategoryId)?.category_name : null
 
+  // #1906 — decided before the loading line: with no id the query never runs, so
+  // `isLoading` is false and the page fell through to a blank `null`.
+  if (parsedConversationId === null) {
+    return <NotFoundState kind="conversation" reason="address" projectId={pid} />
+  }
+
   if (projectLoading || conversationLoading) {
     return (
       <div className="flex items-center justify-center h-full text-mm-text-muted">
@@ -1889,11 +1911,16 @@ export default function CodingWorkbench() {
     )
   }
 
+  if (isNotFoundAnswer(conversationFailure)) {
+    return <NotFoundState kind="conversation" reason="missing" projectId={pid} />
+  }
+
   if (projectError || conversationError) {
     return (
       <div className="p-8">
         <div role="alert" className="p-4 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 rounded-lg text-sm text-center">
-          Failed to load conversation. It may have been deleted, or there was a network error.
+          {/* #1906: a deleted conversation is the 404 arm above, so this is the other cause. */}
+          Failed to load conversation. There may have been a network error.
         </div>
       </div>
     )
@@ -2574,6 +2601,10 @@ export default function CodingWorkbench() {
           >
             <PageErrorBoundary>
               <NotesPanel
+                // 🔴 #1882 — keyed by the conversation: the page stays mounted across a move, so a
+                // pending "note for this quote" (and a half-typed note, an association in progress)
+                // was kept and sent to the next conversation with this one's quote (a 400).
+                key={cid}
                 ref={notesPanelRef}
                 projectId={pid}
                 conversationId={cid}

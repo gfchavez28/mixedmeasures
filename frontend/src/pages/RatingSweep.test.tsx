@@ -29,11 +29,17 @@ import type { RatingQueueEntry, RatingQueueResponse } from '@/lib/api/coding'
 const getRatingQueue = vi.fn()
 const setMagnitude = vi.fn()
 const setTextMagnitude = vi.fn()
+/** #1905 — the codes list says why an empty queue is empty. */
+const listCodes = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return {
     ...actual,
+    codesApi: {
+      ...actual.codesApi,
+      list: (...a: unknown[]) => listCodes(...a),
+    },
     codingApi: {
       ...actual.codingApi,
       getRatingQueue: (...a: unknown[]) => getRatingQueue(...a),
@@ -90,7 +96,17 @@ function pressInStrip(key: string) {
   fireEvent.keyDown(target as Element, { key, bubbles: true })
 }
 
+/** The two built-in universal codes, and one code of the project's own. */
+const codesList = (own: { magnitude_scale: typeof BIPOLAR | null }[]) => ({
+  codes: [
+    { id: 1, name: 'Unsubstantive/Artifact', is_universal: true, magnitude_scale: null },
+    { id: 2, name: 'Unclear', is_universal: true, magnitude_scale: null },
+    ...own.map((c, i) => ({ id: 7 + i, name: `Code ${i}`, is_universal: false, ...c })),
+  ],
+})
+
 beforeEach(() => {
+  listCodes.mockReset().mockResolvedValue(codesList([{ magnitude_scale: BIPOLAR }]))
   getRatingQueue.mockReset().mockResolvedValue(queue())
   setMagnitude.mockReset().mockResolvedValue({})
   setTextMagnitude.mockReset().mockResolvedValue({})
@@ -401,7 +417,45 @@ describe('RatingSweep — the ends of the queue', () => {
     getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
     renderSweep()
     expect(await screen.findByText(/every coded passage .* has been rated/i)).toBeInTheDocument()
-    expect(screen.getByText(/only appears here once it declares a rating scale/i)).toBeInTheDocument()
+    expect(screen.getByText(/appears here once it declares a rating scale/i)).toBeInTheDocument()
+  })
+
+  it('#1946 (c) — every unfiltered empty state links to where a scale is set', async () => {
+    // no codes · no scale · every scaled passage rated
+    for (const codes of [[], [{ magnitude_scale: null }], [{ magnitude_scale: BIPOLAR }]]) {
+      listCodes.mockResolvedValue(codesList(codes))
+      getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
+      const { unmount } = renderSweep()
+      const link = await screen.findByRole('link', { name: 'Codebook page' })
+      expect(link).toHaveAttribute('href', '/projects/1/analysis/codebook')
+      // …and says the other door, so a researcher on a coding page is not sent away.
+      expect(link.closest('p')).toHaveTextContent(/or from a code’s Options menu on a coding page/)
+      unmount()
+    }
+  })
+
+  it('#1905 — a project with no codes of its own is not told its passages are rated', async () => {
+    listCodes.mockResolvedValue(codesList([]))
+    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
+    renderSweep()
+    expect(await screen.findByText('There are no codes to rate yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/has been rated/i)).toBeNull()
+  })
+
+  it('#1905 — codes with no rating scale are named, with where a scale is set', async () => {
+    listCodes.mockResolvedValue(codesList([{ magnitude_scale: null }]))
+    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
+    renderSweep()
+    expect(await screen.findByText('No code in use declares a rating scale yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/has been rated/i)).toBeNull()
+  })
+
+  it('#1905 — while the codes list cannot be read, it claims only an empty queue', async () => {
+    listCodes.mockRejectedValue(new Error('offline'))
+    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
+    renderSweep()
+    expect(await screen.findByText('Nothing is waiting to be rated.')).toBeInTheDocument()
+    expect(screen.queryByText(/has been rated/i)).toBeNull()
   })
 
   it('a worked-through batch with more waiting offers the next batch', async () => {

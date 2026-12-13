@@ -20,6 +20,7 @@ import {
   PowerOff,
   GripVertical,
   ExternalLink,
+  Gauge,
 } from 'lucide-react'
 import {
   DndContext,
@@ -66,6 +67,10 @@ import {
 } from '@/components/ui/dialog'
 import { CATEGORY_COLORS, ColorSwatchPicker } from '@/components/ColorSwatchPicker'
 import { ColorDotButton } from '@/components/ColorDotButton'
+import MagnitudeScaleDialog from '@/components/MagnitudeScaleDialog'
+import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
+import { SCALE_DOOR_INACTIVE_REASON, offersScaleDoor, scaleDoorProps, scaleDoorVerb } from '@/lib/rating-scale-door'
+import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 
 // ---- DnD helper components ----
 
@@ -197,6 +202,10 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
 
   // Delete category confirmation
   const [deletingCategory, setDeletingCategory] = useState<CodeCategory | null>(null)
+  // #1946 (a): the code whose rating-scale dialog is open. ONE mount, at the
+  // panel's level rather than in each row: a row is a dnd-kit sortable, and a
+  // dialog inside it would deliver its events through that row (#1111's shape).
+  const [scaleCode, setScaleCode] = useState<Code | null>(null)
 
   // ---- Queries ----
   const codesQuery = useQuery({
@@ -818,6 +827,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="text-sm font-medium text-mm-text truncate">{code.name}</span>
+            <MagnitudeScaleMarker scale={code.magnitude_scale} />
             <span className="text-xs text-mm-text-muted tabular-nums flex-shrink-0">
               ({code.usage_count})
             </span>
@@ -872,6 +882,24 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
 
         {/* Actions */}
         <div className="flex items-center gap-0.5 flex-shrink-0 mt-0.5">
+          {/* #1946 (a): a scale can be declared where codes are defined, not only
+              from a coding page's hover-revealed Options menu. The gate and the
+              words: `lib/rating-scale-door.ts`. */}
+          {offersScaleDoor(code) && (() => {
+            const door = scaleDoorProps<HTMLButtonElement>(code, () => setScaleCode(code))
+            return (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`h-6 w-6 ${MODE_DISABLED_CLASS}`}
+                {...door}
+                // Short hover words, as the row's other icon buttons carry.
+                title={code.is_active ? scaleDoorVerb(code) : `${scaleDoorVerb(code)} — ${SCALE_DOOR_INACTIVE_REASON}`}
+              >
+                <Gauge className="h-3 w-3" aria-hidden="true" />
+              </Button>
+            )
+          })()}
           {/* Active/Inactive toggle */}
           <Button
             variant="ghost"
@@ -1393,17 +1421,28 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
           )}
         </div>
 
-        {/* Footer: Open full view link */}
+        {/* Footer: the full page — the same words and place as the Memos
+            slide-out's (#1902 e). */}
         <div className="px-3 py-2 border-t border-mm-border-subtle flex-shrink-0 text-center">
           <button
             className="text-xs text-mm-text-muted hover:text-mm-text underline inline-flex items-center gap-1"
             onClick={() => { onClose(); navigate(`/projects/${projectId}/analysis/codebook`) }}
           >
             <ExternalLink className="w-3 h-3" />
-            Open full view
+            Open full page
           </button>
         </div>
       </div>
+
+      {/* ---- #1946 (a): the rating-scale dialog, mounted only while open ---- */}
+      {scaleCode && (
+        <MagnitudeScaleDialog
+          projectId={projectId}
+          code={scaleCode}
+          open
+          onOpenChange={(open) => { if (!open) setScaleCode(null) }}
+        />
+      )}
 
       {/* ---- Delete category confirmation dialog ---- */}
       <Dialog open={!!deletingCategory} onOpenChange={open => { if (!open) setDeletingCategory(null) }}>

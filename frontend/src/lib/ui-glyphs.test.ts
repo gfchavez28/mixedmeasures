@@ -23,6 +23,25 @@ import { SOURCE_SCAN_TIMEOUT_MS, sourceFiles, srcRel } from '@/test-support/sour
 
 const PICTOGRAPH = /\p{Extended_Pictographic}/gu
 
+/**
+ * #1896 — JSX text and JSX attribute strings DECODE HTML character references, so
+ * `&#128214;` renders as 📖. Read raw, a file holding only the reference has no
+ * pictograph in it, and the Codebook page's empty-state emoji passed this guard
+ * from #967 until #1896. Every file is decoded before either gate reads it; an
+ * entity turns into ONE character, so line numbers do not move.
+ *
+ * ⚠️ Decimal and hex references only. A NAMED reference to a pictograph
+ * (`&hearts;`) is not decoded — none is used in `src/` today (the named ones in
+ * use are quotes, dashes, arrows and letters); the falsifier below pins that as a
+ * stated blind spot.
+ */
+export function decodeCharRefs(text: string): string {
+  return text.replace(/&#(?:[xX]([0-9a-fA-F]+)|(\d+));/g, (ref, hex: string | undefined, dec: string | undefined) => {
+    const cp = hex !== undefined ? parseInt(hex, 16) : Number(dec)
+    return cp <= 0x10ffff ? String.fromCodePoint(cp) : ref
+  })
+}
+
 function isAllowed(ch: string): boolean {
   const cp = ch.codePointAt(0)!
   return cp >= 0x2190 && cp <= 0x21ff
@@ -89,7 +108,7 @@ describe('#409 / #967 — no pictographic character in text the app can render',
     const offenders: string[] = []
     let withPictographs = 0
     for (const abs of files) {
-      const text = readFileSync(abs, 'utf8')
+      const text = decodeCharRefs(readFileSync(abs, 'utf8'))
       if (!hasForbidden(text)) continue
       withPictographs += 1
       if (!mayRender(text)) continue   // only after a comment opener: nothing to parse
@@ -112,6 +131,24 @@ describe('#409 / #967 — no pictographic character in text the app can render',
     expect(renderableOffenders('// ⚠️ a comment marker\n/* 🔴 another */ const x = 1', 'a.ts')).toEqual([])
     expect(renderableOffenders('const a = <span>{/* 🔴 note */}ok</span>', 'a.tsx')).toEqual([])
     expect(renderableOffenders("const title = 'A ↔ B'", 'a.ts')).toEqual([])
+  })
+
+  it('#1896 — a character reference is read as the character it renders', () => {
+    // The shape that hid the Codebook's emoji, decimal and hex.
+    const dec = decodeCharRefs('<span className="text-3xl">&#128214;</span>')
+    expect(hasForbidden(dec)).toBe(true)
+    expect(mayRender(dec)).toBe(true)
+    expect(renderableOffenders(dec, 'a.tsx')).toHaveLength(1)
+    expect(renderableOffenders(decodeCharRefs('<b title="&#x1F4D6;">x</b>'), 'a.tsx')).toHaveLength(1)
+    // Without decoding the reference is invisible — the defect, pinned.
+    expect(hasForbidden('<span>&#128214;</span>')).toBe(false)
+    // An arrow written as a reference stays allowed (`&#8679;` is ⇧, used in src).
+    expect(renderableOffenders(decodeCharRefs('<kbd>&#8679;</kbd>'), 'a.tsx')).toEqual([])
+    // Ordinary references are left alone, and lines do not move.
+    expect(decodeCharRefs('a&#10;b')).toBe('a\nb')
+    expect(decodeCharRefs('x &mdash; y')).toBe('x &mdash; y')
+    // The stated blind spot: a NAMED reference to a pictograph is not decoded.
+    expect(hasForbidden(decodeCharRefs('<span>&hearts;</span>'))).toBe(false)
   })
 
   it('the parse gate passes JSX text and strings through, and skips comment-marker lines', () => {

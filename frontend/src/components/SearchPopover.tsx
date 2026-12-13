@@ -29,6 +29,7 @@ import {
 } from '@/lib/api'
 import { getSpeakerInitials, getInitialsBadgeColors } from '@/lib/conversation-import-utils'
 import { displayCountAfterLocalFilter } from '@/lib/search-display'
+import { highlightParts, searchSnippet } from '@/lib/search-text'
 import {
   canRouteNoteHit,
   canRouteSegmentHit,
@@ -434,50 +435,20 @@ export default function SearchPopover({
     return text.slice(0, maxLength) + '...'
   }
 
-  const highlightMatch = (text: string, searchTerm: string): React.ReactNode => {
-    if (!searchTerm || searchTerm.length < 2) return text
-    const regex = new RegExp(`(${searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
-    const parts = text.split(regex)
-    return parts.map((part, i) => {
-      if (part.toLowerCase() === searchTerm.toLowerCase()) {
-        return (
-          <mark key={i} className="bg-[hsl(var(--mm-green)/0.25)] text-foreground rounded-sm px-0.5">
-            {part}
-          </mark>
-        )
-      }
-      return part
-    })
-  }
+  // #1920: both fold spacing as the server's answer search does, so an answer found
+  // across a line break shows the match and marks it (`lib/search-text.ts`).
+  const highlightMatch = (text: string, searchTerm: string): React.ReactNode =>
+    highlightParts(text, searchTerm).map((part, i) =>
+      part.match ? (
+        <mark key={i} className="bg-[hsl(var(--mm-green)/0.25)] text-foreground rounded-sm px-0.5">
+          {part.text}
+        </mark>
+      ) : (
+        part.text
+      ),
+    )
 
-  const getSnippet = (text: string, searchTerm: string, contextBefore = 35, contextAfter = 70): string => {
-    const lowerText = text.toLowerCase()
-    const lowerTerm = searchTerm.toLowerCase()
-    const matchIndex = lowerText.indexOf(lowerTerm)
-
-    if (matchIndex === -1) {
-      const maxLen = contextBefore + contextAfter
-      if (text.length <= maxLen) return text
-      return text.slice(0, maxLen) + '...'
-    }
-
-    let start = Math.max(0, matchIndex - contextBefore)
-    let end = Math.min(text.length, matchIndex + searchTerm.length + contextAfter)
-
-    if (start > 0) {
-      const spaceIndex = text.indexOf(' ', start)
-      if (spaceIndex !== -1 && spaceIndex < matchIndex) start = spaceIndex + 1
-    }
-    if (end < text.length) {
-      const spaceIndex = text.lastIndexOf(' ', end)
-      if (spaceIndex > matchIndex + searchTerm.length) end = spaceIndex
-    }
-
-    let snippet = text.slice(start, end)
-    if (start > 0) snippet = '...' + snippet
-    if (end < text.length) snippet = snippet + '...'
-    return snippet
-  }
+  const getSnippet = searchSnippet
 
   const closeAndNavigate = useCallback((path: string) => {
     onClose()

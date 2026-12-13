@@ -232,6 +232,14 @@ export const MANAGED_NO_MISSING_VALUES =
   'An empty cell already means “no usable rating”, so it takes no missing values of its own.'
 
 /**
+ * #1894 — the participant table's ID column, in the server's terms (its refusals for
+ * this column, `participant_dataset._IDENTIFIER_REFUSALS`, say the same two facts):
+ * what the column holds, and where an ID is changed.
+ */
+export const MANAGED_IDENTIFIER_NOTE =
+  'This column holds each participant’s ID and is kept in step with the Participants page — change an ID there.'
+
+/**
  * The honest replacement for three editors that could not save.
  *
  * ⚠️ **Each refusal needs its OWN words.** A computed variable is defined by its
@@ -267,6 +275,12 @@ const RULES_UNAVAILABLE = {
       'Its values are scores recomputed from your coding. ' + MANAGED_NO_MISSING_VALUES + ' '
       + 'To recode it, derive a new variable from it — the next refresh would overwrite what a '
       + 'rule wrote into this one.',
+  }),
+  // #1894: the participant table's ID column. The arm above said its values were
+  // "scores recomputed from your coding" — of a column of participant IDs.
+  managed_identifier: () => ({
+    lead: 'Value labels, missing-value rules and recodes apply to variables you collected or entered.',
+    detail: MANAGED_IDENTIFIER_NOTE,
   }),
   ineligible_type: (columnType: string) => ({
     lead: `Value labels, missing-value rules and recodes are not available for ${columnType} variables.`,

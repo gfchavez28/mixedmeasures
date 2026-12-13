@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react'
 import { toast } from 'sonner'
-import { FOCUS_RING } from '@/lib/selection'
+import { FOCUS_RING_TABLE_CELL, SELECTED_TABLE_CELL } from '@/lib/selection'
 import type { DatasetColumn, DatasetValueCell, RecodeDefinitionSummary } from '@/lib/api'
 import { useTheme } from '@/lib/theme-context'
 import { reflectReverseValue } from '@/lib/recode-utils'
@@ -175,6 +175,16 @@ export function binaryEditorOptions(
   return [...labels, ...[1, 0].filter(code => !covered.has(code)).map(String)]
 }
 
+/**
+ * #1991 — a NUMBER editor holding text the browser could not read as a number. Its `value` is
+ * then `""` — indistinguishable from a cell emptied on purpose — so a save would erase the stored
+ * value; `validity.badInput` is the only signal that something was typed.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function numberInputHasBadText(el: Element | null): boolean {
+  return el instanceof HTMLInputElement && el.type === 'number' && el.validity.badInput
+}
+
 /** A string a `type="number"` input can show — HTML's valid floating-point number. */
 const NUMBER_INPUT_VALUE = /^-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?$/
 
@@ -240,17 +250,21 @@ export default function EditableCell({
   const isManual = column.source === 'manual'
   const isComputed = column.source === 'computed'
   const computedTint = isComputed ? ' bg-violet-50/30 dark:bg-violet-950/20' : ''
-  const selectionRing = isSelected && !isEditing ? ' ring-2 ring-ring/50' : ''
   /**
-   * The FOCUS ring, which is a different fact from the selection ring above.
+   * #1992 — the selection ring and the FOCUS ring, two different facts, both
+   * drawn INSIDE the cell. This is a `border-collapse: collapse` table, where
+   * Chrome paints no outset box-shadow on a cell: the old `ring-2 ring-ring/50`
+   * and the shared `FOCUS_RING` were in the computed style and drew nothing, so
+   * neither a click nor the arrow keys showed which cell was current.
    *
-   * `lib/selection.ts` states the rule: selection is the blue tint recipe and
-   * focus stays the green ring, and the two must never be confused. They also
-   * co-occur constantly here, because selection follows focus — so a keyboard
-   * user sees both and a mouse user, whose click focuses without
-   * `:focus-visible`, sees only the selection ring. That is the intended split.
+   * `lib/selection.ts` keeps the roles: selection BLUE, focus GREEN. They are
+   * one cell (selection follows focus), so while the cell has keyboard focus the
+   * green ring replaces the blue; a mouse click focuses without
+   * `:focus-visible` and shows the blue. Both rings carry a surface band inside
+   * them, so they read on the numeric gradient below as well as on a plain cell.
    */
-  const focusRing = ` ${FOCUS_RING}`
+  const selectionRing = isSelected && !isEditing ? ` ${SELECTED_TABLE_CELL}` : ''
+  const focusRing = ` ${FOCUS_RING_TABLE_CELL}`
   const qType = column.column_type
 
   // Initialize edit value when entering edit mode. #1821: the number editor opens on a
@@ -272,7 +286,8 @@ export default function EditableCell({
     }
   }, [isEditing, editSeed])
 
-  const doSave = () => {
+  /** Saves the editor's value; returns false when it refused, so Enter and Tab stay on the cell. */
+  const doSave = (): boolean => {
     // 🔴 #897 — this used to `return` in silence, and that silence is the whole
     // reason the defect lasted: a cell is addressed by its `DatasetValue.id`
     // (`PATCH …/values/{value_id}`, no create), so a row that arrived without
@@ -286,17 +301,28 @@ export default function EditableCell({
         'This cell could not be saved because the record has no entry for this '
         + 'variable yet. Reload the page; if it happens again, please report it.'
       )
-      return
+      return false
+    }
+    // 🔴 #1991 — text a NUMBER input cannot read (`4-2`, `1e400`, a 400-digit integer) reaches
+    // React as `""`, the same value as a cell the researcher emptied on purpose, so it was saved
+    // as null and the stored value was erased — with no message, and a cell edit has no undo
+    // (#1831 a). `validity.badInput` is the browser's own word for "typed, but not a number":
+    // refuse, keep the stored value, say so, and stay on the cell.
+    if (numberInputHasBadText(inputRef.current)) {
+      toast.error(`${columnDisplayLabel(column)} takes a number, so the cell was left as it was.`)
+      onCancel()
+      return false
     }
     // 🔴 #1821 — a number editor opened on a label's CODE, left unchanged, writes NOTHING: the
     // code would make the server store the label's own spelling over a case variant (#1332:
     // stored cells are never rewritten) and log an edit nobody made. It closes as a cancel.
     if (editSeed !== (answer.value_text || '') && editValue === editSeed) {
       onCancel()
-      return
+      return true
     }
     const val = editValue.trim() || null
     onSave(answer.id, val)
+    return true
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -320,8 +346,7 @@ export default function EditableCell({
     if (e.key === 'Enter' && !(e.shiftKey && qType === 'open_text')) {
       e.preventDefault()
       e.stopPropagation()
-      doSave()
-      onEnterNav()
+      if (doSave()) onEnterNav()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
@@ -329,8 +354,7 @@ export default function EditableCell({
     } else if (e.key === 'Tab') {
       e.preventDefault()
       e.stopPropagation()
-      doSave()
-      onTabNav(e.shiftKey ? 'prev' : 'next')
+      if (doSave()) onTabNav(e.shiftKey ? 'prev' : 'next')
     }
   }
 

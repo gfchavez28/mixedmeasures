@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { X, ChevronRight, ChevronDown, ExternalLink, Power, PowerOff, FolderInput, Trash2, StickyNote, Merge, FolderPlus } from 'lucide-react'
+import { X, ChevronRight, ChevronDown, ExternalLink, Power, PowerOff, FolderInput, Trash2, StickyNote, Merge, FolderPlus, Gauge } from 'lucide-react'
 import { toast } from 'sonner'
 import { codesApi, categoriesApi, codeAnalysisApi, memosApi } from '@/lib/api'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
@@ -25,6 +25,11 @@ import { ColorSwatchPicker } from '@/components/ColorSwatchPicker'
 import { ColorDotButton } from '@/components/ColorDotButton'
 import CategoryTreePicker from './CategoryTreePicker'
 import { COLOR_DEFAULT } from '@/lib/codebook-constants'
+import MagnitudeScaleDialog from '@/components/MagnitudeScaleDialog'
+import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
+import { formatMagnitude, scaleRange } from '@/lib/magnitude'
+import { offersScaleDoor, scaleDoorProps, scaleDoorVerb } from '@/lib/rating-scale-door'
+import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 
 interface UndoMoveCode {
   type: 'move-code'
@@ -286,6 +291,8 @@ export default function CodebookPeekPanel({
   const [showMoveTo, setShowMoveTo] = useState(false)
   const [deletingCategory, setDeletingCategory] = useState<CodebookCategoryNode | null>(null)
   const [colorPickerOpen, setColorPickerOpen] = useState(false)
+  // #1946 (a): the selected code's rating-scale dialog.
+  const [scaleOpen, setScaleOpen] = useState(false)
 
   // ── Invalidation ──────────────────────────────────────────────────────
 
@@ -703,6 +710,51 @@ export default function CodebookPeekPanel({
           )}
         </div>
 
+        {/* #1946 (a): the rating scale is declared where the code is defined.
+            Before it the one door was a coding page's Options menu, hidden until
+            its row was hovered. Gate and words: `lib/rating-scale-door.ts`
+            (absent for a universal code, mode-disabled for an inactive one). */}
+        {offersScaleDoor(code) && (
+          <div>
+            <div className="text-[10px] text-mm-text-faint uppercase tracking-wide mb-1">Rating scale</div>
+            {code.magnitude_scale ? (
+              <div className="text-xs text-mm-text">
+                <p>
+                  <span className="tabular-nums">{scaleRange(code.magnitude_scale)}</span>
+                  <span className="text-mm-text-muted"> · steps of {formatMagnitude(code.magnitude_scale.step)}</span>
+                </p>
+                {code.magnitude_scale.anchors.length > 0 && (
+                  <ul className="mt-0.5 space-y-0.5 text-mm-text-secondary">
+                    {code.magnitude_scale.anchors.map(a => (
+                      <li key={a.value} className="truncate" title={a.label}>
+                        <span className="tabular-nums">{formatMagnitude(a.value)}</span> — {a.label}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-mm-text-faint italic">None — coders apply this code without rating it.</p>
+            )}
+            <button
+              type="button"
+              className={`mt-1 flex items-center gap-1.5 text-xs text-mm-blue-text hover:underline ${MODE_DISABLED_CLASS} aria-disabled:no-underline`}
+              {...scaleDoorProps<HTMLButtonElement>(code, () => setScaleOpen(true))}
+            >
+              <Gauge className="w-3 h-3" aria-hidden="true" />
+              {scaleDoorVerb(code)}…
+            </button>
+            {scaleOpen && (
+              <MagnitudeScaleDialog
+                projectId={projectId}
+                code={code}
+                open
+                onOpenChange={setScaleOpen}
+              />
+            )}
+          </div>
+        )}
+
         {/* Sample segments. #1531: while blind they are the viewer's own (above), and the panel says
             so — also when she has none, or the section would vanish under counts that say the code
             is used (#517's rule: a blind-scoped surface labels its scope). */}
@@ -960,6 +1012,7 @@ export default function CodebookPeekPanel({
                   <span className={`truncate text-mm-text ${!code.is_active ? 'opacity-40' : ''}`}>
                     {code.name}
                   </span>
+                  <MagnitudeScaleMarker scale={code.magnitude_scale} />
                   <span className="text-[10px] text-mm-text-faint ml-auto tabular-nums">
                     {code.segment_count}
                   </span>

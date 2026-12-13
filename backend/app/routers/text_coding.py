@@ -38,6 +38,7 @@ from ..services.coding_layers import (
 )
 from ..services.id_set import in_id_set
 from ..services.text_analysis import substantive_text_clause, treat_as_empty_for_project
+from ..services.text_search import text_contains
 from .helpers import (
     _get_project_or_404, coder_scope_filename_suffix, parse_int_list, sanitize_csv_filename,
     TEXT_TYPES,
@@ -314,9 +315,12 @@ def list_texts(
         filters.append(Dataset.id.in_(parsed_dataset_ids))
     if record_id:
         filters.append(DatasetRow.id == record_id)
-    if search:
-        escaped_search = search.replace("%", r"\%").replace("_", r"\_")
-        filters.append(DatasetValue.value_text.ilike(f"%{escaped_search}%", escape="\\"))
+    # #1920: spacing aside — a phrase copied from the table (which draws every
+    # line break, tab and run of spaces as one space) must find its answer. A
+    # search that is all spacing narrows nothing, as an empty box does.
+    search_clause = text_contains(db, DatasetValue.value_text, search) if search else None
+    if search_clause is not None:
+        filters.append(search_clause)
     if hide_empty:
         # #840's shared SQL expression of `is_empty_text` — the SAME predicate
         # the Python `_is_empty` applied here before #844, pinned to it by
@@ -1402,6 +1406,19 @@ async def create_text_note(
     # invisible until the Memos & Notes page printed `N-0` beside it.
     note.sequence_number = next_note_sequence(db, note)
     db.add(note)
+    db.flush()
+
+    # #1895: a note on a survey answer is in the audit trail like any other —
+    # ids only, never its words (a withdrawal cannot reach an audit entry's text).
+    log_action(
+        db,
+        action="created",
+        entity_type="note",
+        entity_id=note.id,
+        user_id=user.id,
+        project_id=project_id,
+        details={"dataset_value_id": data.dataset_value_id},
+    )
     db.commit()
     db.refresh(note)
 
@@ -1477,6 +1494,15 @@ async def update_text_note(
     if data.content is not None:
         note.content = data.content
 
+    log_action(  # #1895 — ids only
+        db,
+        action="updated",
+        entity_type="note",
+        entity_id=note.id,
+        user_id=user.id,
+        project_id=project_id,
+        details={"dataset_value_id": note.dataset_value_id},
+    )
     db.commit()
     db.refresh(note)
     return NoteResponse.model_validate(note)
@@ -1497,6 +1523,14 @@ async def delete_text_note(
     _get_text_value_or_404(db, project_id, note.dataset_value_id, user.id)
 
     note.is_archived = True
+    log_action(  # #1895 — what this door does is archive, as the shared door says it
+        db,
+        action="archived",
+        entity_type="note",
+        entity_id=note_id,
+        user_id=user.id,
+        project_id=project_id,
+    )
     db.commit()
 
     return {"status": "ok", "note_id": note_id}

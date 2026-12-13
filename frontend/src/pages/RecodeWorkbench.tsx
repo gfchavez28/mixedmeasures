@@ -13,6 +13,7 @@ import {
   datasetsApi,
   recodeApi,
   retryUnanswered,
+  isNotFoundAnswer,
   type DatasetColumn,
   type RecodeDefinition,
   type ValueFrequency,
@@ -20,6 +21,8 @@ import {
 } from '@/lib/api'
 import { useListLoad } from '@/hooks/useListLoad'
 import { LoadState } from '@/components/LoadStatus'
+import { NotFoundState } from '@/components/NotFoundState'
+import { parseRouteId } from '@/lib/route-id'
 import { listStatus, type ListLoad } from '@/lib/list-status'
 import { columnDisplayLabel, swapNameLabelValues } from '@/lib/dataset-column-label'
 import RederiveDependentsDialog from '@/components/RederiveDependentsDialog'
@@ -76,6 +79,7 @@ import type {
   ComputedColumnUpdate,
 } from '@/lib/api/datasets'
 import DatasetTabs from '@/components/DatasetTabs'
+import { DatasetSummary } from '@/components/DatasetSummary'
 import VariablePropertiesGrid from '@/components/VariablePropertiesGrid'
 import ColumnDictionaryEditor from '@/components/ColumnDictionaryEditor'
 import { ColumnFormDialog } from '@/components/ColumnFormDialog'
@@ -1332,7 +1336,12 @@ export default function RecodeWorkbench() {
   const { projectId, datasetId } = useParams<{ projectId: string; datasetId: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const pid = parseInt(projectId || '0')
-  const did = parseInt(datasetId || '0')
+  // #1906 — `parseInt` read `/datasets/12abc/variables` as dataset 12; `NaN` from
+  // `/datasets/abc/variables` drew Data/Variables links to `/datasets/NaN` around an
+  // empty list. An address that names none is 0 to the queries below (each gated
+  // on `!!did`), and the page says so before render.
+  const parsedDatasetId = parseRouteId(datasetId)
+  const did = parsedDatasetId ?? 0
   const { setBreadcrumbLabel } = useProjectLayout()
   const navigate = useNavigate()
 
@@ -1429,7 +1438,7 @@ export default function RecodeWorkbench() {
     navigate(dataViewPath(pid, did, { rowId: created.row_id }))
   })
 
-  const { data: dataset } = useQuery({
+  const { data: dataset, error: datasetFailure } = useQuery({
     queryKey: ['dataset', pid, did],
     queryFn: () => datasetsApi.get(pid, did),
     enabled: !!pid && !!did,
@@ -2126,13 +2135,29 @@ export default function RecodeWorkbench() {
     }
   }
 
+  // #1906 — after every hook. The dataset's own read answers 404 for a dataset
+  // that is not there.
+  if (parsedDatasetId === null) {
+    return <NotFoundState kind="dataset" reason="address" projectId={pid} />
+  }
+  if (isNotFoundAnswer(datasetFailure)) {
+    return <NotFoundState kind="dataset" reason="missing" projectId={pid} />
+  }
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Toolbar */}
       <div className="flex items-center gap-3 px-4 py-2 border-b bg-mm-surface flex-shrink-0">
         <DatasetTabs projectId={pid} datasetId={did} variableCount={columnsKnown ? allColumns.length : undefined} />
         <div className="w-px h-4 bg-mm-border-subtle" aria-hidden="true" />
-        {dataset && <span className="text-sm text-mm-text-secondary">{dataset.name}</span>}
+        {/* #1903 — the Data view's summary, not the bare name: the breadcrumb
+            names the dataset on both views now ("‹dataset› · Variables").
+            ⚠️ Code Text stays on the Data view only: this row's budget was
+            measured at 640×360 (`DatasetToolbar.test.ts`), and it is a jump to
+            another workspace, one tab away. */}
+        <div className="flex items-center gap-2 text-sm text-mm-text-secondary min-w-0">
+          {dataset && <DatasetSummary source={dataset.source} records={dataset.row_count} />}
+        </div>
         <div className="flex-grow" />
         {(canUndo || canRedo) && (
           <>
@@ -2399,8 +2424,12 @@ export default function RecodeWorkbench() {
             (`bg-mm-surface`) had to become recessed wells (`bg-mm-bg`), or they
             turn white-on-white — see the saved-rule card. #810 fixed this view's
             TYPE hierarchy and correctly refused to add hue (#480); this is the
-            SURFACE half it did not touch, and it is still not hue. */}
-        <div className="flex-grow overflow-y-auto p-4 bg-mm-surface">
+            SURFACE half it did not touch, and it is still not hue.
+            🔴 #1995: `relative` — the pane holds `sr-only` captions (the mapping table's, its
+            *Actions* heading), absolutely positioned; with no positioned ancestor they sat at their
+            unscrolled place below the window and lengthened the DOCUMENT, so End or a wheel at the
+            pane's end scrolled the whole window into blank grey (586 px at 1366×768 on Math_Anxiety). */}
+        <div className="relative flex-grow overflow-y-auto p-4 bg-mm-surface">
           {!selectedColumn ? (
             <div className="text-center text-mm-text-muted mt-12">
               {/* #1762 (DW-10) — over an empty table this pointed at a list with nothing

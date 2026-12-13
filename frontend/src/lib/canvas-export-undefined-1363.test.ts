@@ -22,7 +22,7 @@ vi.mock('@/lib/api', () => ({
 import { metricsApi } from '@/lib/api'
 import { fetchChartTables } from './canvas-export'
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 
 function themeWithChart(config: Record<string, unknown>): CanvasTheme[] {
   return [{ id: 1, content: { type: 'doc', content: [{ type: 'chart-embed', attrs: { materialId: 1, config: JSON.stringify(config) } }] } } as unknown as CanvasTheme]

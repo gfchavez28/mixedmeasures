@@ -170,6 +170,31 @@ def test_the_people_are_linked_as_the_example_says(opened):
     assert roles == {"Principal": 8, "Teacher": 22}, roles
 
 
+def test_every_linked_column_shows_on_variable_groups(opened):
+    """#1993 — Variable Groups draws an equivalence group only as a row of a VARIABLE group, and
+    leaves every column linked to one out of *Unassigned*. The 1.8 example's two groups (School
+    over three datasets, Teacher_ID over two) sat in none, so the first project a new user opens
+    hid five columns from that page, and the Data view's *Open School in crosswalk* landed on
+    nothing. The build script puts both in *Linking variables*; this holds the shipped file to it.
+    And no scale score over identifiers: the import's backfill asks the crosswalk door's #350
+    question (`test_import_nonnumeric_group_score_1993.py`)."""
+    inst, _me, result = opened
+    pid = result["project_id"]
+    linked = inst.rows(
+        "SELECT c.column_name FROM dataset_columns c JOIN datasets d ON d.id = c.dataset_id "
+        "WHERE d.project_id = :pid AND c.equivalence_group_id IS NOT NULL", pid=pid)
+    assert len(linked) == 5, "the example's School ×3 and Teacher_ID ×2 — the premise"
+    hidden = inst.rows(
+        "SELECT d.name, c.column_text FROM dataset_columns c JOIN datasets d ON d.id = c.dataset_id "
+        "WHERE d.project_id = :pid AND c.equivalence_group_id IS NOT NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM analysis_domain_members m JOIN analysis_domains a ON a.id = m.domain_id "
+        "  WHERE a.project_id = :pid AND m.member_type = 'column' AND m.member_id = c.id)", pid=pid)
+    assert hidden == [], f"linked columns in no variable group are hidden from Variable Groups: {hidden}"
+    scores = inst.rows(
+        "SELECT name FROM metric_definitions WHERE project_id = :pid AND metric_type = 'domain_aggregate'", pid=pid)
+    assert scores == [], f"a scale score over identifiers: {scores}"
+
+
 def _display(inst: Install, pid: int) -> dict:
     [(content,)] = inst.rows(
         "SELECT t.content FROM canvas_themes t JOIN canvases c ON c.id = t.canvas_id "

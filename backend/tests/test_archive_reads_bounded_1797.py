@@ -237,6 +237,94 @@ def test_the_proof_accepts_every_part_of_a_real_office_file(tmp_path):
         assert all(asafe._stream_ends_at(blob, i) for i in zf.infolist())
 
 
+# ── #1879: both directions of "ends at exactly its declared size" ────────────
+
+
+def _one_part(payload: bytes, name: str = "word/document.xml") -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(name, payload)
+    return out.getvalue()
+
+
+def _raw_deflate_part(stream: bytes, payload: bytes, name: str = "word/document.xml") -> bytes:
+    """A ZIP whose one DEFLATE member's raw stream is ``stream``, declaring ``payload``'s
+    size and CRC — `zipfile` cannot write a stream of our choosing, so the member is
+    written STORED and its headers are patched to say DEFLATE."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(name, stream)
+    blob = bytearray(out.getvalue())
+    i = blob.find(b"PK\x03\x04")
+    struct.pack_into("<H", blob, i + 8, zipfile.ZIP_DEFLATED)
+    j = blob.find(b"PK\x01\x02")
+    struct.pack_into("<H", blob, j + 10, zipfile.ZIP_DEFLATED)
+    return bytes(_lie_about(blob, name.encode(), declared=len(payload),
+                            crc=zlib.crc32(payload)))
+
+
+@pytest.mark.parametrize("size", [2**20 + 8, 2 * 2**20 + 8, 3 * 2**20 + 40])
+def test_an_honest_part_just_past_a_mib_boundary_is_proven(size):
+    """#1879: the last capped step can consume the last input while zlib still HOLDS
+    output, so the stream's end is reached only by asking again with no input. These
+    sizes were refused before the drain (the audit: 421 of 3,606 sizes within ±300
+    bytes of 1, 2 and 3 MiB) — the researcher was told an honest file was damaged."""
+    blob = _one_part(b"\0" * size)
+    info = zipfile.ZipFile(io.BytesIO(blob)).infolist()[0]
+    assert info.file_size == size
+    assert asafe._stream_ends_at(blob, info)
+    assert asafe.oversized_part(blob, limit=asafe.MAX_WORD_PART_BYTES) is None
+
+
+def test_a_part_that_declares_more_than_it_holds_is_refused():
+    """The other direction of ``produced == file_size``: a header OVERSTATING its part
+    (the audit's surviving mutant M7, ``produced <= file_size``, accepted this)."""
+    payload = b"<w:document>" + b"x" * 5000 + b"</w:document>"
+    blob = bytes(_lie_about(bytearray(_one_part(payload)), b"word/document.xml",
+                            declared=len(payload) + 1000))
+    info = zipfile.ZipFile(io.BytesIO(blob)).infolist()[0]
+    assert info.file_size == len(payload) + 1000, "precondition: the header overstates"
+    assert not asafe._stream_ends_at(blob, info)
+    assert asafe.oversized_part(blob, limit=asafe.MAX_WORD_PART_BYTES) == (
+        "word/document.xml", asafe.UNREADABLE_PART)
+
+
+def test_a_stream_cut_short_is_refused():
+    """A truncated stream never reaches its end, and the drain must not pretend it did."""
+    payload = bytes(range(256)) * 4000
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    stream = comp.compress(payload) + comp.flush()
+    blob = _raw_deflate_part(stream[: len(stream) // 2], payload)
+    info = zipfile.ZipFile(io.BytesIO(blob)).infolist()[0]
+    assert not asafe._stream_ends_at(blob, info)
+
+
+def test_a_stream_holding_every_byte_but_no_end_is_refused():
+    """Every declared byte is there but the final block never comes (a SYNC flush, not
+    a FINISH): ``produced == file_size`` alone would accept it — ``eof`` is the half
+    that refuses."""
+    payload = b"<w:document>" + b"y" * 5000 + b"</w:document>"
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    stream = comp.compress(payload) + comp.flush(zlib.Z_SYNC_FLUSH)
+    probe = zlib.decompressobj(-zlib.MAX_WBITS)
+    assert probe.decompress(stream) == payload and not probe.eof, "precondition"
+    blob = _raw_deflate_part(stream, payload)
+    info = zipfile.ZipFile(io.BytesIO(blob)).infolist()[0]
+    assert (info.file_size, info.compress_type) == (len(payload), zipfile.ZIP_DEFLATED)
+    assert not asafe._stream_ends_at(blob, info)
+
+
+def test_the_raw_member_builder_round_trips_a_whole_stream():
+    """Positive control for ``_raw_deflate_part``: given a stream that DOES end, the
+    proof accepts it — so the two refusals above are about their streams, not the builder."""
+    payload = bytes(range(256)) * 4000
+    comp = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    blob = _raw_deflate_part(comp.compress(payload) + comp.flush(), payload)
+    info = zipfile.ZipFile(io.BytesIO(blob)).infolist()[0]
+    assert zipfile.ZipFile(io.BytesIO(blob)).read(info) == payload
+    assert asafe._stream_ends_at(blob, info)
+
+
 def test_a_workbook_part_compressed_as_bzip2_is_refused():
     blob = _archive({}, big="xl/sharedStrings.xml", method=zipfile.ZIP_BZIP2, lie=False)
     assert asafe.oversized_part(blob, limit=asafe.MAX_WORKBOOK_PART_BYTES) == (

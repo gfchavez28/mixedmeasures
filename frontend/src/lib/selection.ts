@@ -120,3 +120,35 @@ export const SELECTED_BAR = 'ring-2 ring-[hsl(var(--mm-blue))]'
  */
 export const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--mm-green)/0.5)] focus-visible:ring-offset-1'
+
+/**
+ * The selected and the keyboard-focused CELL of a collapsed-border table (#1992).
+ *
+ * 🔴 **Chrome paints no OUTSET box-shadow on a cell of a `border-collapse:
+ * collapse` table** — measured on the Data grid (2026-12-13d): the cell's
+ * computed `box-shadow` held the 2-px ring, nothing was drawn, and with the
+ * table switched to `separate` the same ring appeared. So `ring-2` (outset) and
+ * `FOCUS_RING` above draw NOTHING on such a cell: a keyboard user moving through
+ * the grid could not see where they were (WCAG 2.4.7). Both marks here are
+ * INSET, which paints.
+ *
+ * Two bands, not one: 2 px of the role's FILL colour, then 1 px of
+ * `--mm-surface` inside it. The Data grid's numeric cells carry an inline blue
+ * gradient (`EditableCell.tsx::ordinalBgStyle`, hue 217, 65–95 % light /
+ * 15–40 % dark), and no single blue or green clears 3:1 against every step of
+ * it (`--mm-blue-fill` 1.93 on the darkest light step). Against the surface
+ * band beside it the ring holds everywhere — blue-fill 5.55 light / 5.00 dark,
+ * green-fill 5.65 / 5.48 (`table-cell-rings-1992.test.ts`). An inline
+ * background also beats a tint class (#656), which is why selection here is a
+ * ring and not `SELECTED_CELL`'s tint.
+ *
+ * The roles stay apart: selection BLUE, focus GREEN. They are one cell at a time
+ * (the grid's selection follows focus), so the focus ring REPLACES the selection
+ * ring while the cell has keyboard focus — the `focus-visible:` value comes
+ * later in the stylesheet — and the blue returns when focus leaves the grid. A
+ * mouse click focuses without `:focus-visible`, so it shows the blue.
+ */
+export const SELECTED_TABLE_CELL =
+  'shadow-[inset_0_0_0_2px_hsl(var(--mm-blue-fill)),inset_0_0_0_3px_hsl(var(--mm-surface))]'
+export const FOCUS_RING_TABLE_CELL =
+  'focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_hsl(var(--mm-green-fill)),inset_0_0_0_3px_hsl(var(--mm-surface))]'

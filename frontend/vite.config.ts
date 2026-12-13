@@ -57,6 +57,9 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    // Vitest's own two defaults, plus the real-browser chart check, which runs only under
+    // `vitest.browser.config.ts` (`npm run test:charts`) — jsdom draws no text widths.
+    exclude: ['**/node_modules/**', '**/.git/**', 'src/**/*.browser.test.{ts,tsx}'],
     // Node 25+ shadows jsdom's localStorage with its own, method-less one (#996).
     setupFiles: ['./src/test-support/jsdom-storage.ts'],
   },

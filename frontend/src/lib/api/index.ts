@@ -3,7 +3,7 @@ export { default as api } from './client'
 export { default } from './client'
 export { setCsrfToken, ApiError } from './client'
 export {
-  extractApiError, serverDetailMessage, isServerRefusal, isRequestTimeout, retryUnanswered,
+  extractApiError, serverDetailMessage, isServerRefusal, isNotFoundAnswer, isRequestTimeout, retryUnanswered,
   isUnanswered, writtenReason, saveFailureMessage, SAVE_FAILED_SENTENCE, NO_ANSWER_SENTENCE,
 } from './error-utils'
 

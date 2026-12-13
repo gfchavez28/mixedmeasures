@@ -923,10 +923,13 @@ async def create_document_note(
     """Create a note on a document segment."""
     document = _get_document_or_404(db, project_id, document_id, user.id)
 
-    # Validate segment belongs to this document
+    # Validate segment belongs to this document, and is SHOWN: #1881 — a passage a
+    # merge or split hid is no workbench's to note, as #1805 made the conversation
+    # door refuse (the note would sit on a paragraph no screen shows).
     segment = db.query(Segment).filter(
         Segment.id == data.segment_id,
         Segment.document_id == document_id,
+        *visible_segment_filter(),
     ).first()
     if not segment:
         raise HTTPException(status_code=404, detail="Segment not found in this document")
@@ -943,6 +946,19 @@ async def create_document_note(
     # exported as `N-0`.
     note.sequence_number = next_note_sequence(db, note)
     db.add(note)
+    db.flush()
+
+    # #1895: the conversation and observation doors log a new note; this one did
+    # not, so the audit trail (the provenance question) missed every document note.
+    log_action(
+        db,
+        action="created",
+        entity_type="note",
+        entity_id=note.id,
+        user_id=user.id,
+        project_id=project_id,
+        details={"document_id": document_id, "segment_id": data.segment_id},
+    )
     db.commit()
     db.refresh(note)
 

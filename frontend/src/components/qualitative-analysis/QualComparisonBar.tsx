@@ -11,7 +11,11 @@ import {
 } from 'recharts'
 import type { TooltipContentProps, BarRectangleItem } from 'recharts'
 import { useChartColors } from '@/lib/theme-context'
-import { resolveGroupColors } from '@/lib/chart-data'
+import { outlineProps, resolveGroupFills, swatchSize, type PatternMode } from '@/lib/chart-fills'
+import { chartIsDark } from '@/lib/chart-data'
+import { FillSwatch, PaintSwatch } from '@/components/charts/ChartPatterns'
+import { GroupLegend } from '@/components/charts/GroupLegend'
+import { usePatternPaint } from '@/components/charts/usePatternPaint'
 import { NO_VALUE } from '@/lib/stat-format'
 import { comparisonBarRows, undefinedComparisonGroups } from '@/lib/qual-comparison'
 import { comparisonMethodNote } from '@/lib/comparison-basis'
@@ -24,6 +28,8 @@ import { barClickRow } from '@/components/charts/bar-row-label'
 interface QualComparisonBarProps {
   data: DemographicComparisonResponse
   colorPalette?: string
+  /** The *Patterns* option beside the palette (`comparison_patterns` on a saved chart). */
+  patterns?: PatternMode
   onCodeClick?: (codeId: number) => void
 }
 
@@ -38,10 +44,7 @@ export function ComparisonTooltip({ active, payload, label }: Partial<TooltipCon
         const propVal = entry?.payload?.[`_prop_${entry.name}`] as number | null | undefined
         return (
           <div key={entry.name} className="flex items-center gap-1.5">
-            <span
-              className="w-2 h-2 rounded-sm flex-shrink-0"
-              style={{ backgroundColor: entry.fill }}
-            />
+            <PaintSwatch paint={entry.fill} />
             <span className="text-mm-text-secondary">{entry.name}:</span>
             <span className="font-medium">
               {entry.value}
@@ -59,12 +62,21 @@ export function ComparisonTooltip({ active, payload, label }: Partial<TooltipCon
 export default function QualComparisonBar({
   data,
   colorPalette = 'default',
+  patterns = 'off',
   onCodeClick,
 }: QualComparisonBarProps) {
   const chartTheme = useChartColors()
+  const isDark = chartIsDark(chartTheme)
   const { groups, codes: entries } = data
 
-  const groupColors = useMemo(() => resolveGroupColors(groups, colorPalette), [groups, colorPalette])
+  // D3 (2026-12-08): each group's colour, and its pattern once the colours run out — or, under
+  // the *Patterns* option, from the first group (with colour) or in ink (black and white).
+  const groupFills = useMemo(
+    () => resolveGroupFills(groups, colorPalette, patterns, isDark),
+    [groups, colorPalette, patterns, isDark],
+  )
+  const fillList = useMemo(() => groups.map(g => groupFills[g]), [groups, groupFills])
+  const pat = usePatternPaint(fillList)
 
   const chartData = useMemo(() => comparisonBarRows(entries, groups), [entries, groups])
   const undefinedGroups = useMemo(() => undefinedComparisonGroups(data), [data])
@@ -91,6 +103,7 @@ export default function QualComparisonBar({
           data={chartData}
           margin={{ top: 4, right: 40, bottom: 4, left: 0 }}
         >
+          {pat.defs}
           <CartesianGrid stroke={chartTheme.grid} horizontal={false} />
           <XAxis
             type="number"
@@ -110,35 +123,20 @@ export default function QualComparisonBar({
           <Tooltip content={<ComparisonTooltip />} />
           <Legend
             content={() => (
-              <div style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'center',
-                gap: '12px',
-                fontSize: 11,
-                color: chartTheme.text,
-                paddingTop: 8,
-              }}>
-                {groups.map(g => (
-                  <span key={g} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{
-                      width: 10,
-                      height: 10,
-                      borderRadius: 2,
-                      backgroundColor: groupColors[g],
-                      flexShrink: 0,
-                    }} />
-                    {g}
-                  </span>
-                ))}
-              </div>
+              <GroupLegend
+                fontSize={11}
+                color={chartTheme.text}
+                style={{ paddingTop: 8 }}
+                items={groups.map(g => ({ key: g, swatch: <FillSwatch fill={groupFills[g]} size={swatchSize(patterns, 10)} />, label: g }))}
+              />
             )}
           />
           {groups.map(g => (
             <Bar
               key={g}
               dataKey={g}
-              fill={groupColors[g]}
+              fill={pat.paint(groupFills[g])}
+              {...outlineProps(groupFills[g])}
               barSize={16}
               cursor={onCodeClick ? 'pointer' : undefined}
               onClick={(clicked: BarRectangleItem) => {

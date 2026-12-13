@@ -37,9 +37,47 @@ function Probe({ projectId }: { projectId: number }) {
     projectId,
     searchQuery: '',
     setSearchQuery: () => undefined,
+    ready: true,
   })
   return <div data-testid={`crosswalk-row-eg-42`} />
 }
+
+/** The crosswalk page as it mounts: no rows until its three lists answer, then the grid. */
+function LoadingPage({ ready }: { ready: boolean }) {
+  useCrosswalkNavigation({ projectId: 1, searchQuery: '', setSearchQuery: () => undefined, ready })
+  return ready ? <div data-testid="crosswalk-row-eg-5" /> : <p>Loading…</p>
+}
+
+// 🔴 #1993 — driven 2026-12-13b: the Data view's *Open School in crosswalk* opened
+// `?focusRow=eg:5`, the hook looked 50 ms after mount, before the lists answered, logged
+// "Stale focus target: crosswalk-row-eg-5 not found" and landed nowhere — over a row then on screen.
+describe('#1993 — a `?focusRow=` target waits for the grid', () => {
+  it('lands on the row once the lists answer, and says nothing while they load', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll as unknown as Element['scrollIntoView']
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/?focusRow=eg:5']}><LoadingPage ready={false} /></MemoryRouter>,
+    )
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(warn).not.toHaveBeenCalled()
+    expect(scroll).not.toHaveBeenCalled()
+
+    rerender(<MemoryRouter initialEntries={['/?focusRow=eg:5']}><LoadingPage ready /></MemoryRouter>)
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(scroll).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="crosswalk-row-eg-5"]')).toHaveClass('crosswalk-focus-highlight')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('a row the answered grid does not hold is still reported (once)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    render(<MemoryRouter initialEntries={['/?focusRow=eg:99']}><LoadingPage ready /></MemoryRouter>)
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0][0]).toMatch(/Stale focus target: crosswalk-row-eg-99/)
+  })
+})
 
 describe('useCrosswalkNavigation focus-row resolution', () => {
   it('warns and resolves when legacy ?focusRowId=N is used', () => {

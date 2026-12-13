@@ -9,6 +9,26 @@ export interface BreadcrumbSegment {
   to?: string
 }
 
+/** The sub-view leaves a dataset's trail ends on, under the dataset's own crumb. */
+const DATASET_SUB_VIEWS = new Set(['Variables', 'Append'])
+
+/**
+ * #1903 — the ONE label the compact rail shows: the trail's last crumb, except
+ * that a dataset's sub-view names its dataset too (*"Student Assessments ·
+ * Variables"*). The compact rail shows only the leaf, so the Data view read the
+ * dataset's name while the Variables view read "Variables" alone. Display only:
+ * the trail itself is unchanged, because the scratchpad's context hint reads it
+ * (#1002). `undefined` while the leaf is unresolved (an empty entity label).
+ */
+export function compactLeafLabel(trail: readonly BreadcrumbSegment[]): string | undefined {
+  if (trail.length < 2) return undefined
+  const leaf = trail[trail.length - 1].label
+  if (!leaf) return undefined
+  const parent = trail[trail.length - 2].label
+  if (DATASET_SUB_VIEWS.has(leaf) && parent) return `${parent} · ${leaf}`
+  return leaf
+}
+
 export function deriveBreadcrumbs(pathname: string, projectName: string | undefined, projectId: number): BreadcrumbSegment[] {
   const crumbs: BreadcrumbSegment[] = []
   const base = `/projects/${projectId}`

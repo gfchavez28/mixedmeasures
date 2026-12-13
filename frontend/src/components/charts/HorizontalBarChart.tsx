@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from 'react'
+import { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import {
   ComposedChart,
   Bar,
@@ -12,13 +12,17 @@ import {
   ErrorBar,
   ReferenceLine,
 } from 'recharts'
-import { DISPLAY_PRECISION, mergeFormatting, computeYAxisWidth, wrapLabel, resolveColorPalette, computeLogDomain, formatScalar } from '@/lib/chart-data'
+import { DISPLAY_PRECISION, mergeFormatting, computeYAxisWidth, nameColumnWidth, axisBelowZero, wrapLabel, resolveColorPalette, computeLogDomain, formatScalar } from '@/lib/chart-data'
 import { ciLabel, ciCaveat } from '@/lib/ci-label'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 import { useChartColors } from '@/lib/theme-context'
 import type { BarDatum, ChartFormatting, VariableNMode, SortOrder } from '@/lib/chart-data'
 import { ChartFigure } from './ChartFigure'
-import { barRowLabel } from './bar-row-label'
+import { HiddenValuesNote } from './HiddenValuesNote'
+import { horizontalLabelMargin, sameBarLabelLayout, type BarLabelLayout } from '@/lib/bar-label-layout'
+import { BarLabelLayer } from './BarLabelLayer'
+import { ReferenceLabelLayer } from './ReferenceLabelLayer'
+import { referenceLabelRowsHeight } from '@/lib/reference-label-layout'
 
 interface HorizontalBarChartProps {
   data: BarDatum[]
@@ -103,6 +107,8 @@ export default function HorizontalBarChart({
   }, [isLog, logFiltered])
 
   const chartData = isLog ? logFiltered : sorted
+  // A bar's colour — one source for the bar and the label inside it (#1942).
+  const barFill = (i: number): string => chartData[i]?.color || fallbackPalette[i % fallbackPalette.length]
 
   // Container measurement for data-width mode
   const containerRef = useRef<HTMLElement>(null)
@@ -131,8 +137,8 @@ export default function HorizontalBarChart({
     if (overrideWidth != null) return overrideWidth
     if (chartData.length === 0) return 120
     const longest = Math.max(...chartData.map(d => d.label.length))
-    return Math.min(350, Math.max(120, longest * 7))
-  }, [chartData, overrideWidth])
+    return nameColumnWidth(longest, containerWidth, { min: 120, max: 350 }) // #1924: a share of the chart, names wrap
+  }, [chartData, overrideWidth, containerWidth])
 
   // Max characters per line for label wrapping (approximate: 1 char ≈ 0.6 * fontSize)
   const maxCharsPerLine = useMemo(() => {
@@ -153,10 +159,42 @@ export default function HorizontalBarChart({
     }
     return max > 0 ? Math.ceil(max * 1.05) : undefined  // 5% padding
   }, [chartData, showCI, fmt.xAxisMax, isLog, logDomain])
+  // #1914: a FIXED axis (intervals shown, or a researcher's Max) over a value below zero gets round
+  // ends and round ticks through 0; with neither, recharts' own automatic axis already does.
+  const belowZero = useMemo(() => (isLog || xDomainMax == null ? null : axisBelowZero(
+    chartData.flatMap(d => [d.value, showCI ? d._ciLower : null]),
+    xDomainMax,
+    { min: fmt.xAxisMin, max: fmt.xAxisMax },
+  )), [isLog, xDomainMax, chartData, showCI, fmt.xAxisMin, fmt.xAxisMax])
 
   // Row height increases when labels wrap to multiple lines
   const rowHeight = Math.max(36, Math.max(...chartData.map(d => wrapLabel(d.label, maxCharsPerLine).length)) * (fmt.labelFontSize + 4) + 8)
-  const chartHeight = Math.max(300, chartData.length * rowHeight)
+  // #1931: a reference line's value stands above the plot, on its line, in a row of its own
+  // (`ReferenceLabelLayer`) — recharts drew it above the line's end into a 4-px margin, so the
+  // whole number fell outside the chart. The chart grows by the row; the plot keeps its height.
+  const topMargin = fmt.referenceLine != null ? Math.max(4, Math.ceil(referenceLabelRowsHeight(fmt.dataLabelFontSize, 1))) : 4
+  const chartHeight = Math.max(300, chartData.length * rowHeight) + (topMargin - 4)
+
+  // ── The value labels and their `(n=…)`, laid out by `BarLabelLayer` (Phase 3 step 3, 2026-12-08c) ──
+  // A label outside starts past its CI whisker (the old renderer put it 4 px past the bar, and the
+  // whisker ran through it); a label inside that does not fit is hidden and counted, where
+  // `width > 40` hid it silently. The `(n=…)` rides after its value as one run.
+  const labelMode = fmt.dataLabels === 'none' ? 'none' : fmt.dataLabels === 'inside' ? 'inside' : 'outside'
+  const formatValue = (v: number) => `${formatScalar(v)}${suffix}`
+  const nNotes = chartData.map(entry =>
+    showVariableN !== 'off' && entry.n != null && !(showVariableN === 'differing' && entry.n === chartN) ? `(n=${entry.n})` : null)
+  const [labelLayout, setLabelLayout] = useState<BarLabelLayout | null>(null)
+  const onLabelLayout = useCallback((next: BarLabelLayout) => {
+    setLabelLayout(prev => (sameBarLabelLayout(prev, next) ? prev : next))
+  }, [])
+  // Room on the right for the widest run outside (never less than the margin it always had).
+  const rightMargin = horizontalLabelMargin(
+    chartData.flatMap((d, i) => (d.value == null ? [] : [{
+      value: labelMode === 'outside' ? formatValue(d.value) : '',
+      note: nNotes[i],
+    }])),
+    fmt.dataLabelFontSize, 500, labelMode === 'none' ? 40 : 70,
+  )
 
   if (chartData.length === 0) return null
 
@@ -164,7 +202,7 @@ export default function HorizontalBarChart({
     <ComposedChart
       layout="vertical"
       data={chartData}
-      margin={{ top: 4, right: fmt.dataLabels === 'none' ? 40 : 70, bottom: 4, left: 0 }}
+      margin={{ top: topMargin, right: rightMargin, bottom: 4, left: 0 }}
       // #1734: never shorter than the rows need. Every label is drawn now
       // (`interval={0}`), so a caller's fixed height below the row rule — the
       // chart export's 36 px a bar — would overlap labels that wrap.
@@ -177,7 +215,8 @@ export default function HorizontalBarChart({
         axisLine={{ stroke: colors.axis }}
         tickLine={{ stroke: colors.axis }}
         tickFormatter={(v: number) => `${v}${suffix}`}
-        domain={xDomainMax != null || xDomainMin != null ? [xDomainMin ?? 0, xDomainMax ?? 'auto'] : undefined}
+        domain={belowZero ? belowZero.domain : xDomainMax != null || xDomainMin != null ? [xDomainMin ?? 0, xDomainMax ?? 'auto'] : undefined}
+        ticks={belowZero?.ticks}
         {...(isLog && logDomain ? { scale: 'log', allowDataOverflow: true } : {})}
       />
       <YAxis
@@ -241,7 +280,6 @@ export default function HorizontalBarChart({
           stroke={colors.reference}
           strokeDasharray="4 3"
           strokeWidth={1.5}
-          label={{ value: String(fmt.referenceLine), fontSize: fmt.dataLabelFontSize, fill: colors.textMuted, position: 'top' }}
         />
       )}
       <Bar
@@ -249,80 +287,11 @@ export default function HorizontalBarChart({
         radius={[0, 2, 2, 0]}
         barSize={fmt.barSize}
         isAnimationActive={isAnimationActive}
-        // #1314: the label (and its `(n=…)`) reads its own row — never `chartData[index]`
-        // (bar-row-label.ts). Rendered even with data labels off, for the `(n=…)`.
-        label={barRowLabel<(typeof chartData)[number]>((entry, { x, y, width, height }) => {
-          const showDataLabel = fmt.dataLabels !== 'none'
-          const showN = showVariableN !== 'off' && entry.n != null && !(showVariableN === 'differing' && entry.n === chartN)
-
-          if (!showDataLabel && !showN) return null
-
-          const barEnd = x + width
-          const cy = y + height / 2
-
-          if (fmt.dataLabels === 'inside') {
-            // Data label inside bar, question N outside
-            return (
-              <g aria-hidden="true">
-                {showDataLabel && width > 40 && (
-                  <text
-                    x={barEnd - 6}
-                    y={cy + 4}
-                    textAnchor="end"
-                    fill="#fff"
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                  >
-                    {formatScalar(entry.value)}{entry.value == null ? '' : suffix}
-                  </text>
-                )}
-                {showN && (
-                  <text
-                    x={barEnd + 4}
-                    y={cy + 4}
-                    fill={colors.textMuted}
-                    style={{ fontSize: fmt.dataLabelFontSize }}
-                  >
-                    (n={entry.n})
-                  </text>
-                )}
-              </g>
-            )
-          }
-
-          // Outside (default) or none — data label right of bar, question N after
-          const dataLabelText = showDataLabel ? `${formatScalar(entry.value)}${entry.value == null ? '' : suffix}` : ''
-          const dataLabelWidth = showDataLabel ? dataLabelText.length * fmt.dataLabelFontSize * 0.6 + 4 : 0
-
-          return (
-            <g aria-hidden="true">
-              {showDataLabel && (
-                <text
-                  x={barEnd + 4}
-                  y={cy + 4}
-                  fill={colors.text}
-                  style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                >
-                  {dataLabelText}
-                </text>
-              )}
-              {showN && (
-                <text
-                  x={barEnd + 4 + dataLabelWidth}
-                  y={cy + 4}
-                  fill={colors.textMuted}
-                  style={{ fontSize: fmt.dataLabelFontSize }}
-                >
-                  (n={entry.n})
-                </text>
-              )}
-            </g>
-          )
-        })}
       >
         {chartData.map((entry, i) => (
           <Cell
             key={entry.label}
-            fill={entry.color || fallbackPalette[i % fallbackPalette.length]}
+            fill={barFill(i)}
           />
         ))}
         {showCI && (
@@ -345,6 +314,27 @@ export default function HorizontalBarChart({
           isAnimationActive={false}
         />
       )}
+      {/* Every value label and its `(n=…)` at once, past the bar's whisker (Phase 3 step 3).
+          Reads its rows from `chartData` by position — never recharts' label `index` (#1314). */}
+      <BarLabelLayer
+        bars="horizontal"
+        categories={chartData.map(d => d.label)}
+        series={[chartData.map(d => d.value)]}
+        barSize={fmt.barSize}
+        mode={labelMode}
+        fontSize={fmt.dataLabelFontSize}
+        fontWeight={500}
+        color={colors.text}
+        insideFill={(_, i) => barFill(i)}
+        format={formatValue}
+        whiskers={[chartData.map(d => (d.errorRange && d.value != null ? [d.value - d.errorRange[0], d.value + d.errorRange[1]] as const : null))]}
+        notes={[nNotes]}
+        noteColor={colors.textMuted}
+        onLayout={onLabelLayout}
+      />
+      {fmt.referenceLine != null && (
+        <ReferenceLabelLayer lines={[{ x: fmt.referenceLine, text: String(fmt.referenceLine) }]} fontSize={fmt.dataLabelFontSize} fill={colors.textMuted} />
+      )}
     </ComposedChart>
   )
 
@@ -360,6 +350,7 @@ export default function HorizontalBarChart({
           {barChart}
         </ResponsiveContainer>
       )}
+      {labelLayout && <HiddenValuesNote shown={labelLayout.shown} total={labelLayout.total} />}
       {isLog && (
         <div className="text-[11px] text-mm-text-faint mt-1 text-right">Log scale</div>
       )}

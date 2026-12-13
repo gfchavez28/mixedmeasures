@@ -162,7 +162,7 @@ describe('#1412 — the frequency table', () => {
   })
 })
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const theme = (config: Record<string, unknown>) =>
   [{ id: 1, content: { type: 'doc', content: [{ type: 'chart-embed', attrs: { materialId: 1, config: JSON.stringify(config) } }] } } as unknown as CanvasTheme]
 const mdRows = (md: string) => md.split('\n').slice(2).map(l => l.split('|').slice(1, -1).map(c => c.trim()))

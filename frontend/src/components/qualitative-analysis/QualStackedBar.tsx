@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   BarChart,
   Bar,
@@ -6,8 +6,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
-  LabelList,
   ResponsiveContainer,
 } from 'recharts'
 import type { TooltipContentProps, BarRectangleItem } from 'recharts'
@@ -20,6 +18,14 @@ import { shapeQualStackedBarData, codedShareAxis } from './qual-chart-data'
 import { UniversalChartNote } from './UniversalChartNote'
 import { ChartFigure } from '@/components/charts/ChartFigure'
 import { barClickRow } from '@/components/charts/bar-row-label'
+import { HiddenValuesNote } from '@/components/charts/HiddenValuesNote'
+import { GroupLegend } from '@/components/charts/GroupLegend'
+import { StackedBarLabelLayer } from '@/components/charts/StackedBarLabelLayer'
+import { sameBarLabelLayout, type BarLabelLayout } from '@/lib/bar-label-layout'
+import { insideLabelPaint } from '@/lib/chart-fills'
+
+/** The segments' thickness. */
+const BAR_SIZE = 20
 
 interface QualStackedBarProps {
   data: SourceFrequenciesResponse
@@ -111,6 +117,30 @@ export default function QualStackedBar({
     return Math.min(220, Math.max(100, longest * 7))
   }, [chartData])
 
+  // ── The segment labels, laid out by `StackedBarLabelLayer` (Phase 3 step 3, part 2, 2026-12-08d) ──
+  // `<LabelList position="center">` drew every label whatever its width, across its neighbours; a
+  // label that does not fit its segment is now hidden and COUNTED under the chart. Drawn only
+  // when *Inside* is chosen, as before; a zero segment is not drawn, so it has none.
+  const labelSeries = useMemo(
+    () => segmentLabels.map(seg => chartData.map(r => r[seg] as number | null | undefined)),
+    [segmentLabels, chartData],
+  )
+  const labelTexts = useMemo(() => segmentLabels.map(seg => chartData.map(r => {
+    if (dataLabels !== 'inside') return null
+    const n = Number(r[seg])
+    return valueMode !== 'count' ? `${(n * 100).toFixed(0)}%` : String(n)
+  })), [segmentLabels, chartData, dataLabels, valueMode])
+  // Each segment's label black or white, whichever reads on its code's colour (#1942: it was
+  // always white, and a code's colour is the researcher's choice — a pale one washed it out).
+  const labelPaint = useMemo(
+    () => segmentLabels.map(l => insideLabelPaint({ color: colors[l], pattern: null })),
+    [segmentLabels, colors],
+  )
+  const [labelLayout, setLabelLayout] = useState<BarLabelLayout | null>(null)
+  const onLabelLayout = useCallback((next: BarLabelLayout) => {
+    setLabelLayout(prev => (sameBarLabelLayout(prev, next) ? prev : next))
+  }, [])
+
   if (chartData.length === 0 || segmentLabels.length === 0) {
     return (
       <div className="text-center py-16 text-mm-text-muted">
@@ -149,39 +179,13 @@ export default function QualStackedBar({
             tickLine={false}
           />
           <Tooltip content={<CustomTooltip />} />
-          <Legend
-            content={() => (
-              <div style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'center',
-                gap: '12px',
-                fontSize: 11,
-                color: chartTheme.text,
-                paddingTop: 8,
-              }}>
-                {segmentLabels.map(label => (
-                  <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{
-                      width: 10,
-                      height: 10,
-                      borderRadius: 2,
-                      backgroundColor: colors[label],
-                      flexShrink: 0,
-                    }} />
-                    {label.length > 24 ? label.slice(0, 21) + '\u2026' : label}
-                  </span>
-                ))}
-              </div>
-            )}
-          />
           {segmentLabels.map(label => (
             <Bar
               key={label}
               dataKey={label}
               stackId="stack"
               fill={colors[label]}
-              barSize={20}
+              barSize={BAR_SIZE}
               isAnimationActive={false}
               cursor={onBarClick ? 'pointer' : undefined}
               onClick={(clicked: BarRectangleItem) => {
@@ -190,23 +194,33 @@ export default function QualStackedBar({
                 const id = barClickRow<ChartDataRow>(clicked)?._id as number | undefined
                 if (onBarClick && id != null) onBarClick(id)
               }}
-            >
-              {dataLabels === 'inside' && (
-                <LabelList
-                  dataKey={label}
-                  position="center"
-                  style={{ fontSize: dataFontSize ?? 10, fill: '#fff', fontWeight: 500 }}
-                  formatter={(v: unknown) => {
-                    const n = Number(v)
-                    if (!n) return ''
-                    return valueMode !== 'count' ? `${(n * 100).toFixed(0)}%` : String(n)
-                  }}
-                />
-              )}
-            </Bar>
+            />
           ))}
+          <StackedBarLabelLayer
+            categories={chartData.map(d => String(d.label))}
+            series={labelSeries}
+            texts={labelTexts}
+            barSize={BAR_SIZE}
+            fontSize={dataFontSize ?? 10}
+            paint={labelPaint}
+            onLayout={onLabelLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
+      {/* #1916 (a): the legend is drawn BELOW the plot, not inside its fixed height. As recharts'
+          <Legend> it took its rows from the chart's height, so at a 640 window its 32 codes left 15
+          sources about 60 px — 3-px bars, their names printed one on the next. It wraps (#1889 d). */}
+      <GroupLegend
+        className="pt-2"
+        fontSize={11}
+        color={chartTheme.text}
+        items={segmentLabels.map(label => ({
+          key: label,
+          swatch: <span style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: colors[label], flexShrink: 0 }} />,
+          label: label.length > 24 ? label.slice(0, 21) + '…' : label,
+        }))}
+      />
+      {labelLayout && <HiddenValuesNote shown={labelLayout.shown} total={labelLayout.total} />}
       <UniversalChartNote leftOut={leftOut} />
     </ChartFigure>
   )

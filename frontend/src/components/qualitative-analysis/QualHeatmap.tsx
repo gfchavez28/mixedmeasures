@@ -104,7 +104,7 @@ export default function QualHeatmap({
 
   return (
     <div>
-      <div className="overflow-x-auto">
+      <div data-scrollable-table="" className="overflow-x-auto">
         <table className="w-full" style={{ borderCollapse: 'collapse', tableLayout: columnLabels.length <= 15 ? 'fixed' : undefined, fontSize: dataFontSize ?? 12 }} aria-label={`Qualitative heatmap showing ${getValueModeLabel(valueMode).toLowerCase()} by ${orientation === 'sources-rows' ? 'source' : 'code'}`}>
           <thead>
             <tr>

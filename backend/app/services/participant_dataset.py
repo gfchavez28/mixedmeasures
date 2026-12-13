@@ -237,6 +237,7 @@ MANAGED_COLUMN_ACTIONS = (
 #: Shown verbatim, and each names what the researcher CAN do instead — the same
 #: standard the row-set refusals are held to. All four say *this column is
 #: derived*, because that is the one fact that makes the refusal make sense.
+#: These are a SCORE column's; the identifier column has its own (#1894, below).
 _COLUMN_REFUSALS: dict[str, str] = {
     ACTION_CHANGE_TYPE: (
         "This variable is maintained by the tool — its values are recomputed "
@@ -263,6 +264,36 @@ _COLUMN_REFUSALS: dict[str, str] = {
     ),
 }
 
+# #1894 — the participant table's IDENTIFIER column is `source == "managed"` too,
+# and every sentence above is about a SCORE ("recomputed from your coding",
+# "computed scores", "no usable rating") — false of a column of participant IDs.
+# It is told apart by the rule `_identifier_column` and the sync use (managed +
+# the identifier type); its sentences say what it is and where an ID is changed.
+# The keys must stay `_COLUMN_REFUSALS`' keys (`test_managed_identifier_copy_1894.py`).
+_IDENTIFIER_LEAD = (
+    "This column is maintained by the tool: it holds each participant’s ID, "
+    "kept in step with the Participants page"
+)
+_IDENTIFIER_REFUSALS: dict[str, str] = {
+    ACTION_CHANGE_TYPE: (
+        _IDENTIFIER_LEAD + ", so its type is part of what it is. Add a variable "
+        "of your own if you need one of a different type."
+    ),
+    ACTION_VALUE_LABELS: (
+        _IDENTIFIER_LEAD + ", so there is nothing to label. Change an ID on the "
+        "Participants page."
+    ),
+    ACTION_MISSING_VALUES: (
+        _IDENTIFIER_LEAD + ", so every record has one. Change an ID on the "
+        "Participants page."
+    ),
+    ACTION_RECODE: (
+        _IDENTIFIER_LEAD + ", so a rule applied to it would be overwritten by "
+        "the next refresh. Derive a new variable from it instead — the derived "
+        "one is yours to recode."
+    ),
+}
+
 
 def managed_column_refusal(column: DatasetColumn | None, action: str) -> str | None:
     """The sentence refusing ``action`` on ``column``, or None to allow it.
@@ -286,6 +317,8 @@ def managed_column_refusal(column: DatasetColumn | None, action: str) -> str | N
         )
     if column is None or column.source != MANAGED_COLUMN_SOURCE:
         return None
+    if column.column_type == ColumnType.IDENTIFIER:
+        return _IDENTIFIER_REFUSALS[action]
     return _COLUMN_REFUSALS[action]
 
 

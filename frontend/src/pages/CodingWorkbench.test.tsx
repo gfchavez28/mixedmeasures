@@ -18,6 +18,7 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/lib/theme-context'
 import type { Code, Conversation, Segment } from '@/lib/api'
+import { ApiError } from '@/lib/api/client'
 
 const getConversation = vi.fn()
 const listConversations = vi.fn()
@@ -1092,6 +1093,52 @@ describe('#1766 — a selection holds only the segments the filters show', () =>
     await waitFor(() => expect(document.getElementById('segment-51')).toHaveAttribute('aria-selected', 'true'))
   })
 
+  // 🔴 #1965 — the 12-12f audit's probe (`R5/fe/probes/strip-across-move.probe.test.tsx`), turned
+  // round: an open strip stayed on conversation 10's page, a tick rated conversation 9's turn
+  // (`setMagnitude(52, 7, 3)`), and its undo read "previous" from 10's cache — null — erasing the 6.
+  it('#1965: an open rating strip closes on a move to another conversation, so nothing there rates the old turn', async () => {
+    const CONV10 = { ...CONVERSATION, id: 10, name: 'Interview 10' }
+    const rated6 = segment(52, 1, 'The second turn.', {
+      applied_codes: [7],
+      applied_code_details: [{ code_id: 7, user_id: 1, attribution: null, is_universal: false, magnitude: 6, magnitude_conflict: null }],
+    })
+    getConversation.mockImplementation(async (_p: number, id: number) => (id === 10 ? CONV10 : CONVERSATION))
+    listConversations.mockResolvedValue([CONVERSATION, CONV10])
+    listSegments.mockImplementation(async (cid: number) => (cid === 10
+      ? { segments: [segment(61, 0, 'Ten one.', { conversation_id: 10 }), segment(62, 1, 'Ten two.', { conversation_id: 10 })],
+          total: 2, coded_count: 0, participant_total: 2, participant_coded: 0 }
+      : { segments: [SEGMENTS[0], rated6], total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 }))
+    renderWithNav()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[1], { button: 0 })   // turn 52, rated 6
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')   // positive control: the strip opened on 9
+    fireEvent.click(screen.getByText('go-to-10'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: '3' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('#1965 control: on the conversation it opened on, the strip stays and its undo restores the earlier rating', async () => {
+    const rated6 = segment(52, 1, 'The second turn.', {
+      applied_codes: [7],
+      applied_code_details: [{ code_id: 7, user_id: 1, attribution: null, is_universal: false, magnitude: 6, magnitude_conflict: null }],
+    })
+    listSegments.mockResolvedValue({ segments: [SEGMENTS[0], rated6], total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 })
+    renderWithNav()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[1], { button: 0 })
+    fireEvent.keyDown(window, { key: 'r' })
+    const strip = await screen.findByTestId('magnitude-strip')
+    fireEvent.click(within(strip).getByRole('radio', { name: '3' }))
+    await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(52, 7, 3))
+    setMagnitude.mockClear()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(52, 7, 6))
+  })
+
   it('a link to a turn a filter hides clears that filter, so the turn is shown and selected — not dropped', async () => {
     const twoSpeakers = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' }]
     listSegments.mockResolvedValue({ ...quotedPage, segments: twoSpeakers })
@@ -1261,5 +1308,30 @@ describe('#1841 (b) — a ?segment= link to a turn a merge hid says so', () => {
     })
     await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
     expect(info).not.toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, expect.anything())
+  })
+})
+
+describe('an address that names no conversation says so (#1906)', () => {
+  it('an id that is not a number: the sentence and the way back, and nothing is read', async () => {
+    // `parseInt` read this as conversation 12 and opened it.
+    renderWorkbench(undefined, '/projects/1/conversations/12abc')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This address does not name a conversation.')
+    expect(screen.getByRole('link', { name: 'Back to Conversations' })).toHaveAttribute('href', '/projects/1/conversations')
+    expect(getConversation).not.toHaveBeenCalled()
+  })
+
+  it('a 404: the conversation is not there, and no Retry is offered', async () => {
+    getConversation.mockRejectedValue(new ApiError(404, { detail: 'Conversation not found' }, {}))
+    renderWorkbench()
+    expect(await screen.findByRole('alert')).toHaveTextContent('This conversation could not be found. It may have been deleted.')
+    expect(screen.getByRole('link', { name: 'Back to Conversations' })).toBeInTheDocument()
+    expect(screen.queryByText(/Failed to load conversation/)).toBeNull()
+  })
+
+  it('any other failure keeps its own message (the positive control)', async () => {
+    getConversation.mockRejectedValue(new ApiError(500, {}, {}))
+    renderWorkbench()
+    expect(await screen.findByText(/Failed to load conversation/)).toBeInTheDocument()
+    expect(screen.queryByText(/could not be found/)).toBeNull()
   })
 })

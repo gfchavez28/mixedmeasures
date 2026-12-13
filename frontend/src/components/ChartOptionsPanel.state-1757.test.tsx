@@ -217,3 +217,40 @@ describe('#1757 — the other rows, each in its cannot-act state beside its acti
     expect(onGrouping2Change).toHaveBeenCalledWith(9)
   })
 })
+
+describe('the *Patterns* option (2026-12-08) — beside the palette, where a legend keys groups by colour', () => {
+  const grouped = { groupingColumnId: 7, demographics: [demo(7, 'school')] }
+  /** The palette and Patterns sit in the Appearance section, closed at first. */
+  const renderAppearance = (over: Partial<Props>) => { renderPanel(over); open(/^Appearance/) }
+
+  it('a grouped chart offers it, and choosing one sets `formatting.patterns`', () => {
+    const onFormattingChange = vi.fn()
+    renderAppearance({ chartType: 'vertical_bar', metricType: 'mean', variableCount: 2, ...grouped, onFormattingChange })
+    const trigger = screen.getByRole('combobox', { name: 'Patterns' })
+    expect(trigger).toHaveTextContent('Off')
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'Black and white' }))
+    expect(onFormattingChange).toHaveBeenCalledWith({ patterns: 'bw' })
+  })
+
+  it('positive control’s opposite: an ungrouped chart of one colour does not offer it (the palette stays)', () => {
+    renderAppearance({ chartType: 'vertical_bar', metricType: 'mean', variableCount: 2 })
+    expect(screen.getByRole('combobox', { name: 'Color palette' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Patterns' })).not.toBeInTheDocument()
+  })
+
+  it('a stacked bar offers it ungrouped — its answers are keyed by colour', () => {
+    renderAppearance({ chartType: 'stacked_bar' })
+    expect(screen.getByRole('combobox', { name: 'Patterns' })).toBeInTheDocument()
+  })
+
+  it('a dumbbell greys out With color, and says why on the trigger while it is the value', () => {
+    renderAppearance({ chartType: 'dumbbell', metricType: 'mean', variableCount: 2, ...grouped, formatting: { ...DEFAULT_FORMATTING, patterns: 'color' } })
+    const trigger = screen.getByRole('combobox', { name: 'Patterns' })
+    expect(trigger).toHaveAccessibleName('Patterns')
+    expect(trigger).toHaveAccessibleDescription(/draws nothing different on a dumbbell/)
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    const withColor = screen.getAllByRole('option').find(o => /With color/.test(o.textContent ?? ''))
+    expect(withColor).toHaveAttribute('aria-disabled', 'true')
+  })
+})

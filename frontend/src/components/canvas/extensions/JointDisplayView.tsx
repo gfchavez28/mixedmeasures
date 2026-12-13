@@ -165,7 +165,10 @@ export default function JointDisplayView({ node, updateAttributes, deleteNode, s
   }, [setViewKept, displayKey, stateScope])
   const openDialog = useDisplayDialogs()
 
-  const lens = useMemo(() => ({ blind: withholding, self, machineCoderIds }), [withholding, self, machineCoderIds])
+  const selfName = user?.username ?? null
+  const lens = useMemo(
+    () => ({ blind: withholding, self, machineCoderIds, selfName }), [withholding, self, machineCoderIds, selfName],
+  )
   const anyOpenBindsResult = display.rows.some(r => open.has(r.key) && r.result_material_ids.some(id => id != null))
   const results = useDisplayResults(pid, display, lens, view === 'report' || anyOpenBindsResult)
   // Joint display slice 2, round 2 (r5-8): the Report view's note counts each row's cases that

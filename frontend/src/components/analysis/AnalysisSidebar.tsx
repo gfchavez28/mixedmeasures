@@ -44,9 +44,11 @@ import {
   HEATMAP_LABELS,
   PALETTE_LABELS,
   COLOR_PALETTES,
+  compareValueLabels,
   type CategoryOrder,
   type ChartType,
   type ChartFormatting,
+  type PatternMode,
   type SortOrder,
   type LabelMode,
   type GroupOrganization,
@@ -70,6 +72,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { OptionsAccordion, AccordionSection, useAccordionState } from '@/components/analysis/OptionsAccordion'
+import { DUMBBELL_WITH_COLOR_NOTE, DUMBBELL_WITH_COLOR_SENTENCE, PatternsSelect } from '@/components/charts/PatternsSelect'
 import SegmentedControl from '@/components/ui/segmented-control'
 import SendToCanvasMenu from '@/components/canvas/SendToCanvasMenu'
 import { comparisonGroupChips } from '@/lib/comparison-chips'
@@ -81,7 +84,7 @@ import {
 } from '@/lib/grouping-scope'
 import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import { describeUndefined } from '@/lib/stat-format'
-import { tTestBlockedReason } from '@/lib/untested-groups'
+import { NONPARAMETRIC_BLOCKS_TEST_TYPE, tTestBlockedReason } from '@/lib/untested-groups'
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -299,6 +302,8 @@ export interface AnalysisSidebarProps {
   nonparametric: boolean
   excludeGroups: string[]
   rcPalette: string
+  /** The *Patterns* option beside the palette (`rcPatterns` in the URL, `rc_patterns` saved). */
+  rcPatterns: PatternMode
   comparisonData: GroupComparisonResponse | undefined
   analysisColumnsData: AnalysisColumnsResponse | undefined
   hasComparisonSelection: boolean
@@ -319,6 +324,9 @@ export interface AnalysisSidebarProps {
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
+
+/** No groups yet (one array, so the list's memo does not re-run on every render). */
+const NO_GROUPS: string[] = []
 
 export default function AnalysisSidebar(props: AnalysisSidebarProps) {
   // #901: four chart-option triggers were captioned by a bare <div>, which names
@@ -353,7 +361,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     onHiddenGroupValuesChange, onGroupOrganizationChange, onProportionConfigChange,
     rcView, rcChartType, corrType, sigLevelsRaw, bonferroniOn, corrMatrixData,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
-    compareBy, compareBy2, testType, nonparametric, excludeGroups, rcPalette,
+    compareBy, compareBy2, testType, nonparametric, excludeGroups, rcPalette, rcPatterns,
     comparisonData, analysisColumnsData, hasComparisonSelection, hasRcSelection,
     dqView, dqIncludeNA, dqIncludeEmpty, dqSort,
     dqColumnIds, dqIsMultiDataset, dqHasNumericVars,
@@ -499,15 +507,51 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     })
   }, [])
 
+  /**
+   * #1910 (a) / #1893 — two things this panel reads from the comparison are HELD from its last
+   * answer while a new one loads (the query has no placeholder, so a changed key reads
+   * `undefined` until it answers). One mechanism, two keys — each holds only while what DECIDES
+   * it is unchanged:
+   * - the *Exclude Groups* list (the answer's groups ∪ what was excluded then): held across an
+   *   exclusion change, so re-including a school keeps its checkbox mounted and focused (it
+   *   unmounted, and focus fell to `<body>`); dropped when the grouping or the variables change.
+   * - *Welch's t-test*'s verdict (#1856): held across a test-type or Q–Q change only — never
+   *   across an exclusion or the non-parametric switch, since excluding groups is the remedy that
+   *   changes it. It was offered for a moment after every uncached change ("no rows yet" read as
+   *   "no claim").
+   * Nothing else on the panel reads the held answer. RatingSweep's #1467 pattern (state set during render), not `placeholderData`
+   * (`list-load-state.md` §1: the table would show the previous key's numbers).
+   */
+  const groupsKey = JSON.stringify([pid, compareBy, compareBy2, rcColumnIds, rcDomainIds])
+  const verdictKey = JSON.stringify([groupsKey, [...excludeGroups].sort(), nonparametric])
+  const [heldComparison, setHeldComparison] = useState<{
+    answer: GroupComparisonResponse; groupsKey: string; verdictKey: string; groups: string[]; verdict: string | null
+  } | null>(null)
+  if (comparisonData && heldComparison?.answer !== comparisonData) {
+    setHeldComparison({
+      answer: comparisonData, groupsKey, verdictKey,
+      groups: [...new Set([...comparisonData.groups, ...excludeGroups])],
+      verdict: tTestBlockedReason(comparisonData.rows),
+    })
+  }
+  const answeredGroups = comparisonData?.groups
+    ?? (heldComparison?.groupsKey === groupsKey ? heldComparison.groups : NO_GROUPS)
+
   // All available groups: union of current response + excluded values (so excluded checkboxes stay visible)
+  // #1944 — in the comparison table's order: `compareValueLabels` is the client's copy of the
+  // server's `order_value_labels` (#406), so grades read 9, 10, 11, 12 here as they do in the
+  // table beside it. A bare `.sort()` compared them as text (10, 11, 12, 9), and an excluded
+  // group, which the answer no longer holds, has to be placed by the same rule.
   const allComparisonGroups = useMemo(() => {
-    const groups = new Set(comparisonData?.groups ?? [])
+    const groups = new Set(answeredGroups)
     for (const g of excludeGroups) groups.add(g)
-    return [...groups].sort()
-  }, [comparisonData?.groups, excludeGroups])
+    return [...groups].sort(compareValueLabels)
+  }, [answeredGroups, excludeGroups])
 
   // #1856 — why *Welch's t-test* is not offered (no row could run it), or null.
-  const tTestBlocked = useMemo(() => tTestBlockedReason(comparisonData?.rows), [comparisonData?.rows])
+  const tTestBlocked = comparisonData
+    ? tTestBlockedReason(comparisonData.rows)
+    : (heldComparison?.verdictKey === verdictKey ? heldComparison.verdict : null)
 
   // #827 — the datasets whose rows this comparison is built from. A grouping
   // column outside them contributes nothing, whatever the participant links say
@@ -542,8 +586,10 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
         recording the negative). A scrollable region needs to be focusable only
         when it holds no focusable content; this column is nothing but controls,
         so a keyboard user reaches everything by Tab and the browser scrolls it
-        into view. Adding one would buy nothing and cost a tab stop. */
-    <div className="h-full bg-mm-surface border-r flex flex-col overflow-y-auto">
+        into view. Adding one would buy nothing and cost a tab stop.
+        #1995: `relative`, so an absolutely positioned control inside (an icon, an `sr-only`
+        status) stays in this column instead of lengthening the DOCUMENT below the window. */
+    <div className="relative h-full bg-mm-surface border-r flex flex-col overflow-y-auto">
       {/* Section 1: Palette */}
       <div className={`border-b shrink-0 ${materialsOpen ? 'max-h-[200px]' : ''}`}>
         <button
@@ -1111,8 +1157,10 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                 {/* Exclude Groups */}
                 {compareBy && allComparisonGroups.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] text-mm-text-muted">Exclude Groups</div>
-                    <div className="space-y-1 max-h-[200px] overflow-y-auto">
+                    {/* #1910 (b): the boxes are named by group alone and CHECKED means excluded,
+                        so the caption names their group (a terse name is fine inside a labelled one). */}
+                    <div id={`${selectId}-exclude-groups`} className="text-[11px] text-mm-text-muted">Exclude Groups</div>
+                    <div role="group" aria-labelledby={`${selectId}-exclude-groups`} className="space-y-1 max-h-[200px] overflow-y-auto">
                       {allComparisonGroups.map(g => {
                         const isExcluded = excludeGroups.includes(g)
                         return (
@@ -1138,7 +1186,10 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
 
                 {/* Test Type */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-mm-text-muted">Test Type</div>
+                  <div id={`${selectId}-test-type`} className="text-[11px] text-mm-text-muted">Test Type</div>
+                  {/* #1910 (b): the three radios are one choice, named by its caption. The
+                      non-parametric switch below is not one of them, so it stays outside. */}
+                  <div role="radiogroup" aria-labelledby={`${selectId}-test-type`} className="space-y-1.5">
                   {([
                     { value: 'auto', label: 'Auto (t-test / ANOVA)' },
                     { value: 't_test', label: "Welch's t-test" },
@@ -1151,17 +1202,22 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                     // `onChange`, which React fires from the click event even when the
                     // helper's guard prevents its default — so `onChange` checks the
                     // same reason itself (mutation-proven: without it the radio chose).
-                    const blockedReason = opt.value === 't_test' && !nonparametric ? tTestBlocked : null
+                    // #1910 (c): *Use non-parametric test* is a MODE the researcher chose,
+                    // with its remedy one control below, so it takes the same arm on all
+                    // three (focusable, the reason in the name) — natively disabled, they
+                    // left the Tab order and the reason sat only in a hover title.
+                    const blockedReason = nonparametric
+                      ? NONPARAMETRIC_BLOCKS_TEST_TYPE
+                      : opt.value === 't_test' ? tTestBlocked : null
                     const radio = modeDisabledProps<HTMLInputElement>({
                       label: opt.label,
                       blockedReason,
-                      unavailable: nonparametric,
                       onActivate: () => {},
                     })
                     return (
                       <label
                         key={opt.value}
-                        className={`flex items-center gap-1.5 text-xs cursor-pointer ${nonparametric || blockedReason ? 'text-mm-text-faint cursor-not-allowed' : 'text-mm-text'}`}
+                        className={`flex items-center gap-1.5 text-xs cursor-pointer ${blockedReason ? 'text-mm-text-faint cursor-not-allowed' : 'text-mm-text'}`}
                       >
                         <input
                           type="radio"
@@ -1174,7 +1230,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                         />
                         <span
                           title={nonparametric
-                            ? 'Disabled when non-parametric is active'
+                            ? 'Unavailable while the non-parametric test is on'
                             : blockedReason ? describeUndefined('more_than_two_groups') ?? undefined : undefined}
                         >
                           {opt.label}
@@ -1182,6 +1238,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                       </label>
                     )
                   })}
+                  </div>
                   <div className="border-t border-mm-border-subtle pt-1.5 mt-1.5">
                     <label className="flex items-center gap-1.5 text-xs text-mm-text cursor-pointer">
                       <input
@@ -1198,8 +1255,8 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               </AccordionSection>
 
               {/* #1757 AQ-18: the Table reads no palette — only the dumbbell, box, Q–Q
-                  and grouped-bar outputs are drawn in one — and the palette is this
-                  section's only row, so the section goes with it. */}
+                  and grouped-bar outputs are drawn in one — and this section holds only
+                  the palette and *Patterns* (which needs a palette), so it goes with them. */}
               {rcChartType !== 'comparison_table' && (
               <AccordionSection
                 name="appearance"
@@ -1225,6 +1282,23 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                     </SelectContent>
                   </Select>
                 </div>
+                {/* The *Patterns* option (2026-12-08): where a legend keys the groups by colour —
+                    the grouped bars and the dumbbell. The box and Q–Q plots draw one colour. */}
+                {(rcChartType === 'comparison_grouped_bar' || rcChartType === 'comparison_dumbbell') && (
+                  <div className="space-y-1.5 mt-2">
+                    <label htmlFor={`${selectId}-patterns`} className="text-[11px] text-mm-text-muted cursor-pointer block">Patterns</label>
+                    <PatternsSelect
+                      triggerId={`${selectId}-patterns`}
+                      value={rcPatterns}
+                      onChange={mode => setUrlParam('rcPatterns', mode === 'off' ? '' : mode)}
+                      withColorUnavailable={rcChartType === 'comparison_dumbbell' ? DUMBBELL_WITH_COLOR_NOTE : null}
+                      describedBy={rcChartType === 'comparison_dumbbell' && rcPatterns === 'color' ? `${selectId}-patterns-note` : undefined}
+                    />
+                    {rcChartType === 'comparison_dumbbell' && rcPatterns === 'color' && (
+                      <span id={`${selectId}-patterns-note`} className="sr-only">{DUMBBELL_WITH_COLOR_SENTENCE}</span>
+                    )}
+                  </div>
+                )}
               </AccordionSection>
               )}
               <AccordionSection

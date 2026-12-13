@@ -5,6 +5,8 @@
  * export pipeline) — keeps Fast Refresh working for the component file.
  */
 import { toComparisonChartType, type ComparisonChartType } from '@/lib/comparison-chart-types'
+import { comparisonFormatting, toPatternMode, type PatternMode } from '@/lib/chart-fills'
+import type { ChartFormatting } from '@/lib/chart-data'
 import type {
   QuickComputeRequest,
   GroupingMode,
@@ -196,6 +198,8 @@ export interface QualComputeParams {
   showProportion: boolean
   cooccurrencePreset: string
   comparisonPalette: string
+  /** The *Patterns* option beside it (`comparison_patterns`, stored only when on; absent = Off). */
+  comparisonPatterns: PatternMode
   showEffectSize: boolean
   /**
    * #1758 (AL-4) — does a co-occurrence embed count only its saved `code_ids`? TRUE only for a
@@ -285,6 +289,7 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
     showProportion: content.show_proportion === true,
     cooccurrencePreset: (content.cooccurrence_preset as string) ?? 'green',
     comparisonPalette: (content.comparison_palette as string) ?? 'default',
+    comparisonPatterns: toPatternMode(content.comparison_patterns),
     // Defaults TRUE in the view (`showEffect` param defaults to '1') and is
     // always written — but an older config may predate the key, so absent must
     // mean shown, not hidden.
@@ -776,6 +781,12 @@ export interface ComparisonEmbedParams {
     include_qq?: boolean
   } | null
   chartType: ComparisonChartType
+  /**
+   * The palette and *Patterns* the comparison was saved with (`rc_palette` / `rc_patterns`),
+   * laid over the embed's formatting. The embed drew the DESCRIPTIVE `formatting`'s palette
+   * until #1919 — a comparison saved in Warm drew the default colours on the Canvas.
+   */
+  formatting: Pick<ChartFormatting, 'colorPalette' | 'patterns'>
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
   nonparametric: boolean
   postHocExpanded: boolean
@@ -872,6 +883,7 @@ export function extractComparisonParams(
       }
       : null,
     chartType,
+    formatting: comparisonFormatting(content.rc_palette, content.rc_patterns),
     sigLevels: sig ?? { show_05: true, show_01: true, show_001: true },
     nonparametric,
     postHocExpanded: content.post_hoc_expanded === true,

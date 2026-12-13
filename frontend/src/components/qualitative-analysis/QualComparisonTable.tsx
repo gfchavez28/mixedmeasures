@@ -213,7 +213,7 @@ export default function QualComparisonTable({
         </div>
       )}
       <QualComparisonUndefinedNote groups={undefinedGroups} />
-      <div className="overflow-x-auto border rounded-lg">
+      <div data-scrollable-table="" className="overflow-x-auto border rounded-lg">
         <table className="w-full text-xs" style={{ borderCollapse: 'collapse' }}>
           <caption className="sr-only">
             Code frequencies compared across demographic groups.

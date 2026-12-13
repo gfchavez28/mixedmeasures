@@ -87,6 +87,10 @@ export interface RestorePreview {
    * members at preview (`media/{project}/{owner}/original.*`) — true for every
    * backup ever written, where the manifest's `media_file_count` counts files. */
   recording_count: number
+  /** #1989 — #1936's withdrawal sentence (the same text as `warnings[0]` when there is one),
+   * so "Restore complete" can say it again: the restore replaces the record that named them.
+   * Absent from a server before 1.9.0. */
+  withdrawal_warning?: string | null
 }
 
 /**
@@ -130,6 +134,10 @@ export interface RestoreResult {
   pre_restore_backup: string
   /** ISO 8601 with an explicit UTC offset. */
   pre_restore_taken_at: string
+  /** #1741: the data the restore replaced was already DAMAGED, so that backup holds
+   * the damaged file as it was — kept so nothing was thrown away, but it cannot be
+   * restored. The screen must not then call it the way back. */
+  pre_restore_database_damaged: boolean
 }
 
 /** Which in-place import a safety copy precedes. `merge_or_overwrite` is a copy

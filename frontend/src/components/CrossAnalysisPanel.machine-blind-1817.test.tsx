@@ -145,4 +145,31 @@ describe('#1817 — every view offering a layer picker answers whose coding, and
       expect(src, `${rel} offers a layer but does not ask blindNoticeApplies`).toMatch(/\bblindNoticeApplies\(/)
     }
   })
+
+  // #1877 — a SAVED layer has no picker: the Canvas Timeline embed and its export replay the
+  // material's layer, and narrowed to the viewer on every layer, so a Machine-layer Timeline drew
+  // nothing while blind. Every file that turns a layer into a Timeline lens (`timedLayerFor(`)
+  // answers whose coding through `withheldCoderScope` — directly (the page) or through the one
+  // resolver the Canvas's two readers share, which asks both helpers.
+  it('🔴 each file turning a layer into a Timeline lens asks withheldCoderScope, directly or through resolveTimelineCoderLens', { timeout: SOURCE_SCAN_TIMEOUT_MS }, () => {
+    const files = sourceFiles({
+      ext: 'both', floor: 300,
+      sentinels: ['components/canvas/QualTimelineEmbed.tsx', 'lib/canvas-export.ts', 'lib/timed-analytics.ts'],
+    })
+    const all = files.map(abs => ({ rel: srcRel(abs), src: stripComments(readFileSync(abs, 'utf8'), abs) }))
+    const readers = all
+      .filter(f => f.rel !== 'lib/timed-analytics.ts')
+      .filter(f => /\btimedLayerFor\(/.test(f.src))
+    // Self-check: the page and the Canvas's two readers, at least.
+    expect(readers.map(r => r.rel)).toEqual(expect.arrayContaining([
+      'pages/QualitativeAnalysisView.tsx', 'components/canvas/QualTimelineEmbed.tsx', 'lib/canvas-export.ts',
+    ]))
+    for (const { rel, src } of readers) {
+      expect(src, `${rel} builds a Timeline lens from a layer but asks neither withheldCoderScope nor resolveTimelineCoderLens`)
+        .toMatch(/\b(withheldCoderScope|resolveTimelineCoderLens)\(/)
+    }
+    const resolver = all.find(f => f.rel === 'components/canvas/qual-timeline-params.ts')!.src
+    expect(resolver, 'resolveTimelineCoderLens must ask withheldCoderScope').toMatch(/\bwithheldCoderScope\(/)
+    expect(resolver, 'resolveTimelineCoderLens must ask blindNoticeApplies').toMatch(/\bblindNoticeApplies\(/)
+  })
 })

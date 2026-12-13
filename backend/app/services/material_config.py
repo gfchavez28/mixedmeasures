@@ -122,6 +122,8 @@ PLAIN_KEYS: frozenset[str] = frozenset({
     "sig_levels", "bonferroni", "cell_format", "corr_colors", "test_type", "nonparametric",
     "post_hoc_expanded", "rc_chart_type", "exclude_groups", "rc_palette", "show_scatter",
     "show_reg_line", "show_jitter",
+    # The *Patterns* option beside the comparison palette (2026-12-08): a word, no id.
+    "rc_patterns",
     # qualitative
     "tab", "source", "code_mode", "exclude_facilitator", "layer_scope", "value_mode",
     "denominator_mode", "sort_order", "orientation", "rel_view", "cooccurrence_level",
@@ -130,6 +132,8 @@ PLAIN_KEYS: frozenset[str] = frozenset({
     "show_row_n", "show_chart_n",
     # #1758: a co-occurrence chart saved since counts its `code_ids` (a flag, names no row).
     "cooccurrence_follows_codes",
+    # The *Patterns* option beside the qualitative comparison's palette (2026-12-08).
+    "comparison_patterns",
 })
 
 #: `lib/material-kind.ts::QUALITATIVE_CONFIG_KEYS`, mirrored — ONE discriminator
@@ -184,7 +188,7 @@ RC_CORRELATION_KEYS: tuple[str, ...] = (
 #: Written only on the R&C COMPARISONS view.
 RC_COMPARISON_KEYS: tuple[str, ...] = (
     "compare_by", "compare_by_2", "test_type", "nonparametric", "post_hoc_expanded",
-    "rc_chart_type", "exclude_groups", "rc_palette",
+    "rc_chart_type", "exclude_groups", "rc_palette", "rc_patterns",
 )
 RC_KEYS: frozenset[str] = frozenset(RC_SHARED_KEYS + RC_CORRELATION_KEYS + RC_COMPARISON_KEYS)
 

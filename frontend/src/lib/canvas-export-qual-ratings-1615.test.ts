@@ -24,7 +24,7 @@ import { codeAnalysisApi } from '@/lib/api'
 import { fetchChartTables } from './canvas-export'
 
 const NO_MACHINES: ReadonlySet<number> = new Set()
-const lens = (blind: boolean, self: number | null) => ({ blind, self, machineCoderIds: NO_MACHINES })
+const lens = (blind: boolean, self: number | null) => ({ blind, self, machineCoderIds: NO_MACHINES, selfName: null })
 const ALICE = 2
 
 function themeWithChart(config: Record<string, unknown>): CanvasTheme[] {

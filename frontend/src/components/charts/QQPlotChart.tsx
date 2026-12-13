@@ -5,6 +5,7 @@ import { mergeFormatting, resolveColorPalette, type ChartFormatting } from '@/li
 import { undefinedTooltip } from '@/lib/stat-format'
 import { describeQQBasis, qqAccessibleSummary } from '@/lib/qq-basis'
 import { qqLeftOutNote } from '@/lib/untested-groups'
+import { useDrawWidth } from './useDrawWidth'
 
 /**
  * A normal Q–Q plot of the model residuals, for the Comparisons panel (#525b).
@@ -47,6 +48,8 @@ export interface QQPlotChartProps {
 }
 
 const PAD = { top: 16, right: 16, bottom: 44, left: 60 }
+/** The drawing's natural width; narrower containers lay it out in their own (#1932, `useDrawWidth`). */
+const QQ_WIDTH = 720
 
 function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (!(hi > lo)) return [lo]
@@ -68,6 +71,7 @@ export default function QQPlotChart({
   const colors = useChartColors()
   const formatting = mergeFormatting(fmtProp)
   const fill = resolveColorPalette(formatting.colorPalette)[0] ?? '#3b82f6'
+  const { ref: figureRef, width } = useDrawWidth(QQ_WIDTH)
 
   const domain = useMemo(() => {
     if (!qq || qq.points.length === 0) return null
@@ -122,7 +126,6 @@ export default function QQPlotChart({
     )
   }
 
-  const width = 720
   const plotW = width - PAD.left - PAD.right
   const plotH = height - PAD.top - PAD.bottom
   const x = (v: number) => PAD.left + ((v - domain.xlo) / (domain.xhi - domain.xlo)) * plotW
@@ -133,7 +136,7 @@ export default function QQPlotChart({
   const summary = qqAccessibleSummary(qq)
 
   return (
-    <figure className="w-full">
+    <figure ref={figureRef} className="w-full">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full"

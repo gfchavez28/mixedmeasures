@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/context-menu'
 import { cn, getCodeColor } from '@/lib/utils'
 import { isCodeAppliedByActiveCoder } from '@/lib/coding-progress'
+import { ROW_MENU } from '@/lib/row-menu-vocabulary'
 import type { Code, TextCodingResponse } from '@/lib/api'
 import type { FloatingCoords } from '@/lib/floating-utils'
 
@@ -52,10 +53,10 @@ export default function TextCodingContextMenu({
 
   return (
     <ContextMenuContent>
-      {/* ── Primary coding actions ── */}
+      {/* ── Primary coding actions ── (#1904: the shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order) */}
       {onContextCodeApply && (
         <ContextMenuSub>
-          <ContextMenuSubTrigger>Apply Code</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger>{ROW_MENU.applyCode}</ContextMenuSubTrigger>
           <ContextMenuSubContent className="max-h-64 overflow-y-auto w-52">
             {onContextCreateCode && (
               <>
@@ -92,7 +93,7 @@ export default function TextCodingContextMenu({
       )}
       {onContextCreateNote && (
         <ContextMenuItem onClick={() => onContextCreateNote(comment.dataset_value_id, lastCoordsRef.current!)}>
-          Add Note
+          {ROW_MENU.addNote}
         </ContextMenuItem>
       )}
       {/* #868 (d) — one item per code THIS coder has applied that declares a
@@ -104,7 +105,7 @@ export default function TextCodingContextMenu({
         </ContextMenuItem>
       ))}
       <ContextMenuItem onClick={() => onQuoteToggle(comment.dataset_value_id)}>
-        {comment.is_quoted ? 'Unquote' : 'Quote'}
+        {comment.is_quoted ? ROW_MENU.unquote : ROW_MENU.quote}
       </ContextMenuItem>
       <ContextMenuSeparator />
       {/* ── Clipboard ── */}
@@ -116,7 +117,7 @@ export default function TextCodingContextMenu({
           }
         }}
       >
-        Copy Text
+        {ROW_MENU.copyText}
       </ContextMenuItem>
       <ContextMenuItem
         onClick={() => {
@@ -125,7 +126,7 @@ export default function TextCodingContextMenu({
           toast.success('Copied to clipboard')
         }}
       >
-        Copy as Quote
+        {ROW_MENU.copyAsQuote}
       </ContextMenuItem>
     </ContextMenuContent>
   )

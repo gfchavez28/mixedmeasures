@@ -20,6 +20,10 @@ import {
   computeGroupedScalarChartN,
   shapeHeatmapRows,
   shapeStackedBars,
+  divergingFigure,
+  detectDivergingCenter,
+  responseLabelsOf,
+  metricsHaveMixedScales,
   shapeLineChart,
   computeBarChartN,
   computeHeatmapChartN,
@@ -380,6 +384,18 @@ export default function InlineChartRenderer({
   }, [savedCategoryOrder, analysisColumns, params.columnIds, params.domainIds, chartType])
 
   const formatting = useMemo(() => extractFormatting(content), [content])
+  // #1919: a group comparison draws in ITS palette and *Patterns* (`rc_palette` / `rc_patterns`),
+  // as the Analysis page does — never the Descriptives `formatting` saved beside them.
+  // 🔴 #1966: and NOTHING else of that formatting. It was spread underneath, so a comparison saved
+  // after a Descriptives chart drew that chart's reference line, axis range, data-label mode, bar
+  // size and font sizes on the Canvas and in every exported image (an axis of raw floats past the
+  // leaked range) — a different figure from the page's under the same title. The page hands its
+  // comparison charts exactly `comparisonFormatting(rc_palette, rc_patterns)` over the defaults
+  // (`AnalysisView.tsx::rcFormatting`); so does the Canvas now. (#1919 had kept the font sizes.)
+  const comparisonChartFormatting = useMemo(
+    () => mergeFormatting(comparisonParams.formatting),
+    [comparisonParams.formatting],
+  )
 
   // ── Shared chrome ───────────────────────────────────────────────────────
   // Defined before the early returns so both branches print the same title /
@@ -568,7 +584,7 @@ export default function InlineChartRenderer({
         sigLevels={comparisonParams.sigLevels}
         nonparametric={comparisonParams.nonparametric}
         postHocExpanded={comparisonParams.postHocExpanded}
-        formatting={formatting}
+        formatting={comparisonChartFormatting}
       />,
     )
   }
@@ -587,6 +603,7 @@ export default function InlineChartRenderer({
       formatting={formatting}
       content={content}
       categoryOrder={categoryOrder}
+      excludeValues={params.excludeValues}
       crossTab={crossTabData ?? null}
       crossTabLoading={crossTabLoading}
       crossTabConfigured={crossTabParams.request != null}
@@ -619,10 +636,12 @@ interface ChartRouterProps {
   crossTabScaleOrder: string
   /** #1737 / #1813 (c) — *Category order* as drawn: the saved one, stood down where the page would. */
   categoryOrder: CategoryOrder
+  /** #1925 — the saved exclusions (`extractChartParams`), which a diverging chart's automatic centre reads. */
+  excludeValues: string[] | null
 }
 
 function ChartRouter({
-  chartType, metrics, metricType, formatting, content, categoryOrder,
+  chartType, metrics, metricType, formatting, content, categoryOrder, excludeValues,
   crossTab, crossTabLoading, crossTabConfigured, crossTabDisplay, crossTabScaleOrder,
 }: ChartRouterProps) {
   const display = (content.display as 'percentage' | 'count') ?? 'percentage'
@@ -754,12 +773,26 @@ function ChartRouter({
     case 'stacked_bar': {
       const stackedData = shapeStackedBars(metrics, formatting.colorPalette, shapeOpts)
       const nInfo = computeStackedBarChartN(stackedData)
+      // #1925 — a chart saved diverging draws diverging here too, around the saved centre or the
+      // automatic one, by the Analysis page's own decision (`divergingFigure`); before, this arm
+      // read neither key and drew an ordinary 100 % stacked bar, and so did every image exported
+      // from it. The numbers drawn do not change (each answer's share), so the figure baseline
+      // needs no new generation.
+      // Read as the page reads them when it reopens the chart (`AnalysisView`: truthy).
+      const diverging = Boolean(content.diverging)
+      const divergingData = divergingFigure(stackedData, {
+        diverging,
+        center: typeof content.diverging_center === 'string' && content.diverging_center ? content.diverging_center : null,
+        auto: detectDivergingCenter(responseLabelsOf(metrics, excludeValues ?? [])),
+        hasMixedScales: metricsHaveMixedScales(metrics),
+      })
       return (
         <StackedHorizontalBarChart
           data={stackedData}
-          mode={display === 'count' ? 'count' : '100%'}
+          mode={diverging ? '100%' : (display === 'count' ? 'count' : '100%')}
           formatting={formatting}
           chartN={nInfo.chartN}
+          divergingData={divergingData}
         />
       )
     }

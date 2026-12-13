@@ -428,8 +428,13 @@ test('main.js starts the engine ONLY through spawnEngine, and its throw reaches 
   assert.match(body, /const child = spawnEngine\(spawn, exe, \{/)
   assert.doesNotMatch(body, /(^|[^A-Za-z])spawn\(exe/m, 'a bare spawn(exe…) bypasses #1236')
   // The throw leaves startBackend before `backend` is assigned, so nothing is left to kill,
-  // and startup()'s catch routes it to the one reporter.
-  const startup = main.slice(main.indexOf('async function startup()'))
-  assert.match(startup, /backend = startBackend\(/)
-  assert.match(startup, /\} catch \(err\) \{[\s\S]*?reportCrash\(\{ error: err \}\)/)
+  // and the start's catch routes it to the one reporter. Since #1742 the start is
+  // `startEngine()` (the first start and the one after the crash dialog's restore).
+  const start = main.slice(main.indexOf('async function startEngine()'))
+  assert.ok(start.length > 0 && main.includes('async function startEngine()'))
+  assert.match(start, /backend = startBackend\(/)
+  assert.match(start, /\} catch \(err\) \{[\s\S]*?reportCrash\(\{ error: err \}\)/)
+  // A thrown start failure carries no `exited`, so the catch's hand-over to the engine's
+  // own 'close' (#1742) cannot swallow it: only waitForHealth's exit rejection is marked.
+  assert.match(start, /if \(err && err\.exited\) return/)
 })

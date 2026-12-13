@@ -291,6 +291,21 @@ jobs:
       - name: Build
         run: npm run build                # = tsc && vite build
 
+      # The REAL-BROWSER chart check (the chart-legibility build's G2; D4 decided 2026-12-08f):
+      # every chart in `src/test-support/chart-gallery.tsx` drawn in Chromium in the app's own
+      # font and read for collisions, cut-off text and look-alike groups — what jsdom above
+      # cannot see. Like every area job it runs on a hand-started run, the weekly run and the
+      # public repo's pushes, never on a private push (#1669). `--no-shell`: the FULL Chrome for
+      # Testing build, because Playwright's default headless shell rounds the app's font to
+      # whole pixels and reads collisions that are not drawn (`vitest.browser.config.ts`).
+      # Not cached: the download is part of each run's time. Both steps sit BEFORE the audits,
+      # which stay last (a failing step halts the ones after it; the HARD gate is `!cancelled()`).
+      - name: Install the chart check's browser
+        run: npx playwright install --with-deps --no-shell chromium
+
+      - name: Chart check (real browser)
+        run: npm run test:charts
+
       # TWO audits, and the pair is the point — do not collapse them into one.
       #
       # (1) FULL-TREE, advisory: surfaces dev-toolchain advisories without blocking

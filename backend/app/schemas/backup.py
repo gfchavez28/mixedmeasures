@@ -42,6 +42,18 @@ class BackupManifest(BaseModel):
     # ⚠️ No MANIFEST_FORMAT_VERSION bump: `validate_backup` warns on ANY version
     # difference, so a bump would put a warning on every backup taken before it.
     project_summaries_unavailable: bool = False
+    # #1741: this archive is a restore's "Before a restore" backup of a database that
+    # had already failed its check, so its `database.db` is the damaged FILE as it was
+    # (SQLite's backup API stops at a damaged encrypted page, so no snapshot could be
+    # taken). Kept so the restore throws nothing away; the preview refuses to restore
+    # it, in its own words. Defaults to False so every older manifest parses — no
+    # format bump, for the reason above.
+    database_damaged: bool = False
+    # #1742 (its second half): set beside `database_damaged` when that database could
+    # not be opened AT ALL — SQLite's "file is not a database": damaged at its start,
+    # made by another installation (whose key would open it), or not a database. The
+    # driver cannot tell these apart, so the preview must not call it "damaged".
+    database_unopened: bool = False
 
 
 class BackupCheckFailure(BaseModel):
@@ -85,6 +97,23 @@ class BackupInfo(BaseModel):
     created_at: str
     size_bytes: int
     backup_type: str
+
+
+class PreRestoreBackupInfo(BackupInfo):
+    """What a restore returns: the "Before a restore" backup it took (#1741).
+
+    `database_damaged` is True when the live database had failed its check, so the
+    backup holds that damaged file as it was — kept, but no way back: this app
+    cannot restore a damaged database. The screens must not then call it the way
+    back. Only the restore knows this, so it is not on `BackupInfo`: Backup
+    history's rows are read from names, never manifests (#978), and a row saying
+    False there would be a promise nobody checked.
+
+    `database_unopened` (#1742): that database could not be opened at all ("file is not
+    a database" — damaged at its start, or made by another installation), so it is not
+    called "damaged" either."""
+    database_damaged: bool = False
+    database_unopened: bool = False
 
 
 class SafetyCopyInfo(BaseModel):
@@ -133,3 +162,8 @@ class RestorePreview(BaseModel):
     #: Recordings the archive carries, counted from its members at preview (#1160) —
     #: unlike `manifest.media_file_count`, which counts every file under `media/`.
     recording_count: int = 0
+    #: #1989 — #1936's withdrawal sentence (whom the backup brings back, or that it could not
+    #: be checked), the same text as `warnings[0]` when there is one; None otherwise. Its own
+    #: field so the "Restore complete" screen can say it again without parsing the warnings:
+    #: the restore replaces the record that named them, and after the reload nothing does.
+    withdrawal_warning: str | None = None

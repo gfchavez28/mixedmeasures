@@ -97,6 +97,38 @@ describe('MagnitudeStrip mounts (#870 c)', () => {
     }
   })
 
+  /**
+   * 🔴 #1965 — every workbench CLOSES its strip when the researcher moves to another source.
+   * The routes are not keyed, so the page survives the move; an open strip stayed on the next
+   * source's page, a click rated the old source's passage, and its undo read "previous" from the
+   * new page's cache — null — and erased the stored rating. Each page clears `ratingTarget` in the
+   * adjusted-while-rendering block that already resets its selection on a source change; Text
+   * Coding, whose "source" is a list, a column or a record, keys its own block on all three. The
+   * mounted proofs (each with a positive control) are in the four page test files' #1965 cases.
+   */
+  it('every workbench closes its strip on a move to another source (#1965)', () => {
+    const RESET: Record<string, RegExp> = {
+      'CodingWorkbench.tsx': /if \(selectionSourceId !== cid\) \{[^}]*setRatingTarget\(null\)/,
+      'DocumentCodingWorkbench.tsx': /if \(selectionSourceId !== documentId\) \{[^}]*setRatingTarget\(null\)/,
+      'ObservationWorkbench.tsx': /if \(selectionSourceId !== observationId\) \{[^}]*setRatingTarget\(null\)/,
+      'TextCodingView.tsx': /if \(ratingPlace !== ratingPlaceKey\) \{[^}]*setRatingTarget\(null\)/,
+    }
+    // The population is DERIVED: every page holding strip state must be decided above.
+    const holders = sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false })
+      .filter(abs => readFileSync(abs, 'utf-8').includes('const [ratingTarget, setRatingTarget]'))
+      .map(abs => basename(abs)).sort()
+    expect(holders, 'a page holds a rating strip target this check has not decided').toEqual(Object.keys(RESET).sort())
+    for (const file of holders) {
+      const abs = sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false }).find(f => basename(f) === file)!
+      const src = stripComments(readFileSync(abs, 'utf-8'), file)
+      expect(src, `${file}: a source change must close the strip`).toMatch(RESET[file])
+    }
+    // Text Coding's key names the column AND the record, or a move between them keeps the strip.
+    const tc = sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false }).find(f => basename(f) === 'TextCodingView.tsx')!
+    expect(stripComments(readFileSync(tc, 'utf-8'), 'TextCodingView.tsx')).toMatch(
+      /const ratingPlaceKey = `\$\{textsListKey\}\|\$\{viewMode === 'by_record' \? selectedRecordId : activeColumnId\}`/)
+  })
+
   it('the entryKey escape hatch is NARROW — only that call satisfies it', () => {
     // Falsifier: without this, widening the branch to any helper call would
     // pass silently and the rule would be gone rather than widened.

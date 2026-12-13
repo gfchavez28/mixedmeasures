@@ -386,7 +386,11 @@ _DISPLAY = DisplayTable(
 
 def test_the_canvas_word_export_writes_every_string_cleaned(db_session):
     p, canvas = _polluted_canvas(db_session)
-    tables = {5: ChartTable(headers=[f"H {PAY}{LONE}", "n"], rows=[[f"Cell {PAY}{LONE}", "3"]], note=f"CN {PAY}{LONE}")}
+    # #1899 — a chart's caption is a string Word writes too (under the table here; the image too).
+    tables = {5: ChartTable(
+        headers=[f"H {PAY}{LONE}", "n"], rows=[[f"Cell {PAY}{LONE}", "3"]], note=f"CN {PAY}{LONE}",
+        caption=f"CC {PAY}{LONE}",
+    )}
     buf = export_canvas_docx(canvas, p.id, None, tables, {"k-1": _DISPLAY})
     texts = _docx_texts(buf)
     buf.seek(0)
@@ -398,7 +402,8 @@ def test_the_canvas_word_export_writes_every_string_cleaned(db_session):
         f"Canvas {CLEAN}", f"Theme {CLEAN}", f"Child {CLEAN}",
         f"Para {CLEAN}Bold {CLEAN}", f"@Men {CLEAN}Link {CLEAN}", f"Head {CLEAN}", f"Bullet {CLEAN}", f"Numbered {CLEAN}",
         f"Quote {CLEAN}", f"“Excerpt {CLEAN}”\n— Src {CLEAN}", f"Tag: Tag {CLEAN}",
-        f"Chart {CLEAN}", f"H {CLEAN}", f"Cell {CLEAN}", f"CN {CLEAN}", f"Memo M-1: MemoT {CLEAN}", f"Preview {CLEAN}",
+        f"Chart {CLEAN}", f"H {CLEAN}", f"Cell {CLEAN}", f"CN {CLEAN}", f"CC {CLEAN}",
+        f"Memo M-1: MemoT {CLEAN}", f"Preview {CLEAN}",
         f"Val {CLEAN} Lab {CLEAN}", f"SD {CLEAN}", f"Alt {CLEAN}", f"Nested {CLEAN}",
         f"Theme {CLEAN} → Child {CLEAN}: supports · Rel {CLEAN}",
     }

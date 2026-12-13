@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DatabaseError, OperationalError
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
@@ -27,11 +27,13 @@ from ..schemas.backup import (
 )
 from ..services.backup import (
     MANUAL_BACKUP_MAX_COUNT,
+    WITHDRAWALS_UNREAD,
     BackupNameError,
     DatabaseBusyError,
     DatabaseDamagedError,
     RestoreError,
     RestoreNotStarted,
+    check_snapshot,
     create_backup,
     cleanup_old_backups,
     damaged_database_way_back,
@@ -44,11 +46,13 @@ from ..services.backup import (
 from ..services.archive_safety import MAX_ARCHIVE_EXPANDED_BYTES
 from ..services.data_repairs import run_data_repairs
 from ..services.restore_gate import RestoreRefused, db_gate
+from ..services.restore_record import record_restore_completed
 from ..services.safety_copies import (
     SafetyCopyNameError,
     find_safety_copy,
     list_safety_copies,
 )
+from ..services.tombstones import load_every_project
 
 import asyncio
 
@@ -82,6 +86,19 @@ def _free_bytes_where_a_restore_unpacks() -> int | None:
         return shutil.disk_usage(media_dir.parent).free
     except OSError:
         return None
+
+
+def _withdrawal_record(db: Session):
+    """#1936 — this installation's record of withdrawals, for the preview to ask of every
+    participant a backup holds; `WITHDRAWALS_UNREAD` when it cannot be read. A damaged
+    database is the likeliest reason to be restoring at all, so the preview still
+    answers, and says what it could not check."""
+    try:
+        return load_every_project(db)
+    except Exception:  # noqa: BLE001 — said on the preview, never a refusal
+        logger.warning("Could not read the record of withdrawals for a restore preview",
+                       exc_info=True)
+        return WITHDRAWALS_UNREAD
 
 
 #: What a researcher is told when a backup could not be written for a reason other
@@ -307,6 +324,7 @@ def backup_download(
 def backup_validate_local(
     filename: str,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Preview a backup already in the backup folder, without uploading it (#971).
 
@@ -324,7 +342,8 @@ def backup_validate_local(
         # A backup in this app's own folder is not held to the 20 GB unpacking cap
         # that guards a file from outside (#1036 a).
         return validate_backup(
-            path, expansion_limit=None, free_bytes=_free_bytes_where_a_restore_unpacks()
+            path, expansion_limit=None, free_bytes=_free_bytes_where_a_restore_unpacks(),
+            withdrawals=_withdrawal_record(db),
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -419,23 +438,36 @@ def _restore_in_place(
                 entity_type="system",
                 details=json.dumps(audit_details),
             ))
+            started_recorded = True
             try:
                 db.commit()
-            except OperationalError as e:
+            except DatabaseError as e:  # `OperationalError` is one
                 # Before anything: another program holds the write lock (#1140). It
                 # reached the generic arm as SQLAlchemy's own text and a URL.
                 db.rollback()
-                if "locked" in str(e).lower():
+                if isinstance(e, OperationalError) and "locked" in str(e).lower():
                     raise RestoreNotStarted(
                         "The restore did not start: another program is writing to the "
                         "Mixed Measures database. Nothing was changed. Close any other "
                         "program that has the database open, then restore again.",
                         status_code=409,
                     ) from e
-                raise RestoreNotStarted(
-                    f"The restore did not start: it could not be recorded ({e.orig}). "
-                    "Nothing was changed."
-                ) from e
+                # 🔴 #1741: a page this write needed is DAMAGED (5 of 199 measured,
+                # `database disk image is malformed`, which reached the generic arm
+                # with the SQL in its sentence). The restore is the way out of that,
+                # so it goes ahead without the started row — the restored database's
+                # `restore_completed` says so. Anything else keeps its refusal.
+                damage = check_snapshot(db_path)
+                if damage is None:
+                    raise RestoreNotStarted(
+                        f"The restore did not start: it could not be recorded ({e.orig}). "
+                        "Nothing was changed."
+                    ) from e
+                logger.error(
+                    "The restore could not be recorded in the damaged database (%s); "
+                    "restoring without that record", damage,
+                )
+                started_recorded = False
             db.close()
             engine.dispose()
             try:
@@ -446,8 +478,10 @@ def _restore_in_place(
             except _STOPPED_BEFORE_THE_SWAP as e:
                 # #1202: the database that holds `restore_started` is still the live
                 # one, so the stop is recorded beside it — before the dispose below,
-                # still inside the gate. Never raises.
-                _record_a_restore_that_did_not_start(audit_details, user_id, e)
+                # still inside the gate. Never raises. With no started row (#1741, a
+                # damaged database) there is nothing to pair, and no way to write.
+                if started_recorded:
+                    _record_a_restore_that_did_not_start(audit_details, user_id, e)
                 raise
             finally:
                 # Whether the swap finished or failed partway, the file may have
@@ -457,13 +491,18 @@ def _restore_in_place(
             # in. Neither raises: the files are already swapped, and the restore must
             # still report that it succeeded.
             run_data_repairs(SessionLocal)
-            _record_the_restore_in_the_restored_database(audit_details, pre_restore_info)
+            _record_the_restore_in_the_restored_database(
+                audit_details, pre_restore_info, started_recorded=started_recorded,
+            )
         return {
             "status": "restored",
             "pre_restore_backup": pre_restore_info.filename,
             # So the finished screen can say WHEN the undo point was taken, in the
             # words Backup history uses for it, rather than print a filename.
             "pre_restore_taken_at": pre_restore_info.created_at,
+            # #1741: that backup holds a database that had already failed its check —
+            # kept, but no way back, so the screen must not call it one.
+            "pre_restore_database_damaged": pre_restore_info.database_damaged,
         }
     except RestoreRefused as e:
         # Nothing was changed: another restore holds the gate, or other work did
@@ -500,6 +539,15 @@ def _restore_in_place(
         # header, for the dialog to say in the list's own words.
         logger.error("Restore failed: %s", e)
         headers = {RESTORE_OUTCOME_HEADER: "partway"}
+        if e.database_damaged:
+            # #1741: the "Before a restore" backup holds the damaged database, which
+            # cannot be restored — so no time rides the header (the dialog would word
+            # it as the way back) and the sentence names the way that works.
+            raise HTTPException(500, (
+                "Restore failed partway. Your data before the restore was already damaged, "
+                "so the “Before a restore” backup holds it as it was and cannot be restored. "
+                "Restore the same backup again from Backup history to finish."
+            ), headers=headers)
         if e.pre_restore_taken_at:
             headers[PRE_RESTORE_TAKEN_AT_HEADER] = e.pre_restore_taken_at
         raise HTTPException(500, (
@@ -558,38 +606,16 @@ def _record_a_restore_that_did_not_start(audit_details: dict, user_id: int, erro
         logger.warning("A restore did not start, and that could not be recorded: %s", e)
 
 
-def _record_the_restore_in_the_restored_database(audit_details: dict, pre_restore_info) -> None:
-    """Write `restore_completed` into the database that was just swapped in (#1084 c).
-
-    `restore_started` is written BEFORE the swap, into the database being
-    replaced — which is right for the pre-restore backup, whose own trail then
-    says why it was taken. But it left the restored install's trail silent: its
-    history ended wherever the backup was taken, with nothing saying the data had
-    been brought back, from which backup, or where the replaced state went. That
-    is a provenance gap (question 3), closed here after the second dispose, still
-    inside the gate.
-
-    ⚠️ `user_id` is None: the restoring user's id belongs to the REPLACED
-    database, and in the restored one the same number may be someone else.
-    Never raises — the files are already swapped, and the restore succeeded.
-    """
-    try:
-        with SessionLocal() as session:
-            session.add(AuditEntry(
-                user_id=None,
-                action="restore_completed",
-                entity_type="system",
-                details=json.dumps({
-                    **audit_details,
-                    "pre_restore_backup": pre_restore_info.filename,
-                }),
-            ))
-            session.commit()
-    except Exception as e:
-        logger.warning(
-            "The restore succeeded, but its record could not be written into the "
-            "restored database: %s", e,
-        )
+def _record_the_restore_in_the_restored_database(
+    audit_details: dict, pre_restore_info, *, started_recorded: bool = True,
+) -> None:
+    """Write `restore_completed` into the database that was just swapped in (#1084 c),
+    after the second dispose, still inside the gate. The writer is shared with the
+    crash dialog's restore (#1742): `services/restore_record.py::record_restore_completed`
+    says what the record holds and why. Never raises."""
+    record_restore_completed(
+        SessionLocal, audit_details, pre_restore_info, started_recorded=started_recorded,
+    )
 
 
 @router.delete("/archives/{filename}", status_code=204)
@@ -816,6 +842,7 @@ def backup_create(
 async def backup_validate(
     file: UploadFile,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Validate an uploaded .mmbackup file and return a restore preview.
 
@@ -823,12 +850,18 @@ async def backup_validate(
     running an integrity check — runs in a worker thread: it ran ON the event loop,
     freezing every other request (the packaged app's `/health` probe included) for
     as long as it took, the #1022 class the in-folder door's `def` already avoided.
+    The record of withdrawals (#1936) is read in that thread too.
     """
     tmp_path = await _stream_upload_to_temp(file)
-    try:
-        return await asyncio.to_thread(
-            validate_backup, tmp_path, free_bytes=_free_bytes_where_a_restore_unpacks()
+
+    def preview():
+        return validate_backup(
+            tmp_path, free_bytes=_free_bytes_where_a_restore_unpacks(),
+            withdrawals=_withdrawal_record(db),
         )
+
+    try:
+        return await asyncio.to_thread(preview)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except OSError as e:

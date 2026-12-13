@@ -21,6 +21,8 @@ import { stripComments } from '@/lib/strip-comments'
 
 const raw = readFileSync(join(__dirname, 'DatasetView.tsx'), 'utf-8')
 const src = stripComments(raw)
+/** #1903 — the record counter both dataset views show. */
+const summary = stripComments(readFileSync(join(__dirname, '..', 'components', 'DatasetSummary.tsx'), 'utf-8'), 'DatasetSummary.tsx')
 
 describe('the Data view counts records the way the rest of the app does', () => {
   it('read a real file', () => {
@@ -32,11 +34,14 @@ describe('the Data view counts records the way the rest of the app does', () => 
     // `plural`/`countLabel` exist in `lib/format.ts` and were written for this
     // exact defect — its own docstring cites "Preview (1 rows)" (#640). Both
     // sites on this page had inlined it; one of them wrongly.
-    expect(src).toContain("plural(totalRows, 'record', 'records')")
-    expect(
-      src,
-      'the toolbar counter must not append a hard-coded plural',
-    ).not.toMatch(/<\/strong>\s*records/)
+    // #1903: the toolbar counter is `DatasetSummary` now, shared with the
+    // Variables view — so the page hands it the DATASET's count, and the
+    // component owns the plural.
+    expect(src).toContain('<DatasetSummary source={dataset.source} records={totalRows} />')
+    expect(summary).toContain("plural(records, 'record', 'records')")
+    for (const [name, file] of [['DatasetView', src], ['DatasetSummary', summary]] as const) {
+      expect(file, `${name}: the counter must not append a hard-coded plural`).not.toMatch(/<\/strong>\s*records/)
+    }
   })
 
   it('routes the caption through the same helper', () => {

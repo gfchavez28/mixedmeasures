@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { CircleCheck } from 'lucide-react'
+import { BookOpen, CircleCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { reportsItsOwnFailure } from '@/lib/query-client'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
@@ -33,6 +33,7 @@ import MergeCategoriesDialog from '@/components/codebook/MergeCategoriesDialog'
 import GroupIntoCategoryDialog from '@/components/codebook/GroupIntoCategoryDialog'
 import { exportAsPng } from '@/lib/chart-export'
 import { countLabel } from '@/lib/format'
+import { isBareKey } from '@/lib/keyboard-scope'
 
 const MAX_UNDO_STACK = 10
 
@@ -869,6 +870,10 @@ export default function CodebookView() {
       }
       // Skip if no multi-select
       if (multiSelect.size === 0) return
+      // M, G, Shift+G and Delete are BARE keys (#1940). `m` can MOVE the selected codes
+      // with no dialog, so Cmd+M (minimise on a Mac) and Ctrl+G (find next) must not
+      // reach it; with Ctrl, Cmd or Alt held the key is the browser's or the system's.
+      if (!isBareKey(e)) return
 
       if (e.key === 'm' || e.key === 'M') {
         if (selectionAnalysis.canMove && !targetingMode) {
@@ -1176,7 +1181,10 @@ export default function CodebookView() {
 
             {!isLoading && filteredIsEmpty && emptyMessage && (
               <div className="flex flex-col items-center justify-center h-full text-center">
-                <span className="text-3xl mb-3" role="presentation">&#128214;</span>
+                {/* #1896 — a lucide icon, never an emoji (#409): the 📖 this was
+                    rendered as a tofu box on Linux. It was written as a character
+                    reference, which the glyph guard could not see until #1896. */}
+                <BookOpen className="w-8 h-8 mb-3 text-mm-text-faint" aria-hidden="true" />
                 <p className="text-sm text-mm-text-secondary max-w-sm">{emptyMessage}</p>
               </div>
             )}

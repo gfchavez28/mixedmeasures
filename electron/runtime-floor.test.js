@@ -48,15 +48,28 @@ const path = require('node:path')
 // Not taken, read 11-17/11-18: 44.11.3 (an Extensions UAF among ~35 backports, with an edit
 // outside patches/) and 44.11.4 (11-18: Node 24.22.3's security release, whose HTTP/2 and TLS
 // fixes reach no Node API this shell calls — a loopback `http.get` and `net.createServer`).
+// 1.9.0 takes 44.12.1 (2026-12-10, #1795: "1.9.0 takes the newest admitted 44.x at its start",
+// decided 11-26), the day the 7-day window admitted it, with no override:
+//   - #56149: 232 upstream ANGLE, Chromium, Dawn, dxc, ICU, leveldb, libvpx, Skia and V8
+//     cherry-picks, the backport of Chrome 158.0.8127.107's 12-01 security update (229 CVEs, 21
+//     critical; none reported exploited). No Electron advisory names 44.11.2; this is the
+//     line's fixes since 44.11.2 (44.11.3–44.11.6, 44.12.0's Node 24.23.0), not a named floor.
+//   - Squirrel.Mac did not move: between 44.11.2 and 44.12.1 DEPS changes only node_version,
+//     and patches/squirrel.mac is untouched.
+// Not taken, read 12-10: 44.12.2 (npm 12-08 19:43Z, inside the window): a Windows fix for the
+// Ctrl+C handling of a detached launch's child consoles (this shell stops its engine with
+// `taskkill`), a new way of generating LICENSES.chromium.html (the file check-notices.js
+// reads) and four Chromium-patch removals touching the sandboxed renderer — no security fix
+// (its three cherry-pick patch files changed only by offsets).
 //
 // A MAJOR move fails here until FLOOR moves with it, deliberately. A patched version is
 // per LINE (qmv3 is fixed in 42.10.0, 43.5.0 and 44.0.0-beta.6; jr5w in 42.11.16, 43.8.1,
-// 44.9.1 and 45.0.0-beta.6), so a bare "44.11.2 or higher" would wave through the next
+// 44.9.1 and 45.0.0-beta.6), so a bare "44.12.1 or higher" would wave through the next
 // line's early releases, which can lack a fix that was backported here.
 // Whoever changes the major reads that line's advisories and sets FLOOR to the version
 // they took. ⚠️ The move after 44 also needs #1121 first: Electron 46 removes the
 // synchronous safeStorage calls key-manager.js uses.
-const FLOOR = '44.11.2'
+const FLOOR = '44.12.1'
 
 const ELECTRON_DIR = __dirname
 const pkg = JSON.parse(fs.readFileSync(path.join(ELECTRON_DIR, 'package.json'), 'utf8'))

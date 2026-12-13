@@ -14,6 +14,7 @@ import {
   Type,
   ALargeSmall,
   Palette,
+  Grid3x3,
   GripHorizontal,
   Columns3,
   Circle,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react'
 import OptionRow from '@/components/analysis/OptionRow'
 import OptionUnavailable from '@/components/analysis/OptionUnavailable'
+import { DUMBBELL_WITH_COLOR_NOTE, DUMBBELL_WITH_COLOR_SENTENCE, PatternsSelect } from '@/components/charts/PatternsSelect'
 import { OptionsAccordion, AccordionSection, useAccordionState } from '@/components/analysis/OptionsAccordion'
 import {
   DndContext,
@@ -63,7 +65,9 @@ import {
   HEATMAP_PRESETS,
   HEATMAP_LABELS,
   PALETTE_LABELS,
-  resolveColorPalette,
+  resolveChartColors,
+  resolveFrequencyBarColors,
+  compareValueLabels,
   type ChartType,
   type ChartFormatting,
   type LabelMode,
@@ -455,6 +459,10 @@ export default function ChartOptionsPanel({
   // so its reason also rides the trigger's description (not on a Cross-Tab, which
   // never lists the option).
   const countOrderWithheld = selectionHasOrderedScale && chartType !== 'cross_tab'
+  // The *Patterns* option: *With color* is greyed out on a dumbbell, so when it is the current
+  // value the trigger says why (as *Most common first* above).
+  const patternsNoteId = useId()
+  const patternsWithheld = chartType === 'dumbbell' && formatting.patterns === 'color'
 
   // #1757: a row is offered where its effect can act — the rule reads the figure's
   // STATE, not only its type — and a row the researcher would look for says why
@@ -503,15 +511,15 @@ export default function ChartOptionsPanel({
     return demo ? (demo.column_name || demo.column_text) : null
   }, [groupingColumnId2, sharedDemographics, filteredDemographics])
 
-  // Resolve current palette colors for color picker initial values
-  const paletteColors = useMemo(() => {
-    const palette = resolveColorPalette(formatting.colorPalette)
-    const result: Record<string, string> = {}
-    responseLabels.forEach((label, i) => {
-      result[label] = formatting.customColors[label] ?? palette[i % palette.length]
-    })
-    return result
-  }, [responseLabels, formatting.colorPalette, formatting.customColors])
+  // The colour each answer is DRAWN in, for its picker's swatch: a stacked bar's segments take a
+  // colour per answer; one variable's frequency bars take one colour under the default palette
+  // (D3, 2026-12-08), so the swatches show that colour rather than a palette the bars do not use.
+  const paletteColors = useMemo(
+    () => chartType === 'stacked_bar'
+      ? resolveChartColors(responseLabels, formatting.colorPalette, formatting.customColors)
+      : resolveFrequencyBarColors(responseLabels, formatting.colorPalette, formatting.customColors),
+    [chartType, responseLabels, formatting.colorPalette, formatting.customColors],
+  )
 
   const hasAnyData = vis.sort || vis.display || vis.scaling || vis.scaleOrder ||
     vis.groupBy || vis.excludeValues || vis.hideFromChart || vis.proportionThreshold ||
@@ -979,8 +987,10 @@ export default function ChartOptionsPanel({
                     }
                   }
                 }
-                const sortedDim1 = Array.from(dim1Values).sort()
-                const sortedDim2 = Array.from(dim2Values).sort()
+                // #1944's sibling — each dimension in the chart's own label order
+                // (`compareValueLabels`, #406), never a text sort: grades 9–12 listed 10, 11, 12, 9.
+                const sortedDim1 = Array.from(dim1Values).sort(compareValueLabels)
+                const sortedDim2 = Array.from(dim2Values).sort(compareValueLabels)
 
                 // A dimension value is "hidden" when ALL its composite groups are hidden
                 const hiddenDim1 = sortedDim1.filter(d1 =>
@@ -1374,6 +1384,25 @@ export default function ChartOptionsPanel({
                   </SelectContent>
                 </Select>
               </OptionRow>
+            )}
+
+            {/* The *Patterns* option (decided 2026-12-08), beside the palette: where a legend
+                keys groups or stacked answers by colour (`getVisibleOptions`). */}
+            {vis.patterns && (
+              <>
+                <OptionRow icon={Grid3x3} label="Patterns">
+                  <PatternsSelect
+                    value={formatting.patterns}
+                    onChange={mode => onFormattingChange({ patterns: mode })}
+                    withColorUnavailable={chartType === 'dumbbell' ? DUMBBELL_WITH_COLOR_NOTE : null}
+                    describedBy={patternsWithheld ? patternsNoteId : undefined}
+                  />
+                </OptionRow>
+                {/* Outside the row's <label>, whose text would otherwise join the trigger's NAME. */}
+                {patternsWithheld && (
+                  <span id={patternsNoteId} className="sr-only">{DUMBBELL_WITH_COLOR_SENTENCE}</span>
+                )}
+              </>
             )}
 
             {/* Custom per-response-option colors (placed next to palette) */}

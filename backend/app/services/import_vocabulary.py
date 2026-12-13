@@ -30,25 +30,32 @@ model and fails on a closed column whose model the file check does not reach
 from __future__ import annotations
 
 import enum
+import json
 import math
 from functools import lru_cache
 
+from sqlalchemy import JSON, Float, Numeric, String, Text
 from sqlalchemy import Enum as SAEnum
-from sqlalchemy import Float, Numeric
 from sqlalchemy import inspect as sa_inspect
 
 from ..models.canvas import CanvasTheme
 from ..models.code import Code
 from ..models.code_application import CodeApplication
 from ..models.conversation import MEDIA_FORMATS, Conversation
-from ..models.dataset import DatasetColumn, DatasetValue
+from ..models.dataset import Dataset, DatasetColumn, DatasetValue
 from ..models.document import DOCUMENT_SOURCE_FORMATS, Document
 from ..models.excerpt import Excerpt
+from ..models.materials import Material
+from ..models.metric import ComputedResult, MetricDefinition
 from ..models.observation import Observation
+from ..models.participant import Participant
 from ..models.project import Project
+from ..models.quote_board_config import QuoteBoardConfig
 from ..models.recode import RecodeDefinition
 from ..models.row_score import RowScore
 from ..models.segment import Segment
+from ..models.statistical_test import StatisticalTest
+from ..models.text_coding_config import TextCodingConfig
 
 #: String columns closed by a list in code rather than an Enum type.
 STRING_VOCABULARIES: dict[tuple[type, str], frozenset[str]] = {
@@ -146,7 +153,7 @@ def refuse_unknown_values(model: type, item: dict) -> None:
 
 def refuse_unknown_values_in_file(data: dict) -> None:
     """Check every closed column of every row in a parsed `project.json`, before any write
-    — and every number column (#1798)."""
+    — and every number column (#1798), and every number inside a text column's JSON (#1878)."""
     for key, model in FILE_KEYS.items():
         rows = data.get(key)
         if rows is None:
@@ -239,9 +246,20 @@ def non_finite_value(model: type, item: dict) -> tuple[str, object] | None:
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return key, value
-        if not math.isfinite(value):
+        if not finite_number(value):
             return key, value
     return None
+
+
+def finite_number(value: int | float) -> bool:
+    """``math.isfinite`` for a number read from a FILE — except that an int too large for a
+    float answers False instead of raising (#1880). JSON reads a whole number at any size,
+    and ``math.isfinite(10**400)`` raises ``OverflowError``, which escaped every refusal as a
+    bare 500. No Float column can hold one; ``2**70`` still can."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def number_refusal_sentence(model: type, key: str, value: object) -> str:
@@ -258,10 +276,160 @@ def number_refusal_sentence(model: type, key: str, value: object) -> str:
 
 
 def refuse_non_finite_values(model: type, item: dict) -> None:
-    """Raise ``ValueError`` naming the field when ``item`` holds Infinity or NaN."""
+    """Raise ``ValueError`` naming the field when ``item`` holds Infinity or NaN — in a
+    number column (#1798), or anywhere inside a text column's JSON (#1878)."""
     found = non_finite_value(model, item)
     if found is not None:
         raise ValueError(number_refusal_sentence(model, *found))
+    found_json = non_finite_json_value(model, item)
+    if found_json is not None:
+        raise ValueError(json_number_refusal_sentence(model, *found_json))
+
+
+# ── #1878: a number INSIDE a text column's JSON is finite too ──────────────────
+#
+# A variable's `scale_values`, a code's `magnitude_labels`, a chart's `config`: TEXT
+# holding JSON, copied as written, then parsed by the app's readers with Python's `json`
+# — which reads `Infinity`, `NaN` and `1e400` as numbers no response can carry. One such
+# value made the dataset's Data view, or every code list, answer 500 (the 2026-12-06c
+# audit, R1). The population is DERIVED like #1798's: every String/Text/JSON column,
+# less the columns below. A value is read only when it is a JSON document — a string
+# opening with `[` or `{` that parses — so a bare "NaN" answer, or "[inaudible]", is
+# never one; the readers that matter all hold arrays or objects.
+
+#: Text columns that hold a SOURCE'S OWN WORDS, never parsed as JSON: a value there
+#: that happens to read as a JSON document is still just text, and refusing it would
+#: refuse an honest file. `tests/test_import_json_nonfinite_1878.py` holds every
+#: String/Text/JSON column to being checked or listed here.
+JSON_TEXT_POLICIES: dict[tuple[type, str], str] = {
+    (DatasetValue, "value_text"):
+        "a survey answer as the respondent gave it — `[NaN]` is an answer, never parsed",
+    (Segment, "text"):
+        "a passage's words (or a clip's label) as the source holds them, never parsed",
+}
+
+#: What each JSON-holding text column is called in the refusal; any other checked
+#: column is named by its table and key.
+JSON_TEXT_PHRASES: dict[tuple[str, str], str] = {
+    ("codes", "magnitude_labels"): "a code's rating labels",
+    ("dataset_columns", "scale_values"): "a variable's scale values",
+    ("dataset_columns", "scale_labels"): "a variable's scale labels",
+    ("dataset_columns", "missing_values"): "a variable's missing values",
+    ("recode_definitions", "mapping"): "a recode rule's mapping",
+    ("recode_definitions", "ranges"): "a recode rule's ranges",
+    ("metric_definitions", "config"): "a saved metric's settings",
+    ("computed_results", "result_data"): "a saved metric's result",
+    ("statistical_tests", "config"): "a saved test's settings",
+    ("statistical_tests", "result_data"): "a saved test's result",
+    ("materials", "config"): "a saved chart's settings",
+    ("canvas_themes", "content"): "a canvas section's content",
+}
+
+#: The `project.json` keys whose rows the pre-flight checks before any write — every
+#: model holding a JSON text column that travels inline. Any other row is checked as
+#: `_entity_kwargs` builds it (inside the import's transaction). `"project"` and the two
+#: configs are one object each.
+JSON_FILE_KEYS: dict[str, type] = {
+    "project": Project,
+    "participants": Participant,
+    "codes": Code,
+    "datasets": Dataset,
+    "dataset_columns": DatasetColumn,
+    "recode_definitions": RecodeDefinition,
+    "metric_definitions": MetricDefinition,
+    "computed_results": ComputedResult,
+    "statistical_tests": StatisticalTest,
+    "materials": Material,
+    "canvas_themes": CanvasTheme,
+    "text_coding_config": TextCodingConfig,
+    "quote_board_config": QuoteBoardConfig,
+}
+
+
+@lru_cache(maxsize=None)
+def checked_json_columns(model: type) -> tuple[str, ...]:
+    """Every String/Text/JSON column of ``model`` whose value is read for JSON numbers."""
+    return tuple(
+        key for key, column in sa_inspect(model).columns.items()
+        if isinstance(column.type, (String, Text, JSON)) and (model, key) not in JSON_TEXT_POLICIES
+    )
+
+
+class _NonFinite(Exception):
+    def __init__(self, token: str):
+        self.token = token
+
+
+def _refuse_constant(token: str):
+    raise _NonFinite(token)  # `Infinity`, `-Infinity`, `NaN`
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise _NonFinite(token)  # `1e400`, as the file wrote it
+    return value
+
+
+def non_finite_json(text: str) -> str | None:
+    """The first non-finite number in the JSON document ``text``, as written, or None.
+
+    None too when ``text`` is not a JSON array or object: whether a JSON column parses is
+    its reader's business, and a plain string is not a document.
+    """
+    first = text[:1]
+    if first.isspace():  # a reader's `json.loads` skips it too; never copy a long text for it
+        first = text.lstrip()[:1]
+    if first not in ("[", "{"):
+        return None
+    try:
+        json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+    except _NonFinite as found:
+        return found.token
+    except (ValueError, RecursionError):
+        return None
+    return None
+
+
+def _non_finite_in(value: object) -> str | None:
+    """The first non-finite number inside an already-parsed JSON value (a JSON column)."""
+    if isinstance(value, float):
+        return None if math.isfinite(value) else str(value)
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for part in value:
+            found = _non_finite_in(part)
+            if found is not None:
+                return found
+    return None
+
+
+def non_finite_json_value(model: type, item: dict) -> tuple[str, str] | None:
+    """The first checked text column of ``item`` whose JSON holds a non-finite number, as
+    ``(key, token)``, or None."""
+    for key in checked_json_columns(model):
+        value = item.get(key)
+        if isinstance(value, str):
+            found = non_finite_json(value)
+        elif isinstance(value, (list, dict)):
+            found = _non_finite_in(value)
+        else:
+            continue
+        if found is not None:
+            return key, found
+    return None
+
+
+def json_number_refusal_sentence(model: type, key: str, token: str) -> str:
+    table = model.__tablename__
+    what = JSON_TEXT_PHRASES.get((table, key), f"the {key} of a row in {table}")
+    shown = token if len(token) <= _SHOWN_LIMIT else token[:_SHOWN_LIMIT] + "…"
+    return (
+        f"This file can't be imported: {what} holds the number “{shown}”, which is not a "
+        "number Mixed Measures can store. The file may be damaged or edited by hand. "
+        "Nothing was imported."
+    )
 
 
 def refuse_non_finite_values_in_file(data: dict) -> None:
@@ -280,3 +448,15 @@ def refuse_non_finite_values_in_file(data: dict) -> None:
         for item in rows:
             if isinstance(item, dict):
                 refuse_non_finite_values(model, item)
+    # #1878: and every inline row holding a JSON text column (`"project"` and the two
+    # configs are one object each; a v7 `.jsonl` member is never a list here). A key the
+    # loop above walked had both checks already (`refuse_non_finite_values`).
+    for key, model in JSON_FILE_KEYS.items():
+        if key in NUMBER_FILE_KEYS:
+            continue
+        rows = data.get(key)
+        for item in ([rows] if isinstance(rows, dict) else rows if isinstance(rows, list) else []):
+            if isinstance(item, dict):
+                found = non_finite_json_value(model, item)
+                if found is not None:
+                    raise ValueError(json_number_refusal_sentence(model, *found))

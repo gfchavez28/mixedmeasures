@@ -312,7 +312,8 @@ class TestTheRestoredDatabaseGetsStartupsRepairs:
 
         def restore(*a, **k):
             events.append("swap")
-            return SimpleNamespace(filename="pre_restore_x.mmbackup", created_at="2026-01-01T00:00:00+00:00")
+            return SimpleNamespace(filename="pre_restore_x.mmbackup", created_at="2026-01-01T00:00:00+00:00",
+                                   database_damaged=False)
 
         def repairs(session_factory):
             assert session_factory is backup_router.SessionLocal

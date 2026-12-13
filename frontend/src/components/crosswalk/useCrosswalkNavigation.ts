@@ -24,6 +24,13 @@ interface UseCrosswalkNavigationOptions {
   projectId: number
   searchQuery: string
   setSearchQuery: (q: string) => void
+  /**
+   * #1993 — the grid's lists have answered, so a row or group the address names can be found.
+   * REQUIRED: the landing ran 50 ms after MOUNT, before the rows existed, so a `?focusRow=` from
+   * another page (the Data view's *Open School in crosswalk*) found nothing and logged "Stale focus
+   * target" over a row then drawn on screen (driven 2026-12-13b). The target is now held until ready.
+   */
+  ready: boolean
 }
 
 function storageKey(pid: number, field: 'search' | 'scrollY'): string {
@@ -34,9 +41,12 @@ export function useCrosswalkNavigation({
   projectId,
   searchQuery,
   setSearchQuery,
+  ready,
 }: UseCrosswalkNavigationOptions) {
   const [searchParams] = useSearchParams()
   const mountedRef = useRef(false)
+  /** The row or group the address names, held until the grid can show it (#1993). */
+  const pendingTargetRef = useRef<string | null>(null)
 
   // On mount: restore search from sessionStorage (URL wins if set); scroll
   // to focusRowId / focusDomainId (both are equivalence_group_id for rows,
@@ -74,13 +84,12 @@ export function useCrosswalkNavigation({
     }
 
     if (resolved) {
-      const testId =
+      pendingTargetRef.current =
         resolved.kind === 'eg'
           ? `crosswalk-row-eg-${resolved.id}`
           : `crosswalk-row-col-${resolved.id}`
-      applyFocus(testId)
     } else if (focusDomainId) {
-      applyFocus(`crosswalk-bracket-${focusDomainId}`)
+      pendingTargetRef.current = `crosswalk-bracket-${focusDomainId}`
     }
 
     // Restore scroll position if we have one and no focus target took
@@ -111,6 +120,15 @@ export function useCrosswalkNavigation({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // #1993 — land on the address's target once the grid has answered (declared AFTER the mount
+  // effect, so a grid already answered on mount lands in the same commit). Once only.
+  useEffect(() => {
+    if (!ready || !pendingTargetRef.current) return
+    const testId = pendingTargetRef.current
+    pendingTargetRef.current = null
+    applyFocus(testId)
+  }, [ready])
 }
 
 function applyFocus(testId: string) {

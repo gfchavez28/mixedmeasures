@@ -40,6 +40,8 @@ interface RestoreVars {
   source: RestoreSource
   videoExcluded: boolean
   videoFilesExcluded: number
+  /** #1989 — the preview's withdrawal sentence, said again once restored. */
+  withdrawalWarning: string | null
 }
 
 /** What the researcher is told when the request itself failed — no server
@@ -215,6 +217,7 @@ export default function RestoreBackupDialog({
       source,
       videoExcluded: preview?.manifest.video_excluded ?? false,
       videoFilesExcluded: preview?.manifest.video_files_excluded ?? 0,
+      withdrawalWarning: preview?.withdrawal_warning ?? null,
     })
   }
 
@@ -450,11 +453,30 @@ function RestoredView({
                 <span className="font-medium text-mm-text">{sourceName}</span> has been restored.
                 Reload Mixed Measures to open the restored data.
               </p>
-              <p>
-                The data you had before this restore was saved first, as the “{beforeLabel}”
-                backup from {formatTakenAt(result.pre_restore_taken_at)}. It is in Backup history
-                if you need to go back.
-              </p>
+              {/* #1989 — the preview's withdrawal sentence, said again: the restore replaced
+                * the record that named them, so after the reload nothing does. Second, so the
+                * line above still says what happened; inside the description, so Reload's
+                * `aria-describedby` reads it too. The words are the server's (#1936). */}
+              {vars?.withdrawalWarning && (
+                <p className="rounded border border-amber-300 dark:border-amber-600 bg-amber-50 dark:bg-amber-900/20 p-2 text-amber-800 dark:text-amber-300">
+                  {vars.withdrawalWarning} Nothing in Mixed Measures will say this after the reload.
+                </p>
+              )}
+              {/* #1741: a damaged database is kept, not offered as a way back —
+                * its backup cannot be restored (the preview refuses it). */}
+              {result.pre_restore_database_damaged ? (
+                <p>
+                  The data you had before this restore was damaged. It was kept as it was, in
+                  the “{beforeLabel}” backup from {formatTakenAt(result.pre_restore_taken_at)}, so
+                  nothing was thrown away, but that backup cannot be restored.
+                </p>
+              ) : (
+                <p>
+                  The data you had before this restore was saved first, as the “{beforeLabel}”
+                  backup from {formatTakenAt(result.pre_restore_taken_at)}. It is in Backup history
+                  if you need to go back.
+                </p>
+              )}
               {/* Only when something WAS left out: every automatic backup sets
                 * the flag, and "did not include 0 video recordings" is noise. */}
               {vars?.videoExcluded && n > 0 && (

@@ -17,17 +17,19 @@ import { useTheme } from '@/lib/theme-context'
 import { getUnfocusedStyle } from '@/lib/utils'
 import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import { restoredNoteMessage } from '@/lib/note-restore-message'
+import { type ChipColors, SECTION_CHIP } from '@/lib/section-colors'
 
 type SourceFilter = 'all' | 'conversations' | 'documents' | 'observations' | 'text'
 
-const SOURCE_FILTER_COLORS: Record<SourceFilter, { active: string; inactive: string }> = {
-  all:           { active: 'bg-mm-text text-mm-bg', inactive: 'bg-mm-bg text-mm-text-muted hover:bg-mm-surface-hover' },
-  conversations: { active: 'bg-teal-600 text-white dark:bg-teal-500 dark:text-white', inactive: 'bg-teal-50 text-teal-700 hover:bg-teal-100 dark:bg-teal-900/20 dark:text-teal-300 dark:hover:bg-teal-900/30' },
-  documents:     { active: 'bg-indigo-600 text-white dark:bg-indigo-500 dark:text-white', inactive: 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-300 dark:hover:bg-indigo-900/30' },
-  text:          { active: 'bg-sky-600 text-white dark:bg-sky-500 dark:text-white', inactive: 'bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-900/20 dark:text-sky-300 dark:hover:bg-sky-900/30' },
-  // Rose — see the note beside `observation` in memo-constants.ts. Teal is taken
-  // by conversations in this palette.
-  observations:  { active: 'bg-rose-600 text-white dark:bg-rose-500 dark:text-white', inactive: 'bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-900/20 dark:text-rose-300 dark:hover:bg-rose-900/30' },
+// #1902 (d) — each source chip in its WORKSPACE's colour (`lib/section-colors.ts`,
+// decided on pictures 2026-12-11d); *Text* is a survey answer, the Datasets
+// workspace's. The palette this replaced was teal / indigo / sky / rose.
+const SOURCE_FILTER_COLORS: Record<SourceFilter, ChipColors> = {
+  all: { active: 'bg-mm-text text-mm-bg', inactive: 'bg-mm-bg text-mm-text-muted hover:bg-mm-surface-hover' },
+  conversations: SECTION_CHIP.conversations,
+  documents: SECTION_CHIP.documents,
+  text: SECTION_CHIP.datasets,
+  observations: SECTION_CHIP.observations,
 }
 
 const SOURCE_FILTERS: { value: SourceFilter; label: string }[] = [

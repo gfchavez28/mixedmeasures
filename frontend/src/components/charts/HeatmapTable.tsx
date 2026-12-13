@@ -161,7 +161,8 @@ export default function HeatmapTable({
                           width: 8,
                           height: 8,
                           borderRadius: '50%',
-                          backgroundColor: row.groupColor || colors.textMuted,
+                          // The group's colour, which a chosen palette's name no longer carries (#1918).
+                          backgroundColor: row.groupDotColor || row.groupColor || colors.textMuted,
                           flexShrink: 0,
                           display: 'inline-block',
                         }}

@@ -61,6 +61,32 @@ the single-page app that the backend serves same-origin at
   and `unresponsive` fires only when input goes unanswered.
 - `renderer-recovery.test.js` — `node --test` suite for the above, including a
   source scan that `main.js` wires it onto the main window.
+- `key-manager.js` — the at-rest encryption key: minted on first run and wrapped by
+  the OS keychain (`safeStorage`), read back on every launch, saved as a recovery
+  file from Settings, and stored again from that file (`importRecoveryKey`, which
+  sets the old key file aside). `key-manager.test.js` is its suite.
+- `key-import.js` — the recovery-key import at startup (#1742): when the stored key
+  is lost, damaged or missing, the key error's own dialog offers *Import recovery
+  key…*; the engine checks the chosen key opens the database in a process of its own
+  (`backend-process.js::checkKeyOpensDatabase`, the engine's `MM_KEY_CHECK=1`)
+  before anything is stored. Same Electron-free split: dialogs, file reads, the check
+  and the store are injected. `key-import.test.js` and `key-check.test.js` are its
+  suites; the check's line is mirrored by hand with `backend/app/startup_errors.py`
+  and pinned by `backend/tests/test_key_check_1742.py`.
+- `startup-restore.js` — the crash dialog's *Restore the newest backup…* (#1742, its
+  second half): when the engine refuses a database that will not read, it names the
+  failure's kind on an `MM-FATAL-KIND:` line (`fatal-error.js` reads it), and the dialog
+  offers the restore — and, for a database another installation made, *Import recovery
+  key…* (`key-import.js::importKeyFromFile`). The engine finds and restores the backup in
+  a process of its own (`backend-process.js::runStartupRestoreStep`, the engine's
+  `MM_STARTUP_RESTORE=find|run`); `main.js` then starts it again with no restart. Same
+  Electron-free split. `startup-restore.test.js` is its suite; both lines are mirrored by
+  hand with `backend/app/startup_errors.py` and pinned by
+  `backend/tests/test_startup_restore_1742.py`.
+  Both engine modes — the key check and the startup restore — are entered INSIDE the
+  frozen bundle on every release leg by `release.yml`'s *Smoke — the frozen engine's key
+  check and startup restore* (`backend/scripts/check_frozen_modes.py`, #1935), pinned
+  to every leg by `build-config.test.js`.
 - `packaged-files.test.js` — the guard on `build.files` (#761). See below.
 - `build-config.test.js` — the guard on the rest of `build` (#759). Validates the
   config against the **installed** `app-builder-lib/scheme.json`, so a key the next
@@ -255,8 +281,9 @@ while it shows. **The same is true of the renderer-recovery dialogs
 them in a real Electron on Linux: 42.3.3 (2026-09-26), 42.11.8 at the runtime
 bump (2026-09-28), 44.5.1 at the major move (2026-10-04 — the kill-by-process-id
 fallback still fires there), 44.9.3 at #1366's move (2026-10-28, all seven
-results as before), and 44.11.2 for 1.7.0 (2026-11-18, the RESULTS line
-identical to 44.9.3's). Whether they appear on the packaged Windows build, and whether
+results as before), 44.11.2 for 1.7.0 (2026-11-18, the RESULTS line
+identical to 44.9.3's), and 44.12.1 for 1.9.0 (2026-12-10, #1795: identical
+again, 44.11.2 re-run beside it). Whether they appear on the packaged Windows build, and whether
 the hang path's kill behaves the same there, is a §4b check. **Re-run that harness in
 the new binary whenever the runtime moves**
 (the internal design notes, git-ignored; run steps in its
@@ -283,7 +310,8 @@ and confirm the backend process exits and a shutdown backup is written.
 - On encrypted databases, the shell inspects the database header before minting a
   first-run key: an existing plaintext database stays plaintext, and an encrypted
   database with a missing key file fails clearly toward the recovery key rather
-  than minting a useless new one.
+  than minting a useless new one — and, with a keychain to store it in, offers to
+  import that key (#1742).
 - On Windows, process teardown uses `taskkill /T /F`, so the graceful-shutdown
   backup does not run on a Windows quit. The automatic backup is the mitigation:
   since #1186 it is taken a couple of minutes after launch whenever the last one is
@@ -292,9 +320,11 @@ and confirm the backend process exits and a shutdown backup is written.
   platforms get a clean `SIGTERM` shutdown, except a quit while the backend is
   updating the database: that is a `SIGKILL` on every platform, and the update is
   undone and runs again at the next launch (#1362).
-- The shipped Electron runtime is locked to a release on a supported line (44.11.2,
-  taken on 2026-11-18 for 1.7.0 — 44.9.3 lacks the fix for CVE-2026-125350, an
-  exploited Chromium bug fixed in 44.11.1; before it 44.9.3, taken on 2026-10-28 for
+- The shipped Electron runtime is locked to a release on a supported line (44.12.1,
+  taken on 2026-12-10 for 1.9.0 — the line's newest admitted release at 1.9.0's
+  start, #1795; before it 44.11.2, taken on 2026-11-18 for 1.7.0 — 44.9.3 lacks the
+  fix for CVE-2026-125350, an exploited Chromium bug fixed in 44.11.1; before that
+  44.9.3, taken on 2026-10-28 for
   1.5.8 — GHSA-jr5w names 44.5.1, which the 44 move took on 2026-10-04 as the line's
   head, #1366; 42 reached end of life 2026-10-20),
   with a floor guarded by `runtime-floor.test.js`. **Supported is dated:** Electron

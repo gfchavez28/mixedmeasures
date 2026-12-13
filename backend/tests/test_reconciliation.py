@@ -378,6 +378,75 @@ def test_source_filter(db_session):
     assert all(u["source_id"] == 900 for u in resp["units"])
 
 
+def test_units_in_scope_tells_a_source_nobody_double_coded_from_one_that_agrees(db_session):
+    """#1950 — narrowed to one source with *Needs review* on, an empty page meant two things.
+
+    The grid's picker lists every source, and narrowing to one that no two coders coded gave
+    an empty page under the default filter, which the grid read as "All units have consensus"
+    under a green tick (driven on the Ferncrest example, 2026-12-12c: *FG – High Gain B*).
+    ``units_in_scope`` — the narrowing's units BEFORE the review filter — tells the two apart.
+    ``total`` cannot: it is counted after the filter, so it is 0 in both cases.
+
+    Four conversations, so each arm has its own: C1 double-coded and agreeing, C2 coded by
+    one coder, C3 coded by nobody, C4 double-coded with one agreement and one disagreement
+    (which makes the review filter and the scope count differ project-wide).
+    """
+    db = db_session
+    pid, _ = _conv(db, cid=900, name="C1")
+    for conv_id, name in ((901, "C2"), (902, "C3"), (903, "C4")):
+        db.add(Conversation(id=conv_id, project_id=pid, name=name))
+    db.flush()
+    _coder(db, 2, "B")
+    _seg(db, 9001, 900, 0)                       # C1: both coders, agree
+    _seg(db, 9101, 901, 0)                       # C2: coder A only
+    _seg(db, 9201, 902, 0)                       # C3: nobody
+    _seg(db, 9301, 903, 0)                       # C4: both coders, agree
+    _seg(db, 9302, 903, 1)                       # C4: A only — B engaged C4, so a disagreement
+    _code(db, 901, pid, 1, name="X")
+    for sid in (9001, 9301):
+        _apply(db, 901, 1, segment_id=sid)
+        _apply(db, 901, 2, segment_id=sid)
+    _apply(db, 901, 1, segment_id=9101)
+    _apply(db, 901, 1, segment_id=9302)
+
+    def narrowed(conv_id, disagreements_only):
+        return build_reconciliation(db, pid, source_type="conversation", source_id=conv_id,
+                                    disagreements_only=disagreements_only)
+
+    # Agreeing source: nothing needs review, but its unit is in scope.
+    agree = narrowed(900, True)
+    assert agree["available"] is True
+    assert agree["units"] == [] and agree["total"] == 0
+    assert agree["units_in_scope"] == 1
+
+    # A source no two coders coded: nothing in scope under EITHER filter.
+    for only in (True, False):
+        for conv_id in (901, 902):
+            resp = narrowed(conv_id, only)
+            assert resp["available"] is True and resp["units"] == [] and resp["total"] == 0
+            assert resp["units_in_scope"] == 0, (conv_id, only)
+
+    # Project-wide, the count ignores the review filter (C1's unit + C4's two) while `total`
+    # follows it (C4's disagreement only) — the two are different numbers here.
+    review = build_reconciliation(db, pid, disagreements_only=True)
+    everything = build_reconciliation(db, pid, disagreements_only=False)
+    assert review["total"] == 1
+    assert everything["total"] == 3
+    assert review["units_in_scope"] == everything["units_in_scope"] == 3
+
+
+def test_units_in_scope_is_zero_when_unavailable(db_session):
+    """#1950 — the early answer (fewer than two coders on a shared source) carries the count."""
+    db = db_session
+    pid, cid = _conv(db)
+    _seg(db, 9001, cid, 0)
+    _code(db, 901, pid, 1)
+    _apply(db, 901, 1, segment_id=9001)
+    resp = build_reconciliation(db, pid)
+    assert resp["available"] is False
+    assert resp["units_in_scope"] == 0
+
+
 # ── exclusions / equivalence / coder subset / dataset values ──────────────────
 
 

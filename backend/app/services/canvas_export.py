@@ -50,6 +50,9 @@ class ChartTable:
     rows: list[list[str]]
     too_large: bool = False
     note: str = ""
+    # #1899 — printed under the chart's IMAGE as well as its table (the note only under a table):
+    # what a captured image no longer says, a blind Timeline's scope.
+    caption: str = ""
 
 
 @dataclass(frozen=True)
@@ -430,9 +433,10 @@ def _render_node(
                 logger.warning("Failed to embed chart image for material %s", material_id)
                 png_bytes = None  # fall through to table
 
-        # The client's data table (when no image, or image embed failed) — #1406 D5.
+        # The client's data table — drawn when there is no image (or its embed failed), #1406 D5;
+        # read either way since #1899, for the caption it may carry.
         table_data = None
-        if not png_bytes and chart_tables and material_id is not None:
+        if chart_tables and material_id is not None:
             try:
                 table_data = chart_tables.get(int(material_id))
             except (ValueError, TypeError):
@@ -450,6 +454,8 @@ def _render_node(
             r = p.add_run("Chart data unavailable")
             r.italic = True
             r.font.color.rgb = RGBColor(0x9C, 0xA3, 0xAF)
+        if table_data is not None:
+            _write_note(doc, table_data.caption)
 
         if tag:
             t = doc.add_paragraph()
@@ -632,6 +638,7 @@ def export_canvas_docx(
                 rows=[[xml_safe_text(c) for c in r] for r in t.rows],
                 too_large=t.too_large,
                 note=xml_safe_text(t.note),
+                caption=xml_safe_text(t.caption),
             )
             for mid, t in chart_tables.items()
         }

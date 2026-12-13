@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { stripComments } from './strip-comments'
 import { join } from 'node:path'
-import { focusedElementOwnsKey, focusIsOnAnotherControl, ACTIVATION_KEYS } from './keyboard-scope'
+import { focusedElementOwnsKey, focusIsOnAnotherControl, isBareKey, ACTIVATION_KEYS } from './keyboard-scope'
+import { sourceFiles, srcRel, SOURCE_SCAN_TIMEOUT_MS } from '@/test-support/source-tree'
 
 /**
  * #784 — a global keyboard layer must not claim a key the focused control owns.
@@ -215,5 +216,169 @@ describe('focusIsOnAnotherControl', () => {
     expect(focusIsOnAnotherControl(el('<button role="button"></button>'))).toBe(true)
     // …and a listbox built on a <button> tag is the surface, not a control.
     expect(focusIsOnAnotherControl(el('<button role="listbox"></button>'))).toBe(false)
+  })
+})
+
+/**
+ * #1940 — a one-key shortcut acts on a BARE key.
+ *
+ * The defect this pins, MEASURED on a scratch install before the fix (2026-12-10h): with
+ * a passage selected, Ctrl+C, Cmd+C and Alt+C each opened *Create code* and no copy ran;
+ * Ctrl+S quoted the passage; Ctrl+N opened *Create note*; Ctrl+J jumped to the next
+ * uncoded passage; and on the observation page Ctrl+P cut a new clip. The letter verbs
+ * compared `e.key` and asked nothing about the modifiers, while the digits beside them
+ * always had.
+ *
+ * ⚠️ Written as POPULATIONS over the keys the coding pages bind × the modifiers, not as
+ * the two presses that were reported (#771's lesson: the per-case form ships partial).
+ */
+describe('isBareKey (#1940)', () => {
+  type Mods = Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey', boolean>>
+  const ev = (key: string, mods: Mods = {}) =>
+    ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods })
+
+  /** What the coding pages, the Codebook page and the reconciliation grid bind today. */
+  const LETTERS = ['c', 's', 'n', 'j', 'g', 'r', 'i', 'o', 'p', 'u', 'k', 'l', 'm', 'M', 'G', 'J', 'K']
+  const DIGITS = ['0', '1', '5', '9']
+  const NAMED = ['F2', ' ', 'Enter', 'Delete', 'Backspace']
+  const SYMBOLS = ['[', ']', ',', '.', '<', '>']
+  const EVERY_KEY = [...LETTERS, ...DIGITS, ...NAMED, ...SYMBOLS]
+
+  it('a key pressed with no Ctrl, Cmd or Alt is bare', () => {
+    for (const key of EVERY_KEY) expect(isBareKey(ev(key)), key).toBe(true)
+  })
+
+  it('Shift is not a command — it is part of how `G`, `<` and `M` are typed', () => {
+    for (const key of ['G', 'M', '<', '>', 'F2', ' ']) {
+      expect(isBareKey(ev(key, { shiftKey: true })), key).toBe(true)
+    }
+  })
+
+  describe('population: Ctrl or Cmd makes EVERY key a command', () => {
+    for (const mod of ['ctrlKey', 'metaKey'] as const) {
+      it(`${mod} — ${EVERY_KEY.length} keys`, () => {
+        for (const key of EVERY_KEY) expect(isBareKey(ev(key, { [mod]: true })), key).toBe(false)
+      })
+    }
+  })
+
+  it('population: Alt makes a letter, a digit or a named key a command', () => {
+    for (const key of [...LETTERS, ...DIGITS, ...NAMED]) {
+      expect(isBareKey(ev(key, { altKey: true })), key).toBe(false)
+    }
+  })
+
+  // `[` is Option+5 on a German Mac keyboard and AltGr+8 on a German Windows one, and
+  // Windows may report AltGr as Ctrl+Alt. Refusing every Alt would take Text Coding's
+  // `[` / `]` away from those keyboards — the fix must not cost a shortcut that works.
+  it('Alt with a SYMBOL is that symbol — some keyboards type it no other way', () => {
+    for (const key of SYMBOLS) {
+      expect(isBareKey(ev(key, { altKey: true })), `Alt+${key}`).toBe(true)
+      expect(isBareKey(ev(key, { altKey: true, ctrlKey: true })), `AltGr as Ctrl+Alt+${key}`).toBe(true)
+    }
+  })
+
+  it('…but Cmd with it, or Ctrl alone, is still a command', () => {
+    for (const key of SYMBOLS) {
+      expect(isBareKey(ev(key, { altKey: true, metaKey: true })), `Cmd+Alt+${key}`).toBe(false)
+      expect(isBareKey(ev(key, { ctrlKey: true })), `Ctrl+${key}`).toBe(false)
+    }
+  })
+
+  it('a LETTER typed through Option or AltGr is still a letter, and a dead key is no key', () => {
+    // Option+s on a US Mac keyboard, AltGr+c / AltGr+n on a Polish one, Option+n (a dead key).
+    for (const key of ['ß', 'ć', 'ń', 'é', 'Dead']) {
+      expect(isBareKey(ev(key, { altKey: true })), key).toBe(false)
+    }
+    // …and Ctrl+Alt+letter (no layout types `s` that way) stays a command.
+    expect(isBareKey(ev('s', { altKey: true, ctrlKey: true }))).toBe(false)
+  })
+})
+
+/**
+ * #1940 — every handler that compares a key with ONE LETTER decides about the modifiers.
+ *
+ * The fix went into five listeners (the coding pages' shortcut layer, Text Coding's `n`,
+ * the Codebook page's M / G, the reconciliation grid's J / K and the rating strip's
+ * digits) because each had been written separately and each compared `e.key` alone. A
+ * sixth written tomorrow would do the same; this fails until it either asks `isBareKey`
+ * or names the modifier on the line that matches the letter (Ctrl+Z, Cmd+K).
+ *
+ * ⚠️ RESIDUAL, stated: the scan knows two spellings — `.key === 'x'` and `case 'x':`
+ * under a `switch (e.key)`. A key map (`extraKeys: { g: … }`) is covered at its ONE
+ * dispatcher, the hook; a handler spelled another way is not seen here.
+ */
+describe('#1940 population — a letter-key handler asks isBareKey or names its modifier', () => {
+  const LETTER_COMPARE = /\.key(?:\.toLowerCase\(\))?\s*===\s*'[A-Za-z]'/
+  const LETTER_CASE = /case\s+'[A-Za-z]'\s*:/
+  const KEY_SWITCH = /switch\s*\(\s*(?:e|event|ev)\.key\s*\)/
+  const NAMES_MODIFIER = /\b(?:ctrlKey|metaKey)\b/
+
+  /** The offending lines of one source text: a letter match with no decision about Ctrl/Cmd. */
+  function offences(src: string): string[] {
+    if (src.includes('isBareKey(')) return []
+    const keySwitch = KEY_SWITCH.test(src)
+    return src.split('\n').filter((line, i, lines) => {
+      const matches = LETTER_COMPARE.test(line) || (keySwitch && LETTER_CASE.test(line))
+      if (!matches) return false
+      // The modifier may sit on the line itself or open the block the line is in
+      // (`if (e.ctrlKey || e.metaKey) {` one or two lines above — CanvasView's undo).
+      return !NAMES_MODIFIER.test([lines[i - 2] ?? '', lines[i - 1] ?? '', line].join('\n'))
+    }).map(l => l.trim())
+  }
+
+  it('the predicate sees the shapes that shipped, and not the ones that are fine', () => {
+    // FALSIFIERS — the three shapes #1940 fixed, as they stood:
+    expect(offences(`if (e.key === 's') { e.preventDefault(); quote() }`)).toHaveLength(1)
+    expect(offences(`switch (e.key) {\n  case 'j': case 'J': next(); break\n}`)).toHaveLength(1)
+    expect(offences(`if (e.key === 'm' || e.key === 'M') {\n  move()\n}`)).toHaveLength(1)
+    // …and what must NOT be flagged:
+    expect(offences(`if ((e.ctrlKey || e.metaKey) && e.key === 'z') undo()`)).toEqual([])
+    expect(offences(`if (e.ctrlKey || e.metaKey) {\n  if (e.key === 'z') undo()\n}`)).toEqual([])
+    expect(offences(`if (!isBareKey(e)) return\nif (e.key === 's') quote()`)).toEqual([])
+    // a `case 'p':` in a switch over something that is not a key (a sort column)
+    expect(offences(`switch (sortKey) {\n  case 'p': return 1\n}`)).toEqual([])
+  })
+
+  it('no source file matches a letter key without deciding', () => {
+    const files = sourceFiles({
+      ext: 'both',
+      floor: 400,
+      sentinels: ['hooks/useCodeChordShortcuts.ts', 'components/TextCodePanel.tsx', 'pages/CodebookView.tsx'],
+    })
+    const seen: string[] = []
+    const failing: string[] = []
+    for (const abs of files) {
+      const src = stripComments(readFileSync(abs, 'utf8'))
+      const hasLetter = src.split('\n').some(l => LETTER_COMPARE.test(l))
+        || (KEY_SWITCH.test(src) && src.split('\n').some(l => LETTER_CASE.test(l)))
+      if (!hasLetter) continue
+      seen.push(srcRel(abs))
+      for (const line of offences(src)) failing.push(`${srcRel(abs)}: ${line}`)
+    }
+    // SELF-CHECK: the scan can still SEE its population — the five #1940 touched are in it.
+    expect(seen).toEqual(expect.arrayContaining([
+      'hooks/useCodeChordShortcuts.ts',
+      'components/TextCodePanel.tsx',
+      'pages/CodebookView.tsx',
+      'components/qualitative-analysis/ReconciliationGrid.tsx',
+    ]))
+    expect(failing).toEqual([])
+  }, SOURCE_SCAN_TIMEOUT_MS)
+
+  // The Codebook page's listener cannot be rendered into a multi-selection in jsdom, so
+  // its guard is pinned by POSITION — and was driven in Chrome (2026-12-10h, two
+  // categories selected: with the guard off, Ctrl+G, Cmd+G and Alt+G each opened *Merge 2
+  // categories* and Ctrl+M started a move; with it on, none did and bare G and M still do).
+  // `m` can MOVE the selected codes with no dialog, so the guard must come before it.
+  it('the Codebook page asks before its first letter, and after its selection check', () => {
+    const src = stripComments(readFileSync(join(__dirname, '..', 'pages/CodebookView.tsx'), 'utf8'))
+    const gate = src.indexOf('if (multiSelect.size === 0) return')
+    const guard = src.indexOf('if (!isBareKey(e)) return')
+    const firstLetter = src.indexOf("e.key === 'm'")
+    expect(gate, 'the multi-select gate moved').toBeGreaterThan(-1)
+    expect(firstLetter, "the `m` shortcut moved").toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(gate)
+    expect(guard).toBeLessThan(firstLetter)
   })
 })

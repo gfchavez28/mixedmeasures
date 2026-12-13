@@ -10,6 +10,8 @@ import {
   getGroupValues,
   buildColumnDomainColorMap,
   detectDivergingCenter,
+  metricsHaveMixedScales,
+  responseLabelsOf,
   getMetricSortValue,
   metricTypeTakesGrouping,
   selectionHasOrderedScale as hasOrderedScale,
@@ -202,34 +204,14 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
   // Extract response labels from current metric results (for Exclude Values + Hide from Chart).
   // Also include currently-excluded values so they remain visible in the checkbox list
   // even after recomputation removes them from result data.
-  const responseLabels = useMemo(() => {
-    const labels = new Set<string>()
-    for (const m of selectedMetrics) {
-      for (const r of m.results) {
-        if (r.result_data?.scale_order) {
-          (r.result_data.scale_order as string[]).forEach(k => labels.add(k))
-        } else if (r.result_data?.counts) {
-          Object.keys(r.result_data.counts).forEach(k => labels.add(k))
-        }
-      }
-    }
-    for (const v of excludeValues) labels.add(v)
-    return Array.from(labels)
-  }, [selectedMetrics, excludeValues])
+  // #1925: one reading with a Canvas embed's diverging centre (`chart-data.ts`).
+  const responseLabels = useMemo(
+    () => responseLabelsOf(selectedMetrics, excludeValues),
+    [selectedMetrics, excludeValues],
+  )
 
   // Detect whether selected metrics have mixed scale orders
-  const hasMixedScales = useMemo(() => {
-    const scaleOrders: string[] = []
-    for (const m of orderedMetrics) {
-      for (const r of m.results) {
-        if (r.result_data?.scale_order) {
-          scaleOrders.push(JSON.stringify(r.result_data.scale_order))
-        }
-      }
-    }
-    if (scaleOrders.length <= 1) return false
-    return new Set(scaleOrders).size > 1
-  }, [orderedMetrics])
+  const hasMixedScales = useMemo(() => metricsHaveMixedScales(orderedMetrics), [orderedMetrics])
 
   // Scale compatibility: disable frequency charts when types or scales are mixed
   const scaleCompatible = !hasMixedTypes && !hasMixedScales

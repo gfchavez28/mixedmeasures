@@ -12,7 +12,7 @@ import DeriveVariableDialog from '@/components/DeriveVariableDialog'
 import { useCreateVariable } from '@/hooks/useCreateVariable'
 import { useDeriveVariable } from '@/hooks/useDeriveVariable'
 import { variableViewPath } from '@/lib/dataset-routes'
-import { countLabel, plural } from '@/lib/format'
+import { countLabel } from '@/lib/format'
 import './dataset-view.css'
 import { findRecordCell, revealRecordCell } from '@/lib/dataset-record-focus'
 import { nextGridCoord, rovingStop } from '@/lib/dataset-grid-nav'
@@ -39,12 +39,15 @@ import {
   crosswalkApi,
   extractApiError,
   isRequestTimeout,
+  isNotFoundAnswer,
   saveFailureMessage,
   type DatasetColumn,
   type DatasetDataResponse,
   type RecodeDefinitionSummary,
   DATASET_PAGE_SIZE,
 } from '@/lib/api'
+import { parseRouteId } from '@/lib/route-id'
+import { NotFoundState } from '@/components/NotFoundState'
 import { toast } from 'sonner'
 import { reportsItsOwnFailure } from '@/lib/query-client'
 import {
@@ -76,6 +79,7 @@ import { useBlindScope } from '@/hooks/useBlindScope'
 import { variablesInDataset, withheldGroupScoresNotice, withheldRatingColumnsNotice } from '@/lib/blind-rating-columns'
 import { focusedElementOwnsKey, focusIsOnAnotherControl } from '@/lib/keyboard-scope'
 import DatasetTabs from '@/components/DatasetTabs'
+import { DatasetSummary } from '@/components/DatasetSummary'
 
 const EMPTY_DOMAIN_SCORES: import('@/lib/api').DomainScoreColumn[] = []
 
@@ -238,7 +242,10 @@ const DataGridHead = memo(function DataGridHead({
 export default function DatasetView() {
   const { projectId, datasetId } = useParams<{ projectId: string; datasetId: string }>()
   const pid = parseInt(projectId || '0')
-  const iid = parseInt(datasetId || '0')
+  // #1906 — `parseInt` read `/datasets/12abc` as dataset 12 and opened it. An
+  // address that names none is 0 to the queries below (each gated on `!!iid`).
+  const parsedDatasetId = parseRouteId(datasetId)
+  const iid = parsedDatasetId ?? 0
   // #1608 — while blind the participant table's rating columns are left out by the server
   // (a shared snapshot of every coder's ratings). Fail closed: no fetch before the blind
   // state is settled, nor while withholding with no one to scope to (`useBlindScope`).
@@ -1311,8 +1318,18 @@ export default function DatasetView() {
   }, [])
 
   // ── Early returns (after all hooks) ───────────────────────────────────
+  // #1906 — before the loading line: with no id the query never runs, and the
+  // page said "Failed to load dataset data" about a request it never made.
+  if (parsedDatasetId === null) {
+    return <NotFoundState kind="dataset" reason="address" projectId={pid} />
+  }
+
   if (isLoading) {
     return <div className="p-8 text-center text-mm-text-muted">Loading dataset data...</div>
+  }
+
+  if (isNotFoundAnswer(error)) {
+    return <NotFoundState kind="dataset" reason="missing" projectId={pid} />
   }
 
   if (error || !data || !dataset) {
@@ -1363,8 +1380,8 @@ export default function DatasetView() {
             columns are counted back in, as the Variables view lists them. */}
         <DatasetTabs projectId={pid} datasetId={iid} variableCount={columnsKnown ? variablesInDataset(columns.length, data?.withheld_rating_columns) : undefined} />
         <div className="w-px h-4 bg-mm-border-subtle" aria-hidden="true" />
-        <div className="flex items-center gap-2 text-sm text-mm-text-secondary mr-auto">
-          {dataset.source && <span>Source: {dataset.source}</span>}
+        <div className="flex items-center gap-2 text-sm text-mm-text-secondary mr-auto min-w-0">
+          {/* #1903 — the same summary the Variables view shows (`DatasetSummary`). */}
           {/* The variable count rides the Variables tab now — repeating it here
               was the same number twice in one band. `total_rows` is the DATASET
               (#800): `rows` is only the page. */}
@@ -1372,7 +1389,7 @@ export default function DatasetView() {
               hand-rolled it: the caption below got it right, this one read
               "1 records". Row 47 made a one-record table the routine state, so
               it is the first thing a researcher sees after adding their first. */}
-          <span><strong className="font-mono tabular-nums">{totalRows.toLocaleString()}</strong> {plural(totalRows, 'record', 'records')}</span>
+          <DatasetSummary source={dataset.source} records={totalRows} />
           {/* 🔴 Row 45 (i) — THE HONEST HALF OF THE FRESHNESS PAIR. The table
               states WHEN it was computed, always, and never that it is up to
               date: MEASURED, eight input classes move a rating score and no

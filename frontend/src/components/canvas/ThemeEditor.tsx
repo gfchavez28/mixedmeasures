@@ -57,9 +57,15 @@ interface ThemeEditorProps {
    * #1815 — registers a function that sends this editor's WAITING save now (nothing when none
    * waits); returns its unregister. The Writing view calls every one before a snapshot restore
    * (`writing-saves.ts`), so a change still inside its debounce reaches the server first.
+   * #1884 — called with `force`, it sends the editor's content whether or not a save waits: the
+   * Writing view forces a section whose last save FAILED (nothing waits then, and the editor
+   * holds the only copy of the change).
    */
-  registerFlush?: (flush: () => void) => () => void
+  registerFlush?: (flush: ThemeFlush) => () => void
 }
+
+/** #1815 / #1884 — send this editor's save now: the waiting one, or (`force`) its content regardless. */
+export type ThemeFlush = (force: boolean) => void
 
 // ── Auto-save constants ──────────────────────────────────────────────────
 
@@ -306,8 +312,8 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
   // save: the editor stays mounted, and its save must land before the restore is sent.
   useEffect(() => {
     if (!editor || !registerFlush) return
-    return registerFlush(() => {
-      if (debounceRef.current === undefined) return
+    return registerFlush((force) => {
+      if (!force && debounceRef.current === undefined) return
       clearPendingSave(debounceRef)
       lastSaveRef.current = Date.now()
       onUpdateRef.current(editor.getJSON() as Record<string, unknown>)

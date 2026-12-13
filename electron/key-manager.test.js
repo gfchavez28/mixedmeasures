@@ -58,6 +58,11 @@ function makeFs(seed = {}) {
       return n
     },
     closeSync: () => {},
+    renameSync: (from, to) => {
+      if (!store.has(from)) { const e = new Error(`ENOENT: ${from}`); e.code = 'ENOENT'; throw e }
+      store.set(to, store.get(from))
+      store.delete(from)
+    },
     chmodSync: (p, mode) => { chmods.push([p, mode]) },
     _store: store,
     _chmods: chmods,
@@ -151,8 +156,83 @@ test('exportRecoveryKey throws when keyring unavailable', () => {
 test('importRecoveryKey validates hex and re-wraps the key', () => {
   const fs = makeFs()
   const stored = importRecoveryKey('CD'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs })
-  assert.equal(stored, 'cd'.repeat(32)) // normalized lower
+  assert.deepEqual(stored, { keyHex: 'cd'.repeat(32), setAside: null }) // normalized lower; nothing to set aside
   assert.equal(fs._store.get(KEY_FILE).toString(), 'ENC:' + 'cd'.repeat(32))
+  assert.deepEqual([...fs._store.keys()], [KEY_FILE], 'no staged file left behind')
+})
+
+// --- #1742: the import SETS ASIDE the key file it replaces (#1120 review F8) ---------
+
+const NOW = () => new Date('2026-12-09T23:00:00.123Z')
+const SET_ASIDE = `${KEY_FILE}.replaced-20261209T230000Z`
+const OLD_WRAPPED = Buffer.from('a key file the keyring can no longer open')
+
+test('#1742: importRecoveryKey keeps the old key file under a stamped name, never overwriting it', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED })
+  const stored = importRecoveryKey('cd'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs, now: NOW })
+  assert.deepEqual(stored, { keyHex: 'cd'.repeat(32), setAside: SET_ASIDE })
+  assert.equal(fs._store.get(SET_ASIDE), OLD_WRAPPED, 'the old file, byte for byte')
+  assert.equal(fs._store.get(KEY_FILE).toString(), 'ENC:' + 'cd'.repeat(32))
+  assert.deepEqual([...fs._store.keys()].sort(), [KEY_FILE, SET_ASIDE].sort())
+})
+
+test('#1742: a second import the same second does not overwrite the first set-aside file', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED, [SET_ASIDE]: Buffer.from('the first one') })
+  const stored = importRecoveryKey('cd'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs, now: NOW })
+  assert.equal(stored.setAside, `${SET_ASIDE}-2`)
+  assert.equal(fs._store.get(SET_ASIDE).toString(), 'the first one')
+  assert.equal(fs._store.get(`${SET_ASIDE}-2`), OLD_WRAPPED)
+})
+
+test('#1742: a keyring that does not give the key back stores nothing', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED })
+  const safeStorage = { ...makeSafeStorage(), decryptString: () => 'ef'.repeat(32) }
+  assert.throws(
+    () => importRecoveryKey('cd'.repeat(32), { safeStorage, keyFilePath: KEY_FILE, fs, now: NOW }),
+    /did not give the key back unchanged\. Nothing was changed\./,
+  )
+  assert.deepEqual([...fs._store.entries()], [[KEY_FILE, OLD_WRAPPED]])
+})
+
+test('#1742: a write that fails leaves the old key file where the app reads it', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED })
+  fs.writeFileSync = () => { const e = new Error('ENOSPC: no space left on device'); e.code = 'ENOSPC'; throw e }
+  assert.throws(
+    () => importRecoveryKey('cd'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs, now: NOW }),
+    /could not be written \(ENOSPC: no space left on device\)\. Nothing was changed\./,
+  )
+  assert.deepEqual([...fs._store.entries()], [[KEY_FILE, OLD_WRAPPED]])
+})
+
+test('#1742: when the new file cannot be moved into place, the old one is put back', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED })
+  const rename = fs.renameSync
+  fs.renameSync = (from, to) => {
+    if (from.endsWith('.importing')) { const e = new Error('EPERM: operation not permitted'); e.code = 'EPERM'; throw e }
+    rename(from, to)
+  }
+  assert.throws(
+    () => importRecoveryKey('cd'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs, now: NOW }),
+    /could not be written \(EPERM: operation not permitted\)\. Nothing was changed\./,
+  )
+  assert.equal(fs._store.get(KEY_FILE), OLD_WRAPPED)
+  assert.equal(fs.existsSync(SET_ASIDE), false)
+})
+
+test('#1742: when the old file cannot be put back either, the error says where it is', () => {
+  const fs = makeFs({ [KEY_FILE]: OLD_WRAPPED })
+  const rename = fs.renameSync
+  let calls = 0
+  fs.renameSync = (from, to) => {
+    calls += 1
+    if (calls > 1) { const e = new Error('EPERM: operation not permitted'); e.code = 'EPERM'; throw e }
+    rename(from, to)
+  }
+  assert.throws(
+    () => importRecoveryKey('cd'.repeat(32), { safeStorage: makeSafeStorage(), keyFilePath: KEY_FILE, fs, now: NOW }),
+    (e) => e.message.endsWith(`That file is kept, at: ${SET_ASIDE}`) && !/Nothing was changed/.test(e.message),
+  )
+  assert.equal(fs._store.get(SET_ASIDE), OLD_WRAPPED, 'kept, not lost')
 })
 
 test('importRecoveryKey rejects a malformed recovery key', () => {
@@ -370,74 +450,121 @@ test('resolveKey: missing dbFilePath is a wiring error, not a silent skip', () =
   )
 })
 
-// --- No text promises a recovery-key import the app cannot make (#1120, 2026-11-21) --
+// --- What a key error offers, and what it SAYS it offers, agree (#1742) ------------
 //
-// The import was decided for 1.5.8 (2026-10-12) and no release carried it, while two
-// startup errors, the recovery file and SECURITY.md promised it. This is the guard the
-// 10-12 review described (its F12): while `importRecoveryKey` has no caller in
-// main.js, no researcher-facing text may tell them to import or restore their key.
+// #1120 (2026-11-21) held every surface to "this version cannot import it yet", with a
+// guard that failed the day main.js called `importRecoveryKey` — today. Its successor
+// holds the two halves of the import together: a key error tells the researcher to
+// choose the import EXACTLY when `recoveryKeyImport` is true, which is what makes
+// `key-import.js` draw the button (main.js wires it only on that flag). And no surface
+// says "cannot import" any more.
 
 const realFs = require('node:fs')
 const MAIN_JS = realFs.readFileSync(path.join(__dirname, 'main.js'), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1')
 const SECURITY_MD = realFs.readFileSync(path.join(__dirname, '..', 'SECURITY.md'), 'utf8')
-const KEY_DECRYPT_BROKEN = { seed: { [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY) }, safeStorage: makeSafeStorage({ failDecrypt: true }) }
+const { IMPORT_BUTTON_NAME } = require('./key-manager')
 
-/** The clauses that tell a researcher to import or restore their key without saying
- * the app cannot. Split on every clause mark, because the old wording hid its
- * promise after a dash ("cannot open the existing data — restore using …"). */
-function importPromises(text) {
-  return text
-    .replace(/\s+/g, ' ')
-    .split(/[.;:—]\s*/)
-    .filter((clause) => /recovery[- ]key|this key/i.test(clause))
-    .filter((clause) => /\b(import|restore)\b/i.test(clause) || /covers keychain loss/i.test(clause))
-    .filter((clause) => !/\bcannot\b/i.test(clause))
+/** The error `resolveKey` throws for one stored state. */
+function keyErrorFor({ seed, safeStorage, dbFilePath = DB_FILE }) {
+  try {
+    resolveKey({ safeStorage, keyFilePath: KEY_FILE, dbFilePath, fs: makeFs(seed), randomBytes: fixedRandom })
+  } catch (e) {
+    return e
+  }
+  assert.fail('resolveKey did not throw')
 }
 
-test('#1120: the guard reads the real main.js, and the import still has no caller there', () => {
-  assert.match(MAIN_JS, /registerPrimaryInstance/, 'not the shell entry point')
-  assert.match(MAIN_JS, /saveRecoveryKeyToFile/, 'the EXPORT is wired, so the scan can see a call')
-  assert.doesNotMatch(
-    MAIN_JS, /\bimportRecoveryKey\s*\(/,
-    'An import is wired now: the "cannot import it yet" sentences below are false. Reword them '
-      + '(key-manager.js, SECURITY.md) and retire this guard in the same change.',
+const WITH_DB = { [DB_FILE]: ENCRYPTED_DB }
+const KEY_DECRYPT_BROKEN = { seed: { [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY), ...WITH_DB }, safeStorage: makeSafeStorage({ failDecrypt: true }) }
+
+/** Every key error state, with whether the import can work there. */
+const KEY_ERROR_STATES = {
+  'KEY_DECRYPT_FAILED, encrypted database': [KEY_DECRYPT_BROKEN, true],
+  'KEY_DECRYPT_FAILED, no database': [{ ...KEY_DECRYPT_BROKEN, seed: { [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY) } }, false],
+  'KEY_DECRYPT_FAILED, a plaintext database': [{ ...KEY_DECRYPT_BROKEN, seed: { [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY), [DB_FILE]: PLAINTEXT_DB } }, false],
+  'KEY_MALFORMED, encrypted database': [{ ...KEY_DAMAGED, seed: { ...KEY_DAMAGED.seed, ...WITH_DB } }, true],
+  'KEY_MALFORMED, no database': [KEY_DAMAGED, false],
+  'KEY_FILE_MISSING_FOR_ENCRYPTED_DB, keyring usable': [KEY_MISSING, true],
+  'KEY_FILE_MISSING_FOR_ENCRYPTED_DB, Linux basic_text': [{ ...KEY_MISSING, safeStorage: makeSafeStorage({ backend: 'basic_text' }) }, false],
+  'KEY_FILE_MISSING_FOR_ENCRYPTED_DB, keyring unavailable': [{ ...KEY_MISSING, safeStorage: makeSafeStorage({ available: false }) }, false],
+  'KEYRING_UNAVAILABLE_WITH_EXISTING_KEY': [{ ...KEYRING_DOWN, seed: { ...KEYRING_DOWN.seed, ...WITH_DB } }, false],
+}
+
+test('#1742: a key error offers the import exactly where it can work — a keyring and an encrypted database', () => {
+  for (const [where, [state, offered]] of Object.entries(KEY_ERROR_STATES)) {
+    assert.equal(keyErrorFor(state).recoveryKeyImport, offered, where)
+  }
+})
+
+test('#1742: a key error tells the researcher to choose the import EXACTLY when it is offered', () => {
+  const tells = new RegExp(`choose ${IMPORT_BUTTON_NAME}\\b`)
+  for (const [where, [state]] of Object.entries(KEY_ERROR_STATES)) {
+    const err = keyErrorFor(state)
+    assert.equal(tells.test(err.message), err.recoveryKeyImport, `${where}: ${err.message}`)
+    assert.ok(err.message.length <= MAX_FATAL_CHARS, `${where}: ${err.message.length} chars`)
+  }
+})
+
+test('#1742: a database header that cannot be read still gives the KEY error, offering nothing', () => {
+  const fs = makeFs({ [KEY_FILE]: Buffer.from('ENC:' + FIXED_KEY), [DB_FILE]: ENCRYPTED_DB })
+  fs.readSync = () => { const e = new Error('EIO: i/o error, read'); e.code = 'EIO'; throw e }
+  assert.throws(
+    () => resolveKey({ safeStorage: makeSafeStorage({ failDecrypt: true }), keyFilePath: KEY_FILE, dbFilePath: DB_FILE, fs, randomBytes: fixedRandom }),
+    (e) => e.code === 'KEY_DECRYPT_FAILED' && e.recoveryKeyImport === false && !/choose Import/.test(e.message),
   )
 })
 
-test('#1120: no key error, the recovery file or SECURITY.md promises an import', () => {
+test('#1742: without a keyring the missing-key error says how to reach the import, never to choose it', () => {
+  const msg = keyErrorFor({ ...KEY_MISSING, safeStorage: makeSafeStorage({ available: false }) }).message
+  assert.match(msg, /keep that file: start the system keyring \(on Linux, a Secret Service such as GNOME Keyring\) and open Mixed Measures again to import it\./)
+})
+
+test('#1742: no surface still says the import does not exist', () => {
   const texts = {
-    KEY_DECRYPT_FAILED: keyErrorMessage(KEY_DECRYPT_BROKEN),
-    KEY_FILE_MISSING_FOR_ENCRYPTED_DB: keyErrorMessage(KEY_MISSING),
-    KEY_MALFORMED: keyErrorMessage(KEY_DAMAGED),
-    KEYRING_UNAVAILABLE_WITH_EXISTING_KEY: keyErrorMessage(KEYRING_DOWN),
+    ...Object.fromEntries(Object.entries(KEY_ERROR_STATES).map(([where, [state]]) => [where, keyErrorFor(state).message])),
     'the recovery file': recoveryKeyFileContents(FIXED_KEY),
     'SECURITY.md': SECURITY_MD,
   }
   for (const [where, text] of Object.entries(texts)) {
-    assert.deepEqual(importPromises(text), [], where)
+    assert.doesNotMatch(text.replace(/\s+/g, ' '), /cannot (yet )?(import|be recovered)|cannot import (it|this key) yet/i, where)
   }
-  // Each surface that names the key says what is true instead.
-  assert.match(texts.KEY_DECRYPT_FAILED, /cannot import it yet\. For help, email contact@mixedmeasures\.com/)
-  assert.match(texts.KEY_FILE_MISSING_FOR_ENCRYPTED_DB, /cannot import it yet\. For help, email/)
-  assert.match(texts['the recovery file'], /cannot import this key yet/)
-  assert.match(texts['SECURITY.md'].replace(/\s+/g, ' '), /cannot import it yet/)
+  // The recovery file names the button by the words the dialog shows.
+  assert.match(texts['the recovery file'].replace(/\s+/g, ' '), new RegExp(`choose ${IMPORT_BUTTON_NAME} and pick this file`))
 })
 
-test('#1120: the guard fires on every sentence it replaced (falsifier)', () => {
+test('#1742: the "no surface" scan fires on every sentence it replaced (falsifier)', () => {
   const replaced = [
-    'The stored encryption key could not be decrypted (the system keyring may have changed). Restore from your recovery key to open your data.',
-    'A newly generated key cannot open the existing data — restore using your recovery key. To start fresh instead…',
-    'To recover: reinstall Mixed Measures and import this key when prompted.',
-    'full-archive encryption is planned for a future release. A one-time recovery-key export covers keychain loss.',
+    'If you saved a recovery key, keep that file: this version of Mixed Measures cannot import it yet.',
+    'This version of Mixed Measures cannot import this key yet. Keep the file anyway',
+    'saves the key, but this version cannot import it yet, so a lost keychain cannot yet be recovered from inside the app.',
   ]
   for (const sentence of replaced) {
-    assert.notDeepEqual(importPromises(sentence), [], sentence)
+    assert.match(sentence, /cannot (yet )?(import|be recovered)|cannot import (it|this key) yet/i, sentence)
   }
 })
 
-test('#1120: the decrypt-failed error now says the data is unchanged', () => {
-  const msg = keyErrorMessage(KEY_DECRYPT_BROKEN)
+test('#1742: main.js offers the import ONLY on the flag, before the engine starts, and wires every half', () => {
+  assert.match(MAIN_JS, /registerPrimaryInstance/, 'not the shell entry point')
+  assert.match(MAIN_JS, /if \(!err \|\| err\.recoveryKeyImport !== true\) throw err/)
+  // The flow's dependencies are ONE builder, shared with the crash dialog's import for a
+  // database another installation made (#1742's second half), so the two cannot differ.
+  assert.match(MAIN_JS, /runRecoveryKeyImport\(\{ error: err, dialog, clipboard, \.\.\.keyImportDeps\(port\) \}\)/)
+  assert.match(MAIN_JS, /function keyImportDeps\(port\) \{[\s\S]*?checkKey: \(keyHex\) => checkKeyOpensDatabase\(\{[\s\S]*?encryptionKeyHex: keyHex[\s\S]*?storeKey: \(keyHex\) => importRecoveryKey\(keyHex,/)
+  // The awaited key is the one the engine then starts with — no restart (#1120 review F6):
+  // it becomes `launch`'s, and `startEngine` starts the engine from `launch`.
+  assert.match(MAIN_JS, /const encryptionKeyHex = await resolveEncryptionKeyOrImport\(port\)[\s\S]*?launch = \{ port, encryptionKeyHex, loopbackToken \}[\s\S]*?await startEngine\(\)/)
+  assert.match(MAIN_JS, /const \{ port, encryptionKeyHex, loopbackToken \} = launch[\s\S]*?backend = startBackend\(port, encryptionKeyHex, loopbackToken, generation\)/)
+  // A Quit in the import is that failure's one report (#724): latched, then the app quits.
+  assert.match(MAIN_JS, /encryptionKeyHex === QUIT_FROM_IMPORT\) \{\s*crashReported = true\s*app\.quit\(\)\s*return/)
+  // The quit is held while its dialogs are up (the splash closes after the check).
+  assert.match(MAIN_JS, /crashDialogShowing = true\s*try \{\s*return await runRecoveryKeyImport\(/)
+})
+
+test('#1120: the decrypt-failed error says the data is unchanged', () => {
+  const msg = keyErrorFor(KEY_DECRYPT_BROKEN).message
   assert.match(msg, /^The stored encryption key could not be decrypted/)
   assert.match(msg, /still on this computer, unchanged/)
+  assert.match(msg, /For help, email contact@mixedmeasures\.com/)
   assert.ok(msg.length <= MAX_FATAL_CHARS, `${msg.length} chars`)
 })

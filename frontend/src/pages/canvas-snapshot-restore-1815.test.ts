@@ -54,6 +54,17 @@ describe('#1815 — a snapshot restore rebuilds the Writing view, its saves sett
     expect(src).toMatch(/const history = useHistory\(\)/)
   })
 
+  it('🔴 #1884 — a restore STOPPED on unsaved sections names them, and closes the confirm so the text is reachable', () => {
+    const body = mutation()
+    const onError = body.slice(body.indexOf('onError:'))
+    expect(onError, 'the mutation has its own onError').toContain('err instanceof UnsavedSectionsError')
+    const arm = onError.slice(0, onError.indexOf('return'))
+    expect(arm).toContain('unsavedSectionsNotice(')
+    expect(arm).toContain('setRestoreTarget(null)')
+    // Its own onError replaces the app's default reporter, so every other failure is still said.
+    expect(onError).toContain('toast.error(saveFailureMessage(err))')
+  })
+
   it('the mounted Writing view’s saves are the ones settled and closed', () => {
     expect(mutation()).toContain('saves: writingSavesRef.current')
     const mount = slice('<WritingCanvas', '/>')

@@ -8,7 +8,7 @@ import {
   shapeDumbbellRows,
   shapeStackedBars,
   shapeSummaryStats,
-  shapeDivergingStackedBars,
+  divergingFigure,
   shapeLineChart,
   computeLineChartN,
   computeBarChartN,
@@ -17,7 +17,7 @@ import {
   computeDumbbellChartN,
   computeStackedBarChartN,
   computeFreqBarChartN,
-  resolveGroupTextColors,
+  chartIsDark,
   type CategoryOrder,
   type ChartType,
   type ChartFormatting,
@@ -28,6 +28,8 @@ import {
   drawsVariableN,
   isGroupedMetrics,
 } from '@/lib/chart-data'
+import { groupDotColors, groupNameColors } from '@/lib/chart-fills'
+import { useChartColors } from '@/lib/theme-context'
 import { Button } from '@/components/ui/button'
 import ChartExportWrapper from '@/components/charts/ChartExportWrapper'
 import HorizontalBarChart from '@/components/charts/HorizontalBarChart'
@@ -134,6 +136,10 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
     proportionMode, proportionOperator, proportionThreshold, proportionValues,
     crossTabColumnId, crossTabDisplay, crossTabData,
   } = props
+  // The theme the charts draw in, read before any early return (a hook). The stacked bar's and
+  // heatmap's grouped rows take their names' colours from here, so a dark chart needs the dark
+  // shades (#1918: the light ones measured 2.00:1 on the dark surface).
+  const chartColors = useChartColors()
 
   if (!hasAnySelection) {
     return (
@@ -306,11 +312,14 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
     </div>
   ) : null
 
-  // Compute WCAG-safe group text colors from all group values for consistent coloring
+  // Each group's name colour, indexed over ALL group values (before hiding and sorting) so a group
+  // keeps its colour; the theme's own shades, and the text colour in black and white — the rule
+  // the three chart components ask (`groupNameColors`, #1918).
+  // A chosen palette's names take the text colour and its colour moves to the dot (`groupDotColors`).
   const allGroupValsForColors = getGroupValues(orderedMetrics)
-  const groupTextColors = allGroupValsForColors.length > 0
-    ? resolveGroupTextColors(allGroupValsForColors, formatting.colorPalette)
-    : undefined
+  const groupColorArgs = [allGroupValsForColors, formatting.colorPalette, formatting.patterns, chartIsDark(chartColors), chartColors.text] as const
+  const groupTextColors = allGroupValsForColors.length > 0 ? groupNameColors(...groupColorArgs) : undefined
+  const groupDotColorMap = allGroupValsForColors.length > 0 ? groupDotColors(...groupColorArgs) : undefined
   const shapeOpts = {
     hiddenLabels: hiddenResponseOptions.length > 0 ? hiddenResponseOptions : undefined,
     categoryOrder: scaleOrder !== 'natural' ? scaleOrder : undefined,
@@ -319,6 +328,7 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
     groupOrganization: groupOrganization !== 'variable-first' ? groupOrganization : undefined,
     sortOrder: sortOrder !== 'none' ? sortOrder : undefined,
     groupTextColors,
+    groupDotColors: groupDotColorMap,
   }
 
   const chartContent = (() => { switch (chartType) {
@@ -428,13 +438,13 @@ export default function AnalysisChartRenderer(props: AnalysisChartRendererProps)
       const nInfo = computeStackedBarChartN(stackedData)
       const autoFootnote = showChartN && nInfo.hasVaryingN ? varyingFootnote : undefined
 
-      // Diverging layout
-      let divergingData = null
-      if (divergingMode) {
-        const effectiveCenter = divergingCenter || divergingCenterAuto.centerLabel
-        const effectiveMode = divergingCenter ? 'center' as const : divergingCenterAuto.mode
-        divergingData = shapeDivergingStackedBars(stackedData, effectiveCenter, effectiveMode, hasMixedScales)
-      }
+      // Diverging layout — the one decision a Canvas embed asks too (#1925)
+      const divergingData = divergingFigure(stackedData, {
+        diverging: divergingMode,
+        center: divergingCenter,
+        auto: divergingCenterAuto,
+        hasMixedScales,
+      })
 
       return (
         <ChartExportWrapper

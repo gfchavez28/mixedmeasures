@@ -5714,7 +5714,10 @@ def import_project(
         #
         # See directive Revision 5 Phase 1.9 and GAP 3.12 for the full rationale.
         try:
-            from .equivalence_validators import assert_equivalence_group_types_consistent
+            from .equivalence_validators import (
+                assert_domain_members_numeric_eligible as _assert_numeric_members,
+                assert_equivalence_group_types_consistent,
+            )
             from .metrics import create_scale_score_metric as _create_scale_score_metric
         except ImportError as _backfill_exc:
             logger.warning(
@@ -5735,6 +5738,17 @@ def import_project(
                 )
                 backfilled = 0
                 for _dom in domains_to_backfill:
+                    # #1993 — a group whose members are ALL non-numeric (the bundled example's
+                    # *Linking variables*: School and Teacher_ID across its datasets) has no scale
+                    # score. The crosswalk's own door refuses one (#350, `create_score_metric`), and
+                    # this backfill asked nothing, so the import made a `domain_aggregate` over no
+                    # numbers, shown on Variable Groups as an out-of-date Σ badge. Asked here as
+                    # that door asks it; a refusal is the group's nature, not a fault, so no log.
+                    try:
+                        _assert_numeric_members(
+                            db, [m.member_id for m in _dom.members if m.member_type == "column"])
+                    except HTTPException:
+                        continue
                     try:
                         _metric, _computed = _create_scale_score_metric(db, _dom)
                         if _computed:

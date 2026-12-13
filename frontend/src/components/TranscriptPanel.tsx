@@ -312,7 +312,6 @@ export default function TranscriptPanel({
    */
   const retryLanding = useMainContentLanding()
   const containerRef = useRef<HTMLDivElement>(null)
-  const [containerHeight, setContainerHeight] = useState(600)
 
   // #451 — archived coders who coded here are absent from the roster coderMap (so
   // their chips would render anonymous). Fold the extras in so they render attributed,
@@ -364,9 +363,6 @@ export default function TranscriptPanel({
   // exactly one element mounted at a time; usePlayback drives whichever it is.
   const mediaElementRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
   const isVideo = conversation?.media_type === 'video'
-  // Wrapper around the docked VideoPane — measured (ResizeObserver) so the
-  // Virtuoso height math can subtract whatever the pane currently occupies.
-  const videoPaneWrapRef = useRef<HTMLDivElement>(null)
   const videoPaneHandleRef = useRef<VideoPaneHandle>(null)
 
   // Playback state (Item 62) — extracted to usePlayback hook. The playback
@@ -411,39 +407,6 @@ export default function TranscriptPanel({
       }
     }
   }, [togglePlayback, playbackRef, hasPlayableMedia])
-
-  useEffect(() => {
-    const updateHeight = () => {
-      if (containerRef.current) {
-        // The docked video pane (when present) shares the column — subtract
-        // its current in-flow height (collapsed bar, S/M/L, theater all
-        // report through offsetHeight; the PiP floating well is fixed-position
-        // and costs only its placeholder bar).
-        const paneHeight = videoPaneWrapRef.current?.offsetHeight ?? 0
-        setContainerHeight(containerRef.current.clientHeight - HEADER_HEIGHT - paneHeight)
-      }
-    }
-
-    updateHeight()
-    window.addEventListener('resize', updateHeight)
-
-    // Track pane size changes (S/M/L/theater/collapse) without coupling to
-    // the pane's internal state. Guarded: jsdom has no ResizeObserver.
-    let observer: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined' && videoPaneWrapRef.current) {
-      observer = new ResizeObserver(updateHeight)
-      observer.observe(videoPaneWrapRef.current)
-    }
-
-    // Also update after a short delay to account for layout shifts
-    const timeout = setTimeout(updateHeight, 100)
-
-    return () => {
-      window.removeEventListener('resize', updateHeight)
-      observer?.disconnect()
-      clearTimeout(timeout)
-    }
-  }, [isVideo, hasPlayableMedia])
 
   // Auto-scroll to selected segment when selection changes (for keyboard navigation)
   // Issue 119: Skip auto-scroll for mouse clicks (segment is already visible)
@@ -820,11 +783,26 @@ export default function TranscriptPanel({
   ) : null
 
   return (
-    <div ref={containerRef} className="h-full flex flex-col">
+    // #1513: the LAYOUT sizes this panel and its list — `flex-1 min-h-0` here,
+    // in the workbench's column, and on the list's wrapper below, with the
+    // Virtuoso at its default `height: 100%` (the document and observation
+    // workbenches' shape). The list's height was a pixel figure measured in
+    // JS (on mount, 100 ms later, on a window or video-pane resize), so
+    // nothing re-measured it when the rating strip mounted BELOW this panel:
+    // at 1366×768 the list was drawn over the strip (0 of 3 ticks took a
+    // click) and the column scrolled its own header out of view. It also ran
+    // 44 px past the column with the strip closed. Measured before and after
+    // in the batch's kit. Do not give the panel `h-full` back, or the
+    // Virtuoso a pixel height: the strip is a SIBLING of this panel in that
+    // column, so anything sized to the column's full height overflows it.
+    <div ref={containerRef} className="flex-1 min-h-0 flex flex-col">
       {/* Video pane (Layout A: docked at the top of the transcript column).
-        * Mounts the <video> element into the shared media ref. */}
+        * Mounts the <video> element into the shared media ref. In flow and
+        * `flex-shrink-0`, so its size (collapsed bar, S/M/L, theater) comes
+        * out of the list's share by layout; the PiP well is fixed-position
+        * and leaves only its placeholder bar here. */}
       {isVideo && hasPlayableMedia && conversation && projectId && (
-        <div ref={videoPaneWrapRef} className="flex-shrink-0">
+        <div className="flex-shrink-0">
           {/* key: remount per conversation — fresh persisted size, fresh
             * <video> src, theater/PiP state drops (they never persist) */}
           <VideoPane
@@ -1120,8 +1098,8 @@ export default function TranscriptPanel({
         )}
       </div>
 
-      {/* Virtualized List */}
-      <div className="flex-1 relative">
+      {/* Virtualized List — `min-h-0` lets it shrink below its content (#1513) */}
+      <div className="flex-1 min-h-0 relative">
         {/* Merge/Group Action Bar - overlaid so it doesn't shift the transcript */}
         {selectedSegments.length > 1 && areSelectedAdjacent() && noneSelectedGrouped && (onMergeSegments || onGroupSegments) && (
           <div className="absolute top-0 left-0 right-0 z-10 bg-emerald-50 border-b border-emerald-200 px-4 py-2 flex items-center justify-between shadow-xs">
@@ -1199,7 +1177,6 @@ export default function TranscriptPanel({
           <Virtuoso
             ref={listRef}
             scrollerRef={gutter.setScroller}
-            style={{ height: containerHeight }}
             totalCount={segments.length}
             itemContent={itemContent}
             components={transcriptComponents}

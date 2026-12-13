@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildShortcutCategories, type ShortcutCodeInput } from '@/lib/codeShortcuts'
-import { focusedElementOwnsKey, focusIsOnAnotherControl } from '@/lib/keyboard-scope'
+import { focusedElementOwnsKey, focusIsOnAnotherControl, isBareKey } from '@/lib/keyboard-scope'
 
 /**
  * Shared chord-dispatch keyboard layer for the coding workbenches (#388 Phase 1).
@@ -18,6 +18,8 @@ import { focusedElementOwnsKey, focusIsOnAnotherControl } from '@/lib/keyboard-s
  *     The inline-edit layer lives in the editing control's own handler, reached because
  *     this listener bails entirely while `isEditing` (plan G-B); don't add it here.
  *   - input guard skips INPUT/TEXTAREA/SELECT/contenteditable.
+ *   - every one-key shortcut is a BARE key (#1940): with Ctrl, Cmd or Alt held the
+ *     handler returns without claiming it, so Ctrl+C copies and Ctrl+S is the browser's.
  *
  * Stability (plan G-A / G-G): the listener is bound ONCE (mount-only effect) and reads
  * all volatile inputs through `optionsRef`, reassigned every render. Do not move options
@@ -67,6 +69,10 @@ export interface UseCodeChordShortcutsOptions<T extends ShortcutCodeInput> {
    * before the selection gate, so a handler may run with no selection); the handler does
    * ALL its own gating (focus, viewMode, …) and returns `true` if it acted — only then does
    * the hook `preventDefault` and stop. Returning `false` lets the key fall through.
+   *
+   * A handler is called for a BARE key only (#1940): never with Ctrl or Cmd held, nor with
+   * Alt on a letter — so `p` cannot fire for Ctrl+P. Shift still reaches it (`,` / `.` read
+   * it), and so does a symbol a keyboard types through Alt (`isBareKey`).
    */
   extraKeys?: Record<string, (event: KeyboardEvent) => boolean>
 
@@ -216,8 +222,10 @@ export function useCodeChordShortcuts<T extends ShortcutCodeInput>(
       // purpose, so `c` and the digits still work with a toolbar button focused.
       if (focusedElementOwnsKey(e.key, document.activeElement)) return
 
-      const isPlainDigit =
-        e.key.length === 1 && e.key >= '0' && e.key <= '9' && !e.ctrlKey && !e.metaKey && !e.altKey
+      // No Ctrl, Cmd or Alt (#1940) — ONE reading, used by the digits here and by the
+      // stand-down below, so a digit and a letter cannot disagree about a modifier again.
+      const bareKey = isBareKey(e)
+      const isPlainDigit = bareKey && e.key.length === 1 && e.key >= '0' && e.key <= '9'
 
       // ── Escape: layered unwind, one layer per press, focus-aware (plan H-D) ──
       // Side-panel-focused and list-focused are mutually exclusive, so this is
@@ -280,6 +288,19 @@ export function useCodeChordShortcuts<T extends ShortcutCodeInput>(
         if (handled) e.preventDefault()
         return
       }
+
+      // ── Stand-down 3: Ctrl, Cmd or Alt is held — a command, not a shortcut (#1940) ──
+      // Everything BELOW this line is a one-key shortcut: `j`, F2, each page's
+      // `extraKeys`, `s` / `c` / `n` and the digits. Everything ABOVE it reads a
+      // modifier on purpose (Ctrl+Z, Ctrl+ArrowDown, Alt+ArrowLeft) and must stay above.
+      // MEASURED before this line existed, on all four coding pages: Ctrl+C, Cmd+C and
+      // Alt+C opened *Create code* and nothing was copied — the `preventDefault()` on
+      // the verb is what cancelled the browser's copy; Ctrl+S quoted the passage; Ctrl+N
+      // opened *Create note*; Ctrl+J jumped; Ctrl+P cut a clip on the observation page.
+      // ⚠️ Returning WITHOUT `preventDefault()` is the point — the key goes back to the
+      // browser. ⚠️ What "bare" means (Shift, and Alt with a symbol) is `isBareKey`'s to
+      // say, in ONE place: `lib/keyboard-scope.ts`.
+      if (!bareKey) return
 
       // ── Verbs that work with no selection ──
       // `j` is claimed ONLY when the surface provides jump-to-uncoded (D4): the

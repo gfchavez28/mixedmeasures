@@ -60,11 +60,13 @@ describe('MagnitudeStrip — the instrument is on screen', () => {
     }
   })
 
-  it('names the group with the code AND its range', () => {
+  it('names the group with the code AND its range — `−1 to 1`, never `−1–1` (#1520 d)', () => {
     setup()
     expect(screen.getByRole('radiogroup')).toHaveAccessibleName(
-      'Rate District support, −1–1',
+      'Rate District support, −1 to 1',
     )
+    // The header prints the same range the marker does (one format, `scaleRange`).
+    expect(screen.getByText('−1 to 1')).toBeInTheDocument()
   })
 
   it('speaks a tick as its value plus its anchor label', () => {
@@ -89,6 +91,20 @@ describe('MagnitudeStrip — the instrument is on screen', () => {
   it('names the skip so an honest way out is discoverable', () => {
     setup()
     expect(screen.getByText(/leave unrated/i)).toBeInTheDocument()
+  })
+})
+
+describe('MagnitudeStrip — its hidden status line stays inside it (#1955)', () => {
+  it('the strip is the containing block for the absolutely positioned live region', () => {
+    // Without a positioned ancestor the `sr-only` line was placed against the
+    // PAGE: in a scrolled column it lay below the window and lengthened the
+    // document — a second scrollbar (66 px, measured at 1280×720). #878's rule.
+    setup()
+    const strip = screen.getByTestId('magnitude-strip')
+    expect(strip.className.split(/\s+/)).toContain('relative')
+    const live = strip.querySelector('.sr-only[aria-live="polite"]')
+    expect(live, 'the live region moved — re-point this case').not.toBeNull()
+    expect(live!.closest('.relative')).toBe(strip)
   })
 })
 
@@ -442,5 +458,27 @@ describe('MagnitudeStrip — a rating between the points is named, not hidden (#
   it('a rating of ZERO between the points is still a rating (the falsy-zero rule)', () => {
     setup({ min: -1, max: 1, step: 2, anchors: [] }, 0)
     expect(screen.getByText(/rated 0, not a point on this scale/)).toBeInTheDocument()
+  })
+})
+
+/**
+ * #1940 — the digit fast path is a BARE key, like the coding pages' own digits. A digit
+ * with Ctrl, Cmd or Alt is the browser's or the app's (Ctrl+0 resets the zoom): it
+ * committed a rating as well, in one press, from a key that was not aimed at the strip.
+ */
+describe('MagnitudeStrip — a digit with Ctrl, Cmd or Alt is not a rating (#1940)', () => {
+  for (const [name, init] of [['Ctrl', { ctrlKey: true }], ['Cmd', { metaKey: true }], ['Alt', { altKey: true }]] as const) {
+    it(`${name}+digit commits nothing and leaves the key alone`, () => {
+      const { onCommit } = setup(ZERO_TEN)
+      const e = pressReturning('7', init)
+      expect(onCommit).not.toHaveBeenCalled()
+      expect(e.defaultPrevented).toBe(false)
+    })
+  }
+
+  it('POSITIVE CONTROL — the bare digit still commits in one press', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    pressReturning('7')
+    expect(onCommit).toHaveBeenCalledWith(7)
   })
 })

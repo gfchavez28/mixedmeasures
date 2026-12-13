@@ -15,6 +15,7 @@ import {
   DISPLAY_PRECISION,
   mergeFormatting,
   computeYAxisWidth,
+  nameColumnWidth,
   wrapLabel,
   shapeFrequencyBars,
   shapeGroupedFrequencyBars,
@@ -26,17 +27,22 @@ import {
   sortGroupValues,
   isGroupedMetrics,
   resolveFrequencyBarColors,
-  resolveGroupColors,
-  resolveGroupTextColors,
+  chartIsDark,
 } from '@/lib/chart-data'
 import { useChartColors } from '@/lib/theme-context'
+import { groupNameColors, outlineProps, resolveGroupFills, swatchSize, type SeriesFill } from '@/lib/chart-fills'
+import { groupedBandHeight, horizontalLabelMargin, X_AXIS_HEIGHT, type BarLabelLayout } from '@/lib/bar-label-layout'
+import { BarLabelLayer } from './BarLabelLayer'
+import { HiddenValuesNote } from './HiddenValuesNote'
+import { useSectionLabelLayouts } from './useSectionLabelLayouts'
+import { FillSwatch, PaintSwatch } from './ChartPatterns'
+import { GroupLegend } from './GroupLegend'
+import { usePatternPaint } from './usePatternPaint'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 import { pooledNLabel } from '@/lib/aggregate-basis'
-import type { LabelProps } from 'recharts'
 import type { BarDatum, CategoryOrder, ChartFormatting, VariableNMode, GroupedFrequencySection, SortOrder } from '@/lib/chart-data'
 import type { RechartsTooltipProps, RechartsPayloadEntry, ChartDataRow } from '@/lib/chart-types'
 import { ChartFigure } from './ChartFigure'
-import { barRowLabel } from './bar-row-label'
 
 interface FrequencyBarChartProps {
   metrics: MetricDefinitionResponse[]
@@ -72,10 +78,7 @@ function GroupedTooltip({ active, payload, label }: RechartsTooltipProps) {
       <div className="font-medium mb-1 text-mm-text">{label}</div>
       {payload.map((entry: RechartsPayloadEntry) => (
         <div key={entry.name} className="flex items-center gap-1.5">
-          <span
-            className="w-2 h-2 rounded-sm flex-shrink-0"
-            style={{ backgroundColor: entry.fill }}
-          />
+          <PaintSwatch paint={entry.fill} />
           <span className="text-mm-text-secondary">{entry.name}:</span>
           <span className="font-medium">
             {(entry.payload[`_count_${entry.name}`] as number) ?? entry.value}
@@ -96,6 +99,11 @@ function GroupedTooltip({ active, payload, label }: RechartsTooltipProps) {
   )
 }
 
+/** An answer's bar colour — one source for the bar and the label drawn inside it (#1942). */
+function answerFill(responseColors: Record<string, string>, label: string): string {
+  return responseColors[label] || '#3b82f6'
+}
+
 function SingleFrequencyChart({
   metric,
   barData,
@@ -107,6 +115,7 @@ function SingleFrequencyChart({
   sectionLabel,
   fullLabel,
   responseLabels,
+  onLayout,
 }: {
   metric: MetricDefinitionResponse
   barData: BarDatum[]
@@ -118,6 +127,8 @@ function SingleFrequencyChart({
   sectionLabel: string
   fullLabel: string
   responseLabels: string[]
+  /** What this section's value labels showed — the figure says it once, under every section. */
+  onLayout?: (layout: BarLabelLayout) => void
 }) {
   const sorted = useMemo(() => {
     // Build lookup from barData
@@ -143,6 +154,7 @@ function SingleFrequencyChart({
   }, [barData, display, responseLabels])
 
   const colors = useChartColors()
+  const formatValue = frequencyFormat(display)
 
   // Container measurement for data-width mode
   const containerRef = useRef<HTMLDivElement>(null)
@@ -164,8 +176,8 @@ function SingleFrequencyChart({
     if (overrideWidth != null) return overrideWidth
     if (sorted.length === 0) return 120
     const longest = Math.max(...sorted.map(d => d.label.length))
-    return Math.min(200, Math.max(100, longest * 7))
-  }, [sorted, overrideWidth])
+    return nameColumnWidth(longest, containerWidth, { min: 100, max: 200 }) // #1924: a share of the chart, names wrap
+  }, [sorted, overrideWidth, containerWidth])
 
   const maxCharsPerLine = useMemo(() => {
     const charWidth = (fmt.labelFontSize - 1) * 0.6
@@ -217,7 +229,7 @@ function SingleFrequencyChart({
         <BarChart
           layout="vertical"
           data={sorted}
-          margin={{ top: 2, right: fmt.dataLabels === 'none' ? 30 : 70, bottom: 2, left: 0 }}
+          margin={{ top: 2, right: frequencyRightMargin(fmt, sorted.map(d => d.displayValue), formatValue), bottom: 2, left: 0 }}
         >
           <CartesianGrid stroke={colors.grid} horizontal={false} />
           <XAxis
@@ -266,51 +278,29 @@ function SingleFrequencyChart({
             dataKey="displayValue"
             radius={[0, 2, 2, 0]}
             barSize={fmt.barSize - 4}
-            // #1314: the label reads its own row — never `sorted[index]` (bar-row-label.ts).
-            label={fmt.dataLabels === 'none' ? false : barRowLabel<(typeof sorted)[number]>((entry, { x, y, width, height }) => {
-              const val = entry.displayValue
-              if (val == null) return null // #1412: no share, no label — the header says why
-              const barEnd = x + width
-              const cy = y + height / 2
-              const valSuffix = display === 'percentage' ? '%' : ''
-              const precision = display === 'percentage' ? DISPLAY_PRECISION : 0
-
-              if (fmt.dataLabels === 'inside') {
-                if (width <= 40) return null
-                return (
-                  <text
-                    x={barEnd - 6}
-                    y={cy + 4}
-                    textAnchor="end"
-                    fill="#fff"
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {val.toFixed(precision)}{valSuffix}
-                  </text>
-                )
-              }
-
-              return (
-                <text
-                  x={barEnd + 4}
-                  y={cy + 4}
-                  fill={colors.text}
-                  style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                  aria-hidden="true"
-                >
-                  {val.toFixed(precision)}{valSuffix}
-                </text>
-              )
-            })}
           >
             {sorted.map(entry => (
               <Cell
                 key={entry.label}
-                fill={responseColors[entry.label] || '#3b82f6'}
+                fill={answerFill(responseColors, entry.label)}
               />
             ))}
           </Bar>
+          {/* Every value label of the section at once (Phase 3 step 3). #1412: a bar with no
+              share draws no bar and no label — the header says why. */}
+          <BarLabelLayer
+            bars="horizontal"
+            categories={sorted.map(d => d.label)}
+            series={[sorted.map(d => d.displayValue)]}
+            barSize={fmt.barSize - 4}
+            mode={labelMode(fmt)}
+            fontSize={fmt.dataLabelFontSize}
+            fontWeight={500}
+            color={colors.text}
+            insideFill={(_, i) => answerFill(responseColors, sorted[i].label)}
+            format={formatValue}
+            onLayout={onLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
       )}
@@ -318,26 +308,46 @@ function SingleFrequencyChart({
   )
 }
 
+/** Where a frequency chart's value labels go. */
+function labelMode(fmt: ChartFormatting): 'outside' | 'inside' | 'none' {
+  return fmt.dataLabels === 'none' ? 'none' : fmt.dataLabels === 'inside' ? 'inside' : 'outside'
+}
+
+/** A frequency bar's value: a percentage to `DISPLAY_PRECISION`, a count whole. */
+function frequencyFormat(display: 'count' | 'percentage'): (v: number) => string {
+  return display === 'percentage' ? (v => `${v.toFixed(DISPLAY_PRECISION)}%`) : (v => v.toFixed(0))
+}
+
+/** The right margin for a section's labels (the 70 px it always had with labels, 30 without, or more). */
+function frequencyRightMargin(fmt: ChartFormatting, values: readonly (number | null | undefined)[], format: (v: number) => string): number {
+  const mode = labelMode(fmt)
+  if (mode !== 'outside') return mode === 'none' ? 30 : 70
+  return horizontalLabelMargin(values.flatMap(v => (v == null ? [] : [{ value: format(v) }])), fmt.dataLabelFontSize, 500, 70)
+}
+
 function GroupedSingleFrequencyChart({
   section,
   groupValues,
-  groupColors,
+  groupFills,
   groupTextColors,
   display,
   showVariableN,
   chartN,
   fmt,
   responseLabels: responseLabelsFromParent,
+  onLayout,
 }: {
   section: GroupedFrequencySection
   groupValues: string[]
-  groupColors: Record<string, string>
+  groupFills: Record<string, SeriesFill>
   groupTextColors: Record<string, string>
   display: 'count' | 'percentage'
   showVariableN: VariableNMode
   chartN?: number
   fmt: ChartFormatting
   responseLabels: string[]
+  /** What this section's value labels showed — the figure says it once, under every section. */
+  onLayout?: (layout: BarLabelLayout) => void
 }) {
   const chartData = useMemo(() => {
     if (responseLabelsFromParent.length === 0) return []
@@ -373,6 +383,15 @@ function GroupedSingleFrequencyChart({
     : null
 
   const colors = useChartColors()
+  // Each section is its own <svg>, so each carries the patterns its bars use.
+  const fillList = useMemo(() => groupValues.map(gv => groupFills[gv]), [groupValues, groupFills])
+  const pat = usePatternPaint(fillList)
+  // The value labels, laid out by `BarLabelLayer` (Phase 3 step 3, 2026-12-08c).
+  const formatValue = frequencyFormat(display)
+  const series = useMemo(
+    () => groupValues.map(gv => chartData.map(r => r[gv] as number | null | undefined)),
+    [groupValues, chartData],
+  )
 
   // Container measurement for data-width mode
   const containerRef = useRef<HTMLDivElement>(null)
@@ -394,8 +413,8 @@ function GroupedSingleFrequencyChart({
     if (overrideWidth != null) return overrideWidth
     if (chartData.length === 0) return 120
     const longest = Math.max(...chartData.map(d => (d.label as string).length))
-    return Math.min(200, Math.max(100, longest * 7))
-  }, [chartData, overrideWidth])
+    return nameColumnWidth(longest, containerWidth, { min: 100, max: 200 }) // #1924: a share of the chart, names wrap
+  }, [chartData, overrideWidth, containerWidth])
 
   const maxCharsPerLine = useMemo(() => {
     const charWidth = (fmt.labelFontSize - 1) * 0.6
@@ -403,8 +422,10 @@ function GroupedSingleFrequencyChart({
   }, [yAxisWidth, fmt.labelFontSize])
 
   const barSize = Math.max(12, fmt.barSize - 8)
-  const rowHeight = Math.max(barSize * groupValues.length + 16, Math.max(...chartData.map(d => wrapLabel(d.label as string, maxCharsPerLine).length)) * (fmt.labelFontSize + 3) + 8)
-  const chartHeight = Math.max(180, chartData.length * rowHeight)
+  const rowHeight = Math.max(groupedBandHeight(groupValues.length, barSize), Math.max(...chartData.map(d => wrapLabel(d.label as string, maxCharsPerLine).length)) * (fmt.labelFontSize + 3) + 8)
+  // Every row its full band: the chart's 2 + 2 px margins and its x axis come on top
+  // (`groupedBandHeight` — without them recharts squeezed the bars of a long section).
+  const chartHeight = Math.max(180, chartData.length * rowHeight + 4 + X_AXIS_HEIGHT)
 
   // Show per-group n in header
   const groupNs = groupValues.map(gv => {
@@ -442,8 +463,9 @@ function GroupedSingleFrequencyChart({
         <BarChart
           layout="vertical"
           data={chartData}
-          margin={{ top: 2, right: fmt.dataLabels === 'none' ? 30 : 70, bottom: 2, left: 0 }}
+          margin={{ top: 2, right: frequencyRightMargin(fmt, series.flat(), formatValue), bottom: 2, left: 0 }}
         >
+          {pat.defs}
           <CartesianGrid stroke={colors.grid} horizontal={false} />
           <XAxis
             type="number"
@@ -491,47 +513,26 @@ function GroupedSingleFrequencyChart({
             <Bar
               key={gv}
               dataKey={gv}
-              fill={groupColors[gv]}
+              fill={pat.paint(groupFills[gv])}
+              {...outlineProps(groupFills[gv])}
               radius={[0, 2, 2, 0]}
               barSize={barSize}
-              label={fmt.dataLabels === 'none' ? false : (props: LabelProps) => {
-                const { x, y, width, height, value } = props as unknown as { x: number; y: number; width: number; height: number; value: number }
-                if (value == null) return null
-                const barEnd = x + width
-                const cy = y + height / 2
-                const valSuffix = display === 'percentage' ? '%' : ''
-                const precision = display === 'percentage' ? DISPLAY_PRECISION : 0
-
-                if (fmt.dataLabels === 'inside') {
-                  if (width <= 40) return null
-                  return (
-                    <text
-                      x={barEnd - 6}
-                      y={cy + 4}
-                      textAnchor="end"
-                      fill="#fff"
-                      style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                      aria-hidden="true"
-                    >
-                      {value.toFixed(precision)}{valSuffix}
-                    </text>
-                  )
-                }
-
-                return (
-                  <text
-                    x={barEnd + 4}
-                    y={cy + 4}
-                    fill={colors.text}
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {value.toFixed(precision)}{valSuffix}
-                  </text>
-                )
-              }}
             />
           ))}
+          {/* Every value label of the section at once (Phase 3 step 3). */}
+          <BarLabelLayer
+            bars="horizontal"
+            categories={chartData.map(d => String(d.label))}
+            series={series}
+            barSize={barSize}
+            mode={labelMode(fmt)}
+            fontSize={fmt.dataLabelFontSize}
+            fontWeight={500}
+            color={colors.text}
+            insideFill={s => fillList[s]}
+            format={formatValue}
+            onLayout={onLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -602,14 +603,18 @@ export default function FrequencyBarChart({
     return sortGroupValues(filtered, sortOrder, metrics)
   }, [metrics, isGrouped, hiddenGroupValues, sortOrder])
 
-  const groupColors = useMemo(
-    () => resolveGroupColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
+  // D3 (2026-12-08): each group's colour, and its pattern once the colours run out — or, under
+  // the *Patterns* option, from the first group (with colour) or in ink (black and white). Only
+  // the grouped arm reads the option; one variable's bars are each named on the axis.
+  const chartColors = useChartColors()
+  const isDark = chartIsDark(chartColors)
+  const groupFills = useMemo(
+    () => resolveGroupFills(groupValues, fmt.colorPalette, fmt.patterns, isDark),
+    [groupValues, fmt.colorPalette, fmt.patterns, isDark],
   )
-
   const groupTextColors = useMemo(
-    () => resolveGroupTextColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
+    () => groupNameColors(groupValues, fmt.colorPalette, fmt.patterns, isDark, chartColors.text),
+    [groupValues, fmt.colorPalette, fmt.patterns, isDark, chartColors.text],
   )
 
   const groupedSections = useMemo(() => {
@@ -626,38 +631,40 @@ export default function FrequencyBarChart({
       }))
   }, [metrics, groupValues, hiddenLabels, categoryOrder, hiddenGroupValues, isGrouped, labelMap])
 
+  // Each section is its own chart with its own label layer; the figure says once, under all of
+  // them, how many values it shows (D1's line — in the app and in every export).
+  const labels = useSectionLabelLayouts(isGrouped
+    ? groupedSections.map(s => String(s.section.metricId))
+    : sections.map(s => String(s.metric.id)))
+
   if (!isGrouped && sections.length === 0) return null
   if (isGrouped && groupedSections.length === 0) return null
 
   if (isGrouped) {
     return (
       <ChartFigure label={`Grouped frequency bar charts by ${groupValues.join(', ')}`}>
-        {/* Shared group legend */}
-        <div className="flex items-center gap-3 px-1 mb-3">
-          {groupValues.map(gv => (
-            <div key={gv} className="flex items-center gap-1.5 text-xs">
-              <span
-                className="w-3 h-3 rounded-sm flex-shrink-0"
-                style={{ backgroundColor: groupColors[gv] }}
-              />
-              <span style={{ color: groupTextColors[gv] }}>{gv}</span>
-            </div>
-          ))}
-        </div>
+        {/* Shared group legend — it wraps (#1889 (d)) */}
+        <GroupLegend
+          align="start"
+          className="px-1 mb-3 text-xs"
+          items={groupValues.map(gv => ({ key: gv, swatch: <FillSwatch fill={groupFills[gv]} size={swatchSize(fmt.patterns, 12)} />, label: gv, textColor: groupTextColors[gv] }))}
+        />
         {groupedSections.map(({ section, responseLabels: rl }) => (
           <GroupedSingleFrequencyChart
             key={section.metricId}
             section={section}
             groupValues={groupValues}
-            groupColors={groupColors}
+            groupFills={groupFills}
             groupTextColors={groupTextColors}
             display={display}
             showVariableN={showVariableN}
             chartN={chartN}
             fmt={fmt}
             responseLabels={rl}
+            onLayout={labels.reporters[String(section.metricId)]}
           />
         ))}
+        <HiddenValuesNote shown={labels.shown} total={labels.total} />
       </ChartFigure>
     )
   }
@@ -677,8 +684,10 @@ export default function FrequencyBarChart({
           sectionLabel={sectionLabel}
           fullLabel={fullLabel}
           responseLabels={unifiedLabels}
+          onLayout={labels.reporters[String(metric.id)]}
         />
       ))}
+      <HiddenValuesNote shown={labels.shown} total={labels.total} />
     </ChartFigure>
   )
 }

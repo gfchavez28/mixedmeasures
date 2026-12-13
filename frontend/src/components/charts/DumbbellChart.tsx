@@ -1,11 +1,23 @@
 import { useMemo } from 'react'
 import type { DumbbellData, ChartFormatting, VariableNMode } from '@/lib/chart-data'
-import { DISPLAY_PRECISION, mergeFormatting, resolveGroupColors, resolveGroupTextColors, computeLogDomain, computeDumbbellAxis } from '@/lib/chart-data'
+import { DISPLAY_PRECISION, mergeFormatting, resolveGroupColors, computeLogDomain, computeDumbbellAxis, chartIsDark, NAME_COLUMN_MAX_SHARE } from '@/lib/chart-data'
+import { groupNameColors, inkOr } from '@/lib/chart-fills'
 import { ciLabel } from '@/lib/ci-label'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
-import { placeDotLabels, visibleLabels } from '@/lib/dumbbell-labels'
+import {
+  estimateTextWidth, hiddenValuesNote, placeLabels, textBoxAt, truncateToWidth,
+  LINE_ASCENT_EM, LINE_DESCENT_EM, type LabelRequest, type Mark,
+} from '@/lib/chart-text-layout'
+import { DOT_LABEL_FONT_WEIGHT, DOT_LABEL_GAP, dotLabelKey, dotLabelRequests, dotMarks } from '@/lib/dumbbell-labels'
+import {
+  dumbbellUsesLanes, layoutLanes, laneNText, valueCellWidth, valueColumnMargin,
+} from '@/lib/dumbbell-lanes'
+import { linearDumbbellTicks, logDumbbellTicks } from '@/lib/dumbbell-ticks'
 import { useChartColors } from '@/lib/theme-context'
 import { ChartFigure } from './ChartFigure'
+import { DotShape } from './DotShape'
+import { DumbbellLanes } from './DumbbellLanes'
+import { useDrawWidth } from './useDrawWidth'
 
 interface DumbbellChartProps {
   data: DumbbellData
@@ -22,30 +34,37 @@ interface DumbbellChartProps {
   axisTransform?: 'linear' | 'log'
 }
 
+/**
+ * The drawing's natural width. A narrower container lays the chart out in its own width, so its
+ * text is drawn at the size it is set (#1932, `useDrawWidth`): before, the whole 700-px drawing
+ * was scaled down, to 6 px text in a 640-px window.
+ */
+const CHART_WIDTH = 700
+/**
+ * The name column (row names, lane names, the legend's start). #1932: never more than
+ * `NAME_COLUMN_MAX_SHARE` of the chart — the bar charts' rule (#1924) — so in a 368-px chart it
+ * is 147 px and the plot keeps room; at 618 px and wider it is the 220 it always was.
+ */
 const LEFT_MARGIN = 220
 const RIGHT_MARGIN = 50
+/** A row's name never runs left of this. */
+const NAME_LEFT_LIMIT = 8
 const BASE_ROW_HEIGHT = 48
-const GROUPED_ROW_HEIGHT = 56
+/**
+ * A two-group row (the only grouped row a one-line dumbbell still draws, D2). When its
+ * dots jitter apart (±5 px), the upper one labels above and the lower one below, so a row
+ * needs 2 × (5 jitter + 6 radius + 3 offset + 15.1 line box) = 58.2 px, plus the 3-px
+ * `DOT_LABEL_GAP` between one row's lower label and the next row's upper one: 62. At the
+ * old 56 they met across the rows' boundary (the three-group chart printed "67.0" on
+ * "71.0" that way) — the default 12-px text and 6-px dot.
+ */
+const GROUPED_ROW_HEIGHT = 62
 const BASE_TOP_PADDING = 40
 const LEGEND_ROW_HEIGHT = 20
 const BOTTOM_PADDING = 40
 const AXIS_Y_OFFSET = 20
-
-function Diamond({ cx, cy, r, fill }: { cx: number; cy: number; r: number; fill: string }) {
-  const points = `${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`
-  return <polygon points={points} fill={fill} />
-}
-
-function DotShape({ shape, cx, cy, r, fill }: { shape: number; cx: number; cy: number; r: number; fill: string }) {
-  if (shape === 1) return <Diamond cx={cx} cy={cy} r={r} fill={fill} />
-  if (shape === 2) return <rect x={cx - r} y={cy - r} width={r * 2} height={r * 2} fill={fill} />
-  if (shape === 3) {
-    // Triangle
-    const points = `${cx},${cy - r} ${cx + r},${cy + r} ${cx - r},${cy + r}`
-    return <polygon points={points} fill={fill} />
-  }
-  return <circle cx={cx} cy={cy} r={r} fill={fill} />
-}
+/** The row's name: right-aligned this far left of the plot. */
+const ROW_LABEL_GAP = 12
 
 /**
  * Compute vertical jitter offsets for dots that overlap on the x-axis.
@@ -81,6 +100,13 @@ function computeJitterOffsets(
   return offsets
 }
 
+/**
+ * The per-question n under a one-line row's dot: the lanes' rule (`laneNText`), suppressed
+ * when the row jitters (too cluttered there; the n is in the tooltip and the legend).
+ */
+function showDotN(dot: { groupValue: string; n: number }, isJittered: boolean, opts: Parameters<typeof laneNText>[1]): boolean {
+  return !isJittered && laneNText(dot, opts) != null
+}
 
 export default function DumbbellChart({
   data,
@@ -98,17 +124,22 @@ export default function DumbbellChart({
 }: DumbbellChartProps) {
   const fmt = mergeFormatting(fmtProp)
   const colors = useChartColors()
+  const { ref: figureRef, width: chartWidth } = useDrawWidth(CHART_WIDTH)
+  const nameColumn = Math.min(LEFT_MARGIN, Math.round(chartWidth * NAME_COLUMN_MAX_SHARE))
   const suffix = metricType === 'mean' || metricType === 'domain_aggregate' ? '' : '%'
   const DOT_RADIUS = fmt.pointSize + 1 // pointSize=5 → DOT_RADIUS=6 (original default)
   const { rows, groupValues } = data
-  const groupColors = useMemo(
-    () => resolveGroupColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
-  )
-
+  const isDark = chartIsDark(colors)
+  // Under *Black and white* every dot is ink and every name the text colour; the dots keep their
+  // shapes. *With color* adds nothing here: a dot has no fill to pattern, and each lane is named.
+  const groupColors = useMemo(() => {
+    const own = resolveGroupColors(groupValues, fmt.colorPalette)
+    if (fmt.patterns !== 'bw') return own
+    return Object.fromEntries(groupValues.map(gv => [gv, inkOr(own[gv], 'bw', isDark)]))
+  }, [groupValues, fmt.colorPalette, fmt.patterns, isDark])
   const groupTextColors = useMemo(
-    () => resolveGroupTextColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
+    () => groupNameColors(groupValues, fmt.colorPalette, fmt.patterns, isDark, colors.text),
+    [groupValues, fmt.colorPalette, fmt.patterns, isDark, colors.text],
   )
 
   const isLog = axisTransform === 'log'
@@ -146,6 +177,15 @@ export default function DumbbellChart({
     return rows.filter(r => r.dots.some(d => d.value == null || d.value > 0))
   }, [isLog, rows])
 
+  // D2 (2026-12-07e): a lane per group from three groups, and at two when intervals are
+  // drawn — `lib/dumbbell-lanes.ts` says why. Each lane's dots in the chart's group order.
+  const intervalsDrawn = showCI && filteredRows.some(r => r.dots.some(d => d.value != null && d.ciLower != null && d.ciUpper != null))
+  const lanes = dumbbellUsesLanes(groupValues.length, intervalsDrawn)
+  const laneDots = useMemo(
+    () => filteredRows.map(r => [...r.dots].sort((a, b) => groupValues.indexOf(a.groupValue) - groupValues.indexOf(b.groupValue))),
+    [filteredRows, groupValues],
+  )
+
   // #431: fit the axis to the means + typical CIs (forest-plot convention);
   // pathologically wide CIs are clipped + arrowed in the whisker rendering
   // below rather than allowed to dominate the scale. Log mode keeps its own
@@ -159,10 +199,22 @@ export default function DumbbellChart({
     })
   }, [isLog, logDomain, rows, showCI, fmt.xAxisMin, fmt.xAxisMax, xAxisMaxProp])
 
-  const chartWidth = 700
-  const plotWidth = chartWidth - LEFT_MARGIN - RIGHT_MARGIN
+  // Lanes print every value in a column at the right, as wide as the widest value needs.
+  const rightMargin = useMemo(() => {
+    if (!lanes) return RIGHT_MARGIN
+    const widths = laneDots.flat().map(d => d.value == null
+      ? estimateTextWidth(NO_VALUE, fmt.dataLabelFontSize, DOT_LABEL_FONT_WEIGHT)
+      : valueCellWidth(
+        `${d.value.toFixed(DISPLAY_PRECISION)}${suffix}`,
+        laneNText(d, { showVariableN, groupNs, chartN }),
+        fmt.dataLabelFontSize, DOT_LABEL_FONT_WEIGHT,
+      ))
+    return valueColumnMargin(widths)
+  }, [lanes, laneDots, suffix, showVariableN, groupNs, chartN, fmt.dataLabelFontSize])
+  const plotWidth = chartWidth - nameColumn - rightMargin
 
   // ── Legend row layout ──────────────────────────────────────────────
+  // The one-line chart's only: a lane names its group itself, so the lanes draw no legend.
   const legendRows = useMemo(() => {
     if (!showLegend || groupValues.length === 0) return []
     const legendFontSize = fmt.labelFontSize - 1
@@ -198,57 +250,161 @@ export default function DumbbellChart({
     return binned
   }, [showLegend, groupValues, showGroupN, groupNs, hasVaryingGroupN, fmt.labelFontSize, fmt.pointSize, plotWidth])
 
+  const laneLayout = useMemo(
+    () => lanes
+      ? layoutLanes(laneDots.map(d => d.length), { labelFontSize: fmt.labelFontSize, valueFontSize: fmt.dataLabelFontSize, dotRadius: DOT_RADIUS })
+      : null,
+    [lanes, laneDots, fmt.labelFontSize, fmt.dataLabelFontSize, DOT_RADIUS],
+  )
+
   const topPadding = legendRows.length > 0 ? BASE_TOP_PADDING + (legendRows.length - 1) * LEGEND_ROW_HEIGHT : BASE_TOP_PADDING
-  const chartHeight = Math.max(200, filteredRows.length * rowHeight + topPadding + BOTTOM_PADDING)
-  const plotTop = topPadding
-  const plotBottom = chartHeight - BOTTOM_PADDING
+  const chartHeight = laneLayout
+    ? laneLayout.plotBottom + BOTTOM_PADDING
+    : Math.max(200, filteredRows.length * rowHeight + topPadding + BOTTOM_PADDING)
+  const plotTop = laneLayout ? laneLayout.plotTop : topPadding
+  const plotBottom = laneLayout ? laneLayout.plotBottom : chartHeight - BOTTOM_PADDING
 
   const xScale = useMemo(() => {
     if (isLog && xMin > 0 && xMax > xMin) {
       const logMin = Math.log10(xMin)
       const logMax = Math.log10(xMax)
       const logRange = logMax - logMin || 1
-      return (v: number) => LEFT_MARGIN + ((Math.log10(Math.max(v, xMin)) - logMin) / logRange) * plotWidth
+      return (v: number) => nameColumn + ((Math.log10(Math.max(v, xMin)) - logMin) / logRange) * plotWidth
     }
     const xRange = xMax - xMin
-    return (v: number) => LEFT_MARGIN + ((v - xMin) / (xRange || 1)) * plotWidth
-  }, [isLog, xMin, xMax, plotWidth])
+    return (v: number) => nameColumn + ((v - xMin) / (xRange || 1)) * plotWidth
+  }, [isLog, xMin, xMax, plotWidth, nameColumn])
 
+  // #1932: as many ticks as fit the plot's width — `lib/dumbbell-ticks.ts`.
   const ticks = useMemo(() => {
-    if (isLog && xMin > 0) {
-      // Log ticks: powers of 10 and midpoints
-      const logMin = Math.floor(Math.log10(xMin))
-      const logMax = Math.ceil(Math.log10(xMax))
-      const arr: number[] = []
-      for (let p = logMin; p <= logMax; p++) {
-        const val = Math.pow(10, p)
-        if (val >= xMin && val <= xMax) arr.push(val)
-        // Add midpoint (5 * 10^p) for readability
-        const mid = 5 * Math.pow(10, p - 1)
-        if (mid >= xMin && mid <= xMax && !arr.includes(mid)) arr.push(mid)
+    const tickOpts = { xMin, xMax, x: xScale, label: (t: number) => `${t}${suffix}`, fontSize: fmt.axisFontSize - 1 }
+    return isLog && xMin > 0 ? logDumbbellTicks(tickOpts) : linearDumbbellTicks(tickOpts)
+  }, [xMax, xMin, isLog, xScale, suffix, fmt.axisFontSize])
+
+  // ── The one-line rows: geometry, then every value label placed at once ──
+  // (#787 → #1889 → Phase 3: through the shared `placeLabels`, against every dot, the
+  // per-question n and a reference line's label, chart-wide — `dumbbell-labels.ts`.)
+  const lineRows = useMemo(() => {
+    if (lanes) return null
+    const markFont = fmt.dataLabelFontSize - 1
+    return filteredRows.map((row, ri) => {
+      const y = plotTop + ri * rowHeight + rowHeight / 2
+      // #1363: a group whose statistic is undefined draws NO dot (a dot at 0
+      // was a measured zero to every reader) and is named, with the reason,
+      // in the row's own text instead.
+      const drawn = row.dots.filter((d): d is typeof d & { value: number } => d.value != null)
+      const missing = row.dots.filter(d => d.value == null)
+      const pixelXs = drawn.map(d => xScale(d.value))
+      const jitterOffsets = computeJitterOffsets(pixelXs, DOT_RADIUS * 2, DOT_RADIUS + 4)
+      // Still used for the per-question `n`, which is a DOT-density question.
+      const isJittered = jitterOffsets.some(o => o !== 0)
+      // #1932: cut to the name column's own width (it was 35 characters, whatever the width —
+      // which a 147-px column at a 640 window could not hold).
+      const rowLabel = truncateToWidth(row.label, nameColumn - ROW_LABEL_GAP - NAME_LEFT_LIMIT, fmt.labelFontSize)
+      const rowLabelBaseline = y + 4
+      // #1431: the "Group —" mark sits in the name gutter, under the row's name — never in
+      // the plot, where it printed on another group's value label. The gutter needs no
+      // collision test: every value label is kept inside the plot's width
+      // (`dotLabelRequests`' plotLeft), and the row's name and this mark end left of it.
+      let missingMark: { text: string; baseline: number } | null = null
+      if (missing.length > 0) {
+        const full = missing.map(d => `${d.groupValue} ${NO_VALUE}`).join(' · ')
+        missingMark = {
+          text: truncateToWidth(full, nameColumn - ROW_LABEL_GAP - NAME_LEFT_LIMIT, markFont),
+          baseline: rowLabelBaseline + LINE_DESCENT_EM * fmt.labelFontSize + 2 + LINE_ASCENT_EM * markFont,
+        }
       }
-      arr.sort((a, b) => a - b)
-      if (arr.length === 0) arr.push(xMin, xMax)
-      return arr
+      return { row, y, drawn, missing, pixelXs, jitterOffsets, isJittered, rowLabel, rowLabelBaseline, missingMark }
+    })
+  }, [lanes, filteredRows, plotTop, rowHeight, xScale, DOT_RADIUS, fmt.labelFontSize, fmt.dataLabelFontSize, nameColumn])
+
+  const labelLayout = useMemo(() => {
+    if (!lineRows) return null
+    const requests: LabelRequest[] = []
+    const marks: Mark[] = []
+    const nFont = fmt.dataLabelFontSize - 2
+    for (const r of lineRows) {
+      const geometry = { row: r.row.metricId, pixelXs: r.pixelXs, jitterOffsets: r.jitterOffsets, baseY: r.y, dotRadius: DOT_RADIUS }
+      requests.push(...dotLabelRequests({
+        ...geometry,
+        texts: r.drawn.map(d => `${d.value.toFixed(DISPLAY_PRECISION)}${suffix}`),
+        values: r.drawn.map(d => d.value),
+        fontSize: fmt.dataLabelFontSize,
+        plotLeft: nameColumn,
+        plotRight: nameColumn + plotWidth,
+      }))
+      marks.push(...dotMarks(geometry))
+      r.drawn.forEach((dot, di) => {
+        if (!showDotN(dot, r.isJittered, { showVariableN, groupNs, chartN })) return
+        marks.push(textBoxAt(estimateTextWidth(`n=${dot.n}`, nFont), nFont,
+          r.pixelXs[di], r.y + r.jitterOffsets[di] + DOT_RADIUS + 10, 'middle'))
+      })
     }
-    const range = xMax - xMin
-    const step = range <= 20 ? 5 : range <= 50 ? 10 : 20
-    const arr: number[] = []
-    const start = Math.ceil(xMin / step) * step
-    for (let t = start; t <= xMax; t += step) arr.push(t)
-    if (arr.length === 0 || arr[0] !== xMin) arr.unshift(xMin)
-    return arr
-  }, [xMax, xMin, isLog])
+    if (fmt.referenceLine != null) {
+      marks.push(textBoxAt(estimateTextWidth(String(fmt.referenceLine), fmt.dataLabelFontSize), fmt.dataLabelFontSize,
+        xScale(fmt.referenceLine), plotTop - 4, 'middle'))
+    }
+    return placeLabels({
+      labels: requests,
+      marks,
+      bounds: { left: 0, top: plotTop - 4, right: chartWidth, bottom: plotBottom },
+      gap: DOT_LABEL_GAP,
+    })
+  }, [lineRows, DOT_RADIUS, suffix, fmt.dataLabelFontSize, fmt.referenceLine, plotWidth, plotTop, plotBottom, xScale, showVariableN, groupNs, chartN, nameColumn, chartWidth])
+  const placedByKey = useMemo(
+    () => new Map((labelLayout?.labels ?? []).map(l => [String(l.key), l])),
+    [labelLayout],
+  )
 
   if (filteredRows.length === 0) return null
 
+  const logNote = isLog && logExcludedCount > 0 && (
+    <div className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded px-2 py-1 mb-2">
+      {logExcludedCount} value{logExcludedCount > 1 ? 's' : ''} ≤ 0 excluded from log scale
+    </div>
+  )
+  const logScaleNote = isLog && (
+    <div className="text-[11px] text-mm-text-faint mt-1 text-right">Log scale</div>
+  )
+
+  if (laneLayout) {
+    return (
+      <ChartFigure ref={figureRef} label="Dumbbell comparison chart" count={filteredRows.length} countNoun="rows">
+        {logNote}
+        <DumbbellLanes
+          rows={filteredRows}
+          lanes={laneDots}
+          layout={laneLayout}
+          chartWidth={chartWidth}
+          chartHeight={chartHeight}
+          plotLeft={nameColumn}
+          plotRight={nameColumn + plotWidth}
+          xScale={xScale}
+          xMin={xMin}
+          xMax={xMax}
+          ticks={ticks}
+          groupValues={groupValues}
+          groupColors={groupColors}
+          groupTextColors={groupTextColors}
+          fmt={fmt}
+          colors={colors}
+          suffix={suffix}
+          dotRadius={DOT_RADIUS}
+          showCI={showCI}
+          showGroupN={showGroupN}
+          groupNs={groupNs}
+          hasVaryingGroupN={hasVaryingGroupN}
+          showVariableN={showVariableN}
+          chartN={chartN}
+        />
+        {logScaleNote}
+      </ChartFigure>
+    )
+  }
+
   return (
-    <ChartFigure label="Dumbbell comparison chart" count={filteredRows.length} countNoun="rows">
-      {isLog && logExcludedCount > 0 && (
-        <div className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded px-2 py-1 mb-2">
-          {logExcludedCount} value{logExcludedCount > 1 ? 's' : ''} ≤ 0 excluded from log scale
-        </div>
-      )}
+    <ChartFigure ref={figureRef} label="Dumbbell comparison chart" count={filteredRows.length} countNoun="rows">
+      {logNote}
       <svg
         width="100%"
         viewBox={`0 0 ${chartWidth} ${chartHeight}`}
@@ -260,7 +416,7 @@ export default function DumbbellChart({
         {legendRows.length > 0 && (() => {
           const legendFontSize = fmt.labelFontSize - 1
           return (
-            <g transform={`translate(${LEFT_MARGIN}, 12)`}>
+            <g transform={`translate(${nameColumn}, 12)`}>
               {legendRows.map((rowItems, rowIdx) => {
                 let xOff = 0
                 return (
@@ -300,9 +456,9 @@ export default function DumbbellChart({
 
         {/* X axis */}
         <line
-          x1={LEFT_MARGIN}
+          x1={nameColumn}
           y1={plotBottom}
-          x2={LEFT_MARGIN + plotWidth}
+          x2={nameColumn + plotWidth}
           y2={plotBottom}
           stroke={colors.axis}
           strokeWidth={1}
@@ -345,50 +501,24 @@ export default function DumbbellChart({
         )}
 
         {/* Rows */}
-        {filteredRows.map((row, ri) => {
-          const y = plotTop + ri * rowHeight + rowHeight / 2
-          // #1363: a group whose statistic is undefined draws NO dot (a dot at 0
-          // was a measured zero to every reader) and is named, with the reason,
-          // in the row's own text instead.
-          const drawn = row.dots.filter((d): d is typeof d & { value: number } => d.value != null)
-          const missing = row.dots.filter(d => d.value == null)
+        {lineRows!.map(r => {
+          const { row, y, drawn, pixelXs, jitterOffsets, isJittered } = r
           const dotValues = drawn.map(d => d.value)
           const minVal = Math.min(...dotValues)
           const maxVal = Math.max(...dotValues)
-
-          // Compute jitter offsets for overlapping dots
-          const pixelXs = drawn.map(d => xScale(d.value))
-          const jitterStep = DOT_RADIUS + 4
-          const jitterOffsets = computeJitterOffsets(pixelXs, DOT_RADIUS * 2, jitterStep)
-          // Still used for the per-question `n`, which is a DOT-density question —
-          // unlike label legibility, which #787 moved onto the labels' own geometry.
-          const isJittered = jitterOffsets.some(o => o !== 0)
-
-          // #787 — place the value labels ONCE, then ask whether they actually fit.
-          // The renderer below reads these same placements, so the geometry it is
-          // judged on and the geometry it draws cannot drift apart.
-          const labelPlacements = placeDotLabels({
-            texts: drawn.map(d => `${d.value.toFixed(DISPLAY_PRECISION)}${suffix}`),
-            pixelXs,
-            jitterOffsets,
-            baseY: y,
-            dotRadius: DOT_RADIUS,
-            fontSize: fmt.dataLabelFontSize,
-          })
-          const labelVisible = visibleLabels(labelPlacements)
 
           return (
             <g key={row.metricId}>
               {/* Row label */}
               <text
-                x={LEFT_MARGIN - 12}
-                y={y + 4}
+                x={nameColumn - ROW_LABEL_GAP}
+                y={r.rowLabelBaseline}
                 textAnchor="end"
                 fill={colors.text}
                 style={{ fontSize: fmt.labelFontSize }}
               >
-                {row.label.length > 35 && <title>{row.fullLabel || row.label}</title>}
-                {row.label.length > 35 ? row.label.slice(0, 32) + '...' : row.label}
+                {(r.rowLabel !== row.label || (row.fullLabel && row.fullLabel !== row.label)) && <title>{row.fullLabel || row.label}</title>}
+                {r.rowLabel}
               </text>
 
               {/* Connecting line — stays on row centerline */}
@@ -403,16 +533,17 @@ export default function DumbbellChart({
                 />
               )}
 
-              {missing.length > 0 && (
+              {r.missingMark && (
                 <text
                   data-undefined-statistic=""
-                  x={LEFT_MARGIN + 4}
-                  y={y - DOT_RADIUS - 6}
+                  x={nameColumn - ROW_LABEL_GAP}
+                  y={r.missingMark.baseline}
+                  textAnchor="end"
                   fill={colors.textMuted}
                   style={{ fontSize: fmt.dataLabelFontSize - 1 }}
                 >
-                  <title>{missing.map(d => `${d.groupValue}: ${undefinedTooltip(d.undefinedReason)}, n = ${d.n}`).join('; ')}</title>
-                  {missing.map(d => `${d.groupValue} ${NO_VALUE}`).join(' · ')}
+                  <title>{r.missing.map(d => `${d.groupValue}: ${undefinedTooltip(d.undefinedReason)}, n = ${d.n}`).join('; ')}</title>
+                  {r.missingMark.text}
                 </text>
               )}
 
@@ -420,22 +551,18 @@ export default function DumbbellChart({
               {drawn.map((dot, di) => {
                 const gi = groupValues.indexOf(dot.groupValue)
                 const color = groupColors[dot.groupValue]
-                const cx = xScale(dot.value)
+                const cx = pixelXs[di]
                 const dy = y + jitterOffsets[di]
-                const refN = groupNs?.[dot.groupValue] ?? chartN
-                // Suppress per-question n when jittered (too cluttered; n is in tooltip + legend)
-                const showN = !isJittered && (showVariableN === 'all' ||
-                  (showVariableN === 'differing' && refN != null && dot.n !== refN))
+                const showN = showDotN(dot, isJittered, { showVariableN, groupNs, chartN })
                 const hasCI = showCI && dot.ciLower != null && dot.ciUpper != null
                 const logSuffix = isLog && dot.value > 0 ? `, log₁₀ = ${Math.log10(dot.value).toFixed(2)}` : ''
                 const ciTitle = hasCI
                   ? `${dot.groupValue}: ${dot.value.toFixed(DISPLAY_PRECISION)}${suffix}${logSuffix}, ${ciLabel(dot.ciMethod)}: [${dot.ciLower!.toFixed(DISPLAY_PRECISION)}${suffix}, ${dot.ciUpper!.toFixed(DISPLAY_PRECISION)}${suffix}], n = ${dot.n}`
                   : `${dot.groupValue}: ${dot.value.toFixed(DISPLAY_PRECISION)}${suffix}${logSuffix}, n = ${dot.n}`
 
-                // #787: placement comes from `placeDotLabels` above — one source for
-                // where a label sits and for whether it fits.
-                const { x: labelX, y: labelY, anchor: labelAnchor } = labelPlacements[di]
-                const showValueLabel = labelVisible[di]
+                // Placed chart-wide above (`labelLayout`): one source for where a label
+                // sits and for whether it is drawn at all.
+                const placed = placedByKey.get(dotLabelKey(row.metricId, di))
 
                 return (
                   <g key={dot.groupValue}>
@@ -444,7 +571,11 @@ export default function DumbbellChart({
                         extends past the fitted axis is clipped at the edge and
                         capped with an arrowhead (forest-plot convention) so one
                         wide CI can't dominate the scale; the exact bounds stay
-                        in the tooltip + aria-label. */}
+                        in the point's title (its name, with the interval's method).
+                        The lines carry no name of their own (#1909 b: a hard-coded
+                        "95%" label nested a second, disagreeing claim inside it). A
+                        one-line row draws an interval only for a single group (D2:
+                        two or more groups with intervals take lanes). */}
                     {hasCI && (() => {
                       const ciLo = dot.ciLower!
                       const ciHi = dot.ciUpper!
@@ -454,7 +585,7 @@ export default function DumbbellChart({
                       const xHi = xScale(Math.min(ciHi, xMax))
                       const ARROW = 5
                       return (
-                        <g aria-label={`95% confidence interval: ${ciLo.toFixed(DISPLAY_PRECISION)} to ${ciHi.toFixed(DISPLAY_PRECISION)}`}>
+                        <g data-ci="">
                           <line
                             x1={xLo} y1={dy} x2={xHi} y2={dy}
                             stroke={colors.reference} strokeWidth={1.5} strokeDasharray="3,2"
@@ -485,15 +616,15 @@ export default function DumbbellChart({
                       )
                     })()}
                     <DotShape shape={gi} cx={cx} cy={dy} r={DOT_RADIUS} fill={color} />
-                    {showValueLabel && (
+                    {placed?.shown && placed.render && (
                       <text
-                        x={labelX}
-                        y={labelY}
-                        textAnchor={labelAnchor}
+                        x={placed.render.x}
+                        y={placed.render.y}
+                        textAnchor={placed.render.textAnchor}
                         fill={colors.textDark}
-                        style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 600 }}
+                        style={{ fontSize: fmt.dataLabelFontSize, fontWeight: DOT_LABEL_FONT_WEIGHT }}
                       >
-                        {dot.value.toFixed(DISPLAY_PRECISION)}{suffix}
+                        {placed.text}
                       </text>
                     )}
                     {showN && (
@@ -514,9 +645,13 @@ export default function DumbbellChart({
           )
         })}
       </svg>
-      {isLog && (
-        <div className="text-[11px] text-mm-text-faint mt-1 text-right">Log scale</div>
+      {/* Inside the figure, so the page's PNG export and the Canvas capture carry it too. */}
+      {labelLayout && labelLayout.shown < labelLayout.total && (
+        <p data-hidden-values-note="" className="text-xs text-mm-text-muted mt-1">
+          {hiddenValuesNote(labelLayout.shown, labelLayout.total)}
+        </p>
       )}
+      {logScaleNote}
     </ChartFigure>
   )
 }

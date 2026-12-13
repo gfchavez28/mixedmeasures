@@ -171,13 +171,32 @@ def ensure_default_user(db: Session) -> User:
     coder you already are, which only the current default can do — it already
     ranks first, so ignoring that stamp changes no outcome.
     """
+    user = default_user_query(db).first()
+    if user:
+        return user
+    user = User(
+        username=DEFAULT_CODER_NAME,
+        password_hash=hash_password(secrets.token_hex(16)),
+        is_admin=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def default_user_query(db: Session):
+    """The read `ensure_default_user` makes — which coder a request with no session
+    becomes. Its own function because the startup check (`services/serving_check.py`,
+    #1742) makes the SAME read: a database whose pages this read needs is damaged
+    cannot answer any request, and must be refused at startup instead."""
     switched_here = exists().where(
         AuditEntry.action == CODER_SWITCHED_ACTION,
         AuditEntry.entity_type == "user",
         AuditEntry.entity_id == User.id,
     )
     trusted_recency = case((switched_here, User.last_active_at), else_=None)
-    user = (
+    return (
         db.query(User)
         # Never auto-select a system coder (Unattributed / consensus) as the
         # active identity — they own data but are not selectable coders (D7) —
@@ -191,19 +210,7 @@ def ensure_default_user(db: Session) -> User:
             trusted_recency.desc().nullslast(),
             User.id,
         )
-        .first()
     )
-    if user:
-        return user
-    user = User(
-        username=DEFAULT_CODER_NAME,
-        password_hash=hash_password(secrets.token_hex(16)),
-        is_admin=True,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return user
 
 
 def get_or_create_consensus_user(db: Session) -> User:
@@ -258,25 +265,34 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 def create_session(db: Session, user_id: int) -> tuple[str, str]:
     """Create a new session and return (session_id, csrf_token)."""
-    session_id = secrets.token_hex(32)
-    csrf_token = secrets.token_hex(32)
-    expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=settings.session_expire_hours)
-
-    session = SessionModel(
-        id=session_id,
-        user_id=user_id,
-        csrf_token=csrf_token,
-        expires_at=expires_at
-    )
+    session = new_session_row(user_id)
     db.add(session)
     db.commit()
 
-    return session_id, csrf_token
+    return session.id, session.csrf_token
+
+
+def new_session_row(user_id: int) -> SessionModel:
+    """A new session, not yet added — `create_session`'s row, and the startup check's
+    (#1742), which inserts it inside a transaction it rolls back."""
+    return SessionModel(
+        id=secrets.token_hex(32),
+        user_id=user_id,
+        csrf_token=secrets.token_hex(32),
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        + timedelta(hours=settings.session_expire_hours),
+    )
+
+
+def session_by_id_query(db: Session, session_id: str):
+    """The read every request with a session cookie makes (`get_session`), shared with
+    the startup check (#1742)."""
+    return db.query(SessionModel).filter(SessionModel.id == session_id)
 
 
 def get_session(db: Session, session_id: str) -> SessionModel | None:
     """Get a valid session by ID."""
-    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    session = session_by_id_query(db, session_id).first()
     if session and session.expires_at > datetime.now(timezone.utc).replace(tzinfo=None):
         return session
     if session:

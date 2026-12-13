@@ -72,7 +72,7 @@ const { default: InlineChartRenderer } = await import('./InlineChartRenderer')
 const { default: AnalysisChartRenderer } = await import('@/components/analysis/AnalysisChartRenderer')
 type AnalysisProps = Parameters<typeof AnalysisChartRenderer>[0]
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 
 /** Three real groups plus the missing-group bucket the wire sends FIRST (#1406). */
 const freq = (id: number) => ({

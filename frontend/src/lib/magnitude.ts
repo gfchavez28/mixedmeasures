@@ -299,9 +299,27 @@ export function anchorLayout(scale: MagnitudeScale, tickCount: number): AnchorPl
   })
 }
 
-/** A scale's range for a sentence: `0–10`, `−1–1`. En dash, Unicode minus (#35 §10). */
-export function scaleRange(scale: MagnitudeScale): string {
-  return `${formatMagnitude(scale.min)}–${formatMagnitude(scale.max)}`
+/**
+ * A scale's range, the ONE format every surface draws it in (#1985, #1520 (d)):
+ * `0–10`, `1–3` — and `−2 to 2` once a bound is below zero, because an en dash
+ * after a Unicode minus (`−2–2`) reads as two dashes, or as "minus two minus
+ * two". Unicode minus from `formatMagnitude` (#35 §10). The rating strip's
+ * header and its radiogroup's name take it too; spoken, a screen reader still
+ * gets `ratingScaleWords` where a list names a scale.
+ */
+export function scaleRange(scale: Pick<MagnitudeScale, 'min' | 'max'>): string {
+  const sep = scale.min < 0 || scale.max < 0 ? ' to ' : '–'
+  return `${formatMagnitude(scale.min)}${sep}${formatMagnitude(scale.max)}`
+}
+
+/**
+ * #1947 — what a list of codes SAYS about a code that carries a scale:
+ * `rating scale 1 to 3`. The drawn marker (`components/RatingScaleMarker.tsx`)
+ * is a gauge and the range, `aria-hidden` — §10: a drawing announces nothing,
+ * and "1–3" read aloud is "one three". Spelled out, never the en dash.
+ */
+export function ratingScaleWords(scale: Pick<MagnitudeScale, 'min' | 'max'>): string {
+  return `rating scale ${formatMagnitude(scale.min)} to ${formatMagnitude(scale.max)}`
 }
 
 /**

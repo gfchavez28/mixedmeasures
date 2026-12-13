@@ -18,6 +18,540 @@ features, and 1.3.1, 1.5.2 and 1.5.4–1.5.7 changed existing behaviour.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-14
+
+### Upgrade notes
+
+- **Coming from 1.8.0 or 1.8.1, the first start makes no change to your database.** There is
+  no database update and no data repair this time, and so no copy taken before one. The
+  `.mmproject` format stays at version 8.
+- **Each start now also reads what the first screen needs before the window opens.** On a
+  healthy database nothing changes. A database damaged there, which 1.8.1 opened onto screens
+  that would not load, now stops at startup and offers *Restore the newest backup…*. (#1742)
+- **A recovery key saved from an earlier version can be imported.** Its file says the key
+  cannot be imported yet; 1.9.0 reads the key from it all the same, through *Import recovery
+  key…*, so there is no need to save a new one. (#1742)
+- **Charts, and charts already on a Canvas, can look different on the same data; no figure
+  changes.** On grouped charts, groups past the fourth take new colours, where they repeated
+  the first four, and past the eighth a pattern; a line chart's second to fourth lines, dashed
+  in 1.8.1, are solid; a frequency chart of one variable under the *Default* palette is one
+  colour; a dumbbell with three or more groups, or two with confidence intervals, draws a line
+  per group with no legend, and is taller; a diverging stacked bar draws its middle answer as
+  one piece across zero, and one saved on a Canvas now draws diverging; a group comparison on a
+  Canvas takes its own palette instead of the Descriptives chart's settings; a value that does
+  not fit is left off, with a line under the chart saying how many are shown; grouped
+  horizontal bar charts are a little taller; a value inside a light bar is black. Exported
+  images are drawn in the app's own font, so an image exported again can differ from 1.8.1's,
+  and an SVG download is about 0.1 MB larger.
+- **Canvas exports gain a line under some Timelines.** A Timeline exported in blind mode, or
+  one of the *Machine* layer, now has a line under it saying whose coding it shows, in
+  Markdown, HTML, PDF and Word; a Machine-layer Timeline exported in blind mode holds the
+  model's coding where 1.8.1's held none. In Word, a table wider than the Canvas is now a
+  picture of the whole table, so its text prints smaller. (#1877, #1888, #1899, #1990)
+- **The Overview's variable count now includes demographic and *Skip* columns**, as the
+  Datasets list does, so on a project with any it reads higher than 1.8.1's, by their number.
+  (#1901)
+- **A search over survey answers can find more answers than 1.8.1 did** — across line breaks,
+  runs of spaces and curly quote marks — in Text Coding's search and the project search. In the
+  project search, a `%` or `_` now matches only itself, so a search holding one can list fewer.
+  (#1920, #1941)
+- **Some controls are renamed or act differently.** The coding pages' letter shortcuts no
+  longer act with Ctrl, Cmd or Alt held: press the letter alone. On an observation's clips,
+  *Quote Clip* and *Unquote Clip* are now *Quote* and *Unquote*, *Merge Selected Clips* reads
+  *Merge Selected (2 clips)* once two are selected, *Merge with Previous* comes before *Merge
+  with Next*, and the copy items are last; a document's *Merge 2 Segments* is *Merge Selected
+  (2 segments)*; a conversation's *Save Excerpt* is *Quote Selected Text*. On the Canvas, Enter
+  on an item under *Unsorted* puts it in your writing instead of picking it up to drag.
+  (#1904, #1940, #1982)
+- **The example project gains a variable group, *Linking variables*, only when opened in
+  1.9.0.** An example opened before keeps its old form. (#1993)
+
+### Added
+
+- **A *Patterns* option beside *Color palette*, for charts that tell groups apart by colour.**
+  *Off* (the default) adds a pattern only once a chart runs out of colours (see *Fixed*). *With
+  color* draws a pattern — stripes, dots, a grid — over each group's colour, the first group's
+  left plain, so up to seven groups can still be told apart when the chart is printed in grey
+  or read by someone who cannot tell the colours apart; past seven, each group's colour and
+  pattern together still set it apart. *Black and white* draws the chart in ink alone — black
+  on white, or light grey on the dark theme: solid, white, grey and patterned bars, each
+  outlined, each line with its own marker and dash, and the group names in the chart's text
+  colour. It is offered on grouped bar, line and dumbbell charts and stacked bars, in
+  Comparisons (the grouped bars and the dumbbell) and on the qualitative comparison's bar
+  chart; it is saved with the chart, so a Canvas and its exported images show it too. On a
+  dumbbell, *With color* is greyed out: a dot has no fill to pattern. A value printed inside a
+  patterned bar sits on the bar's own colour, so no pattern runs through its figures.
+- **A saved recovery key can now be imported, so a lost or reset keychain no longer locks
+  you out of your data.** When Mixed Measures cannot open its data at startup because the
+  key it keeps in the system keychain is lost, damaged or missing, the message now offers
+  *Import recovery key…* (on Linux, once the system keyring is running): choose the file you
+  saved from *Settings › Data protection › Save recovery key…* (or a text file holding only
+  the key). Mixed Measures first checks that the key opens your data — a key that does not is
+  refused, and nothing is changed — then asks before using it, stores it in the keychain, keeps
+  any old key file beside it under a new name, and opens your data. Until now the message
+  could only say the key could not be imported yet. One case is not yet covered: if the data
+  is also damaged where that check reads it, the right key is refused too (#1960). A fresh
+  install still does not ask for a key: to move projects to another computer, use *Export
+  Project*. (#1742)
+- **When Mixed Measures cannot start because its data is damaged, the message now offers
+  *Restore the newest backup…*.** Until now the message could only say what was wrong:
+  Backup history, where a backup is restored, is in Settings, which the app could not open.
+  Mixed Measures finds the newest Automatic, On quit or Downloaded backup that opens and
+  passes its check, names it as Backup history does, lists its projects, says whether a newer
+  backup could not be used, and asks before restoring it. If part of that backup turns out to
+  be damaged while it is restored, nothing is changed, and choosing *Restore the newest
+  backup…* again offers the next newest. A "Before a restore" or "Before a withdrawal" backup
+  is never chosen, and when a "Before a withdrawal" backup in the backups folder is newer than
+  the chosen one, the message says a participant was withdrawn after it, because restoring
+  brings their data back. Your current data is kept, as a "Before a restore" backup, and
+  Mixed Measures then opens. If the data cannot be read because it was copied from another
+  computer or installation, the message on an encrypted install also offers *Import recovery
+  key…*, for that installation's saved key. (#1742, #1958)
+- **A rating scale can be set where codes are defined.** Select a code on the Codebook page
+  and its panel now shows its *Rating scale* — the range, the step and the labelled points —
+  with *Add rating scale…* or *Edit rating scale…*; each code in the Codebook side panel has a
+  gauge button that opens the same dialog. Until now a scale could be set only from a code's
+  *…* menu on a conversation, document or observation page, which stays hidden until the
+  pointer is over the code or the keyboard reaches it. On the Ratings page, an empty queue now
+  says where a scale is set, with a link to the Codebook. (#1946)
+- **Codes with a rating scale are marked in the code lists.** The Codes panel on every coding
+  page, Text Coding's code list and the Codebook side panel show a small gauge and the
+  scale's range (for example *1–3*) beside a code that has one, and a screen reader hears
+  "rating scale 1 to 3". (#1947)
+
+### Fixed
+
+- **Damaged data no longer opens onto an app in which nothing works, and the message for it
+  says what is wrong.** On some damaged databases Mixed Measures started, and then every
+  screen failed to load — the project list and Settings included — on every launch, with no
+  message; on others it stopped with "Mixed Measures could not start. DatabaseError: … [SQL:
+  PRAGMA foreign_key_check] (Background on this error at: …)". Where the damage is in what the
+  first screen reads, or in the check Mixed Measures makes at every start, it now stops at
+  startup, says the data is damaged and what to do, and offers *Restore the newest backup…*.
+  A database damaged elsewhere still opens, and the damage is reported where it is met: a
+  backup is refused, and Settings says so. (#1742)
+- **One damaged part of the database no longer stops the rest of the app from working.**
+  In the desktop app, whose data is encrypted, once one screen met a damaged part of the
+  database, the screens opened after it could fail too — Settings and Backup history
+  included, the way to restore a backup — until Mixed Measures was restarted. Now only what
+  reads the damaged part fails: Settings still opens, says when a backup was refused because
+  of the damage, and can restore an earlier one from Backup history. (#1937)
+- **Restoring a backup now works when the current database is damaged.** In the desktop
+  app, whose data is encrypted, a damaged database could not be copied, so the restore
+  — the way back the app itself suggests for a damaged database — stopped before it began
+  and said to free some disk space, which was never the problem. The restore now goes
+  ahead and keeps the damaged database as it was, in the “Before a restore” backup, so
+  nothing is thrown away. That backup cannot be restored, and the app now says so
+  wherever it appears: when the restore finishes, if it fails partway, and if you try to
+  restore that backup. When a restore does stop because its first copy could not be
+  made, it mentions disk space only when the disk is full. (#1741, #1959)
+- **Restoring a backup now says when it would bring back a participant who was withdrawn.**
+  A backup taken before a participant was withdrawn still holds their data, and restoring it
+  from Settings › Backup & Data — from Backup history or from a file — brought that data back
+  without a word, and replaced the app's record of withdrawals with the backup's, from before
+  theirs. Before you restore, the backup's details now name, by ID and project, the
+  participants it holds who have since been withdrawn (the first 20, then how many more), and
+  *Restore complete* names them again, so you can withdraw them again once the restore has
+  finished. If Mixed Measures cannot check, it says so. It checks participants only: a
+  withdrawn person's survey answers or transcript turns that were not linked to them when the
+  backup was taken are not yet noticed. (#1936, #1961, #1989)
+- **Searching survey answers now finds a phrase copied from the answer itself.** An answer
+  with a line break, a tab, a double space or a non-breaking space — common in text pasted
+  from Word or email — shows each of them as one space, and a phrase copied from it carries
+  a plain space, so Text Coding's search, and the project search (Ctrl+K or ⌘K) over the same
+  answers, found nothing while the words were on screen. Both now treat any run of spacing as
+  one space, Text Coding's search ignores spacing at either end of what you type, as the
+  project search already did, and the project search shows and marks a phrase it found across
+  a line break. A `\` in Text Coding's search now finds itself, and `%` and `_` in the project
+  search's answers no longer stand for other characters. The project search's transcripts,
+  passages, notes and memos still compare the characters exactly (#1933, open). (#1920)
+- **Searching survey answers now finds a phrase typed with the keyboard's apostrophe in an
+  answer written with a curly one.** Word, Outlook and phone keyboards write ’ for an
+  apostrophe and “ ” for quotation marks, so a search for *didn't* typed on a keyboard found
+  nothing in an answer that said *didn’t*, though the two look alike on screen — in Text
+  Coding's search and in the project search's survey answers alike. Both now treat the curly
+  and other typographic quote marks (including „ ‚ and the ´ and ` some people type for an
+  apostrophe) as the keyboard's ' and ", either way round, and the project search still shows
+  each answer with its own marks. (#1941)
+- **Text Coding now has a way back to the data.** The Data view's *Code Text* opens Text
+  Coding, which offered no way back but the top bar's menu or the browser's Back. A link at
+  the left of its toolbar, named for the dataset (*← Survey data*), opens that dataset's Data
+  view; with questions from several datasets it follows the question on screen. (#1921)
+- **A group comparison placed on a Canvas draws with its own settings.** It took those of the
+  Descriptives chart saved beside it — its palette, reference line, axis range, data-label
+  setting, bar size and font sizes — on the Canvas and in its exported images, so a comparison
+  saved in *Warm* appeared in the Descriptives chart's colours, and could carry a reference line
+  or axis range it never had. It now takes the palette chosen for it in Comparisons, and the
+  defaults the Analysis page gives it for the rest. (#1919, #1966)
+- **A stacked bar with more answers than its palette has colours no longer draws two answers
+  alike**: an answer past the palette takes a colour again with stripes, as a group does —
+  a 7-point scale in the *Likert (5-point)* palette drew its sixth answer exactly like its
+  first.
+- **A dumbbell chart with three or more groups now gives each group a line of its own.**
+  On one shared line, the groups' confidence intervals ran into one another, a value could
+  sit on another group's dot, and values that collided were left off — the example
+  project's *Post_Score* by *School* showed 6 of its 9. Now each group's line holds its
+  name at the left, its dot and interval, and its value in a column at the right, so every
+  value is printed, on screen and in exported images. Two groups get lines of their own
+  too when confidence intervals are shown, since both intervals sat on the one line; two
+  groups without them keep the familiar single line. Each line is named, so these charts
+  no longer need a legend; they are taller than before. (#1889)
+- **On a two-group dumbbell, two values close together are now both printed**, one above
+  and one below, where before both were left off; if one cannot fit, a line under the
+  chart says how many are shown. A group with no value is named under the row's name
+  instead of on the plot, where it could cover another group's value. (#1889, #1431)
+- **Vertical bar charts no longer print their values on top of one another.** With many
+  categories (the example project's *Post_Score*, 44 bars) or grouped bars at any width,
+  the values ran together into one unreadable string. Now, when they do not all fit
+  upright, they all turn sideways; where even that does not fit, a value is shown only
+  where it clears the others, larger values first, and a line under the chart says how
+  many are shown — *"16 of 44 values shown; the rest do not fit at this width"* — on
+  screen and in exported images. A negative bar's value is written below it, and with
+  confidence intervals on, each value sits above its interval line instead of on it.
+  (#1911)
+- **Vertical bar charts' names under the axis no longer run together, and a grouped chart's
+  legend no longer sits on them.** Crowded names are shown at a regular step — every second or
+  third, fewer on a narrow chart — and a bar whose name is not shown keeps it in its tooltip. A
+  long first name is no longer cut off at the chart's left edge. The chart gives its names the
+  room they take, so where names are short the plot is now taller. (#1911)
+- **The saturation curve's "Total" label is no longer cut off** at the chart's right
+  edge. (#1911, #1603)
+- **Charts with more than four groups no longer draw different groups alike.** Grouped
+  charts had four colours, so a fifth group looked exactly like the first — on the example
+  project's nine schools, three were the same purple bar. There are now eight colours (the
+  first four as before, so up to four groups keep their colours); a ninth group
+  takes the first colour with diagonal stripes, a seventeenth with dots, and so on — in the
+  bars, the legend and exported images. The Qualitative page's bar chart grouped by a
+  variable keeps its own ten colours, so an eleventh group there still looks like the
+  first. (#1889, #1912, #1980)
+- **The line chart no longer draws two groups' lines alike.** Colour, dash and marker came
+  round together every four groups, so the fifth line was drawn exactly like the first. Each
+  group now takes one of five markers in turn, and a line is dashed only once its colour comes
+  round again, so the second to fourth lines, dashed before, are now solid. Its legend shows
+  each line's marker and dash, where it showed a plain bar of colour. The legend no longer sits
+  on the names under the axis, and a long first name is no longer cut off at the chart's left
+  edge. (#1912, #1434)
+- **A grouped horizontal bar chart's legend wraps onto a second row** instead of running past
+  the chart's edge, in Comparisons too; on a narrow chart or a Canvas, the last groups were cut
+  off. (#1889)
+- **Group names on charts are readable in dark mode and under every palette.** In dark
+  mode a group's name — in a chart's legend or beside a dumbbell, and under each group's
+  rows on the Analysis page's stacked bars and heatmaps — was drawn in a shade meant for a
+  light background, so some names were hard to read; they now take shades made for the
+  dark theme. With a palette chosen (*Warm*, *Monochrome*, *Blue*, *Likert (5-point)*),
+  each name was drawn in that palette's colour, so pale colours made pale names — on a
+  light chart *Warm*'s cream measured 1.14:1 against the 4.5:1 text needs — and dark ones
+  dark names in dark mode; a chosen palette's names are now in the chart's text colour,
+  and the group's colour stays on the swatch or dot beside each name. (#1918)
+- **Horizontal bar charts no longer print a value on its confidence-interval line.** In
+  Comparisons' grouped bars, and on horizontal bar charts with intervals shown, each value —
+  and its *(n=…)* — now starts past the end of its interval line, which ran through it. With
+  values inside the bars, a value whose bar end the interval crosses moves to the start of
+  the bar. A negative value is written beside its bar instead of over it, and a long value
+  with its *(n=…)* is no longer cut off at the chart's right edge. (#1889, #1922)
+- **A value that does not fit inside its bar is now said, not dropped or drawn past the bar.**
+  On horizontal and qualitative bar charts showing values inside the bars, a bar too short for
+  its value showed none without a word, and a qualitative grouped bar drew its value centred
+  whether it fitted or not. Now a bar too short or too thin for its value shows none, and a
+  line under the chart says how many are shown, as on vertical bar charts; a qualitative
+  grouped bar's values sit at the bar's end, as on the other charts.
+- **Grouped horizontal bar charts draw their bars at the size set for them.** Comparisons'
+  grouped bars, grouped frequency bars and qualitative grouped bars were squeezed thinner than
+  set once they held several groups (Comparisons' 20-pixel bars drew at 14 with three groups);
+  these charts are a little taller. (#1922)
+- **On a grouped vertical bar chart, a group with no value is marked "—" in its own place**
+  beside the other groups' bars, instead of on top of another group's bar. (#1430)
+- **A stacked bar's values no longer run across the next answer, or go missing without a
+  word.** On a qualitative stacked bar with values inside, a value wider than its piece of the
+  bar was drawn across the pieces beside it; on a stacked bar in Descriptives, a value in a
+  narrow piece was left off even where it fitted, and one in a wider piece drawn even where it
+  did not. Now each value is shown where it fits inside its own piece, and a line under the
+  chart says how many are shown — on screen and in exported images.
+- **A diverging stacked bar draws its middle answer in the middle.** Half of the neutral
+  answer was drawn at the far end of each bar, past the most negative answer; it now runs
+  across zero as one piece, its value beside the zero line. The tooltip lists the answers in
+  the order of the scale. (#1923)
+- **Exported chart images are drawn in the app's own font.** The images in a Canvas's Word,
+  HTML and PDF exports, and the chart PNG, SVG and ZIP downloads, were drawn in the
+  computer's own fallback font. Where that font is wider than the app's, as on Linux,
+  legend names broke mid-word (*"Franki n"*), a note under a chart wrapped onto the next
+  heading, and a box plot's first name was cut off, in the export only. The charts in an
+  export now match the screen, though a note under a chart can still break at a different
+  word. An SVG download is about 0.1 MB larger, since it carries the font. (#1917, #1915)
+- **A diverging stacked bar placed on a Canvas draws diverging**, on the Canvas and in its
+  exported images. It drew as an ordinary stacked bar under the same title. (#1925)
+- **On a narrow window, the names on the Analysis page's horizontal bar charts no longer
+  take most of the chart.** A long name now wraps onto up to three lines in at most
+  two-fifths of the chart's width, where it took its full length and left the bars a
+  sliver — the example project's stacked bar showed none of its values at a 640-pixel
+  window, and now shows three of five. (#1924)
+- **The qualitative stacked bar keeps its bars visible when it has many codes.** Its legend
+  is now drawn below the chart; inside it, it took the chart's height, so on a narrow window
+  the bars were about 3 pixels tall and the source names ran into one another. (#1916)
+- **Codes with no colour of their own are told apart on the qualitative stacked bar**, where
+  all of them were drawn in the same grey. They take ten colours in turn, so past ten such
+  codes a colour comes round again; a code with a colour of its own, or its category's,
+  keeps it. (#1913)
+- **The Data Quality chart's 5 %, 10 % and 20 % markers no longer print on one another**
+  on a narrow window; a name that would touch another moves to a second row. (#1916)
+- **A 100 % stacked bar's axis ends at 100, and a bar chart of means below zero ticks at
+  round values.** The axis ended at "100.01", and a bar chart of means with one below
+  zero ticked at −3.0909, 1.9091, 6.9091; it now ticks through 0 at round values.
+  Comparisons' grouped bars can still end their axis on an unround value, such as 161
+  (#2001). (#1914)
+- **A saturation curve with many sources names every few sources instead of every one.** With
+  a few dozen sources or more, the names under the axis ran together into one unreadable band;
+  now the curve names every second, third or tenth source — as many as fit — and every source
+  keeps its point and its tooltip. (#1927)
+- **A line chart's names under the axis no longer run into one another on a narrow window.**
+  Where long names do not all fit, every second one is named, or every third or fewer —
+  as many as fit — as on bar charts. (#1929)
+- **A box plot's angled group names are no longer cut off.** Long names lost their first
+  letters at the chart's bottom edge, and the first name also at its left; the chart now gives
+  the names the room they take, so it is a little taller when they are long. (#1928)
+- **A reference line on a horizontal bar chart now shows its value.** The number was drawn
+  outside the chart, so only the dashed line appeared; it now stands above the chart on its
+  line, on a grouped bar chart of means too. (#1931)
+- **The scatter matrix's correlations no longer print on top of the points.** Each small
+  scatter's *r* now sits in a strip above its points; it was drawn in the corner where a
+  positive correlation's highest points are. (#1930)
+- **The dumbbell, box plot and Q–Q plot keep their text full size in a narrow window.** They
+  shrank their whole drawing to fit, so in a 640-pixel window their names, values and axes
+  were drawn at about half size, and on a Canvas a little smaller than set; they now lay out
+  in the width they have. On a narrow dumbbell the names take at most two-fifths of the
+  chart, and its axis shows fewer, rounder values where they would crowd — as it now also
+  does on a wide page, where a mean ranging over several hundred printed its axis values on
+  top of one another. (#1932)
+- **A wide table on a Canvas exports whole.** A table wider than the Canvas — a comparison
+  across nine schools, say — went into the Word, HTML and PDF exports as a picture cut to the
+  Canvas's width, with its scrollbar. HTML and PDF also printed the whole table as text below
+  it, but Word puts no table beside a picture, so there most groups' figures were not in the
+  document. The picture now holds the whole table. The qualitative summary, heatmap,
+  co-occurrence, comparison and Timeline tables are also exported whole when saved as a
+  picture from the Qualitative page. (#1888)
+- **A Timeline on a Canvas shows a model's coding on the Machine layer while blind mode is
+  on.** A Timeline saved on the Machine layer drew nothing on a Canvas while blind mode was on,
+  under a note saying it showed only your own coding, and its exports held nothing either: an
+  empty table in Markdown, HTML and PDF, and in Word a picture of the empty Timeline with that
+  note inside it. It now draws the model's coding, as the Qualitative page does; the note shows
+  on people's coding only. (#1877)
+- **The Codebook's filter box keeps every letter you type.** Typing quickly could drop letters
+  — *fidelity* became *y* — so the codebook was filtered by something you had not typed. (#1891)
+- **The Comparisons view's screen-reader status line now says when its test changes.**
+  Turning on the non-parametric test, or choosing another test, now puts the test the
+  comparison ran in the status line, and, when no test can run (a t-test over more than two
+  groups), the reason. The status line was on the Descriptives tab, where no comparison runs,
+  so it never said anything. (#1890)
+- **A project file holding an impossible number is refused, naming the field.** A damaged or
+  hand-edited project file could carry *Infinity* or *NaN* inside a saved setting — a
+  variable's scale values or a code's rating labels, for example — or a whole number too large
+  for any number field, such as 1 followed by 400 zeros. The first imported, and then the
+  dataset's Data view, or every list of the project's codes, failed to load; the second failed
+  the import with a general error, and checking the file before a merge or an overwrite failed
+  outright. The import now refuses the whole file and names the field, as it has for number
+  fields since 1.8.0. Such a large number given as a rating reads as unrated, and as the bound
+  of a rating scale in a codebook file it imports the code without its scale, as other
+  unreadable scales already did. (#1878, #1880)
+- **A Word document or workbook of a certain size is no longer refused as damaged.** A file
+  whose text compressed very well and ended just past a whole number of megabytes could be
+  refused as corrupt or damaged, although it was not. (#1879)
+- **Notes on documents and on survey answers are in the audit trail.** Adding a note to a
+  document passage wrote no entry in the project's audit trail, and nor did adding, editing
+  or removing a note on a survey answer in Text Coding — so the Excel export's *Audit Trail*
+  sheet left them out. Each is recorded now, like a note on a conversation or an
+  observation. (#1895)
+- **The Overview counts variables as the Datasets list does.** The Overview left out
+  demographic and *Skip* columns, so it could say 27 variables where the Datasets list's
+  *Variables* column added up to 28 for the same project. Both now count every column. (#1901)
+- **Ctrl+C copies on the coding pages.** With a passage selected on a conversation,
+  document, observation or Text Coding page, Ctrl+C (Cmd+C on a Mac) opened *New Code*
+  and copied nothing, Ctrl+S quoted the passage, Ctrl+N opened a note, Ctrl+J jumped to the
+  next uncoded passage, and on an observation Ctrl+P cut a new clip — the letter shortcuts
+  fired whatever was held down with the key. A letter shortcut now acts only when Ctrl, Cmd
+  and Alt are not held, so those combinations are the browser's and the system's; a symbol
+  typed with Alt or AltGr, as some keyboard layouts need, still counts as that symbol. The
+  same holds for the Codebook page's M and G, the reconciliation grid's J and K, and the
+  number keys on a rating. (#1940)
+- **A value printed inside a bar is black or white, whichever reads on that bar.** It was
+  always white, so on a light bar — yellow, cream, a light grey or blue — it all but vanished:
+  on the default stacked bar's answer colours, white was too faint to read comfortably on 15 of
+  16. This holds on every chart that prints values inside its bars (stacked, grouped, frequency
+  and qualitative bars), with or without *Patterns*. (#1942)
+- **Re-including a group in a comparison keeps your place.** Unticking a group under *Exclude
+  Groups* starts a new comparison, and while it loaded the list showed only the groups still
+  excluded, so the tickbox just unticked vanished and keyboard focus fell back to the top of the
+  page. The list now stays as it was until the new comparison arrives. (#1910)
+- ***Welch's t-test* stays unavailable while a comparison reloads after you change the test.**
+  After changing the test type, the option was briefly offered for a comparison with more
+  than two groups, which the t-test cannot run. It now keeps saying why it is unavailable
+  until the new comparison arrives. (#1893)
+- **The Comparisons panel says more clearly what its controls do.** *Exclude Groups* and
+  *Test Type* now name the groups of controls they head, so a screen reader says what
+  ticking a group does. With the non-parametric test on, the three test types stay
+  reachable with the keyboard and say why they are unavailable, where before they were
+  skipped and the reason showed only on hover. A row whose test was not run gives its
+  reason once, not on every one of its cells. (#1910)
+- **Two controls report their values correctly to assistive technology.** Each confidence
+  interval on a dumbbell chart is named once, by its point, with the interval's method;
+  a second, shorter name inside it left out the method and the unit, so the two could
+  disagree. And the Codebook's
+  *Maximum segments* box states the same range as *Minimum segments*, where it reported a
+  range of 0 to 0. (#1909)
+- **Three more view switches follow the arrow keys.** On the Qualitative page, an arrow key
+  on the Lens's *Codes / Categories* switch changed the view but left keyboard focus on the
+  choice you had left. On Text Coding, the *Coding / Cross-Analysis* and *By Text / By Record*
+  switches ignored the arrow keys and made every choice its own Tab stop. All three now work,
+  and look, like the app's other switches: the arrow keys, Home and End change the choice and
+  focus moves with it, and each switch is one Tab stop. (#1883, #1892)
+- **Empty pages say what is true.** On a project with no codes, the Ratings page said every
+  coded passage had been rated; it now says there are no codes to rate yet, or, when codes
+  exist, that none has a rating scale yet. On a project with no datasets, Variable Groups
+  said every column was assigned to a group; it now says there are no columns yet, and *New
+  variable group* says why it is unavailable. Its empty state no longer says two datasets are
+  needed: a variable group can hold one dataset's columns, and only *Suggest Groups* needs
+  two. (#1900, #1905)
+- **The participant table's ID column is described as IDs.** The Variables view and the Data
+  view's column menu told you its values were scores recomputed from your coding; they now
+  say it holds each participant's ID, kept in step with the Participants page. (#1894)
+- **The Variables view names its dataset.** The top bar read only *Variables*; it now reads
+  the dataset's name beside it, as the Data view does, and both views show the dataset's
+  record count. (#1903)
+- **Old links keep their settings.** An old bookmark to a chosen Canvas
+  (`…/analysis/integrated?canvas=…`) opened the Canvas without it, and one to the starred
+  quotes lost the rest of its address; both now land with everything they held. (#1898)
+- **The list pages' empty states match each other more closely.** The Observations page's
+  import button is its own teal, where it was another workspace's green; the Documents page's
+  icon and button take its siblings' form (*Import Document*); the Datasets page's sentence
+  reads cleanly; and the Codebook's empty state draws an icon where an emoji showed as a box
+  on Linux. (#1896, #1902)
+- **Memos and notes use the workspace colours.** Their filter chips and tags had colours of
+  their own — conversations teal where the top bar shows green, datasets sky, observations
+  rose — and a chosen chip's white text was hard to read. Each chip now takes its workspace's
+  colour from the top bar (Project, Codes and Canvas are plain), and every chip reads clearly
+  in light and dark. The Memos side panel now has the Codebook panel's header, its filter
+  chips wrap instead of scrolling out of view, and both panels end with *Open full page*.
+  (#1902)
+- **The rating strip can be clicked on the conversation page.** After you applied a code
+  that has a rating scale to a turn, the transcript was drawn over the strip that opened
+  beneath it — on a 1366×768 window none of its points could be clicked, and the
+  transcript's search row scrolled out of view. The transcript now makes room for the strip,
+  with or without a recording. (#1513)
+- **The rating strip is on screen on the observation page too.** After you applied a code
+  that has a rating scale to a clip, with the video at *M*, the size it opens at, the strip
+  opened below the bottom of a 1366×768 window and the clip list was squeezed to nothing. The
+  video now gives way first — *S*, *M* and *L* are the most room it takes — and the clip list
+  keeps two rows; on a smaller window, where even the video at its smallest leaves no room, the
+  page scrolls just enough to show the strip. An open strip no longer adds a second scrollbar
+  to the window. (#1952, #1955)
+- **Escape in a dialog opened from the Codebook side panel closes only the dialog.** It
+  closed the side panel too. (#1953)
+- **A link to a deleted conversation, document, observation, dataset or project says so.**
+  Opening one that had been deleted, or an address whose number was mistyped, showed a blank
+  page, an error, or a page of empty lists whose links led nowhere — and an address such as
+  `…/datasets/12abc` opened dataset 12. Each now says the item could not be found, or that the
+  address does not name one, with a link back to its list. A missing project shows this on a
+  page of its own. (#1906)
+- **After you create, import or merge a project, keyboard focus starts on its page.** After
+  *Create Project*, *Import Project* or *Merge coding in…*, focus was left on the next page's
+  *Skip to main content* link, at the top of the page; it now lands on the page's content, as
+  it does after *Open the example project*. (#1907)
+- **A note started for a quote stays with its conversation.** After *Add Note to Quoted
+  Segment*, moving to another conversation you had already opened kept the *"Add a note to
+  this excerpt?"* prompt, and the note was then refused (*"Segment not found in this
+  conversation"*). Moving now starts the next conversation's Notes panel fresh, so neither the
+  prompt nor a half-typed note is carried into it. (#1882)
+- **A Canvas snapshot restore no longer throws away a change whose save failed.** 1.8.0 said
+  that changes not yet saved are kept in the automatic *Pre-restore* snapshot; that was true
+  only of a change still waiting to be saved. A change whose save had failed was in neither
+  the snapshot nor the restored canvas. The restore now sends such a section again first, and
+  if it still cannot be saved the restore stops, names the section, and leaves your writing
+  on screen. (#1884)
+- **Deleting a Canvas theme asks "Delete theme?".** The confirmation said "Delete section?" for
+  a theme too, and *Undo* called a prose section a "theme" when it had been created or
+  deleted. (#1897)
+- **An item under *Unsorted* on the Canvas goes into your writing when you click it or press
+  Enter on it.** A click did nothing and said nothing, and Enter picked the item up as if to
+  drag it, so an item could be placed only by dragging it onto a theme in the outline, which
+  shows from three themes. It now goes into the theme you last clicked into; until you click
+  into one — on opening the Canvas, and again after the Spatial view — it asks you to click into
+  a theme first, and an item leaves *Unsorted* only once it is in your writing. Adding from the
+  Materials panel after a visit to the Spatial view did nothing and said nothing too; it now
+  asks the same. A chart deleted since it was sent stays under *Unsorted* and says so, clicked
+  or dragged: dragged onto a theme in the outline, it left *Unsorted* with nothing inserted and
+  was announced as inserted. The item can no longer be picked up with the keyboard; dragging it
+  with the pointer still works. (#1908, #1982, #2004, #2008)
+- **A Canvas exported while the app is dark has readable charts.** Their images were drawn in
+  dark mode's pale colours on a white background, so names, values and grid lines almost
+  vanished in Word, HTML and PDF. The charts are now drawn in the light colours for the export
+  — the window turns light for a moment while it runs. A Timeline exported in blind mode no
+  longer carries the on-screen "only your own coding" notice inside its image; the file says
+  whose coding it shows, in a line under the chart. (#1899)
+- **The Codebook's *Tree* picture no longer includes its zoom buttons and hint.** *Export tree
+  as PNG* printed the tree's *+ − Fit 100%* buttons and *Scroll to zoom · Drag to pan* in the
+  corners of the image. (#1954)
+- **The coding pages' right-click menus use the same words in the same order.** On
+  observations, *Quote Clip* is now *Quote*, *Merge with Previous* comes before *Merge with
+  Next*, and the copy items come last; a document's *Merge 2 Segments* reads *Merge Selected (2
+  segments)*; a conversation's *Save Excerpt* reads *Quote Selected Text*. Text Coding's code
+  list has the same category headings as the other pages, *Universal Codes* included. (#1904)
+- **On Text Coding, an arrow key pressed on another control no longer moves the selected
+  answer.** ArrowDown pressed on a tab, a toolbar button or a menu's button also moved it, so
+  the next code shortcut could code an answer you had not picked. (#1945)
+- **Reconciliation no longer reports consensus where nothing was compared.** Narrowed to a
+  source that no two coders have coded, it said "All units have consensus — nothing to review"
+  under a green tick; it now says that no two coders have coded the source yet. (#1950)
+- **Groups numbered 10 and up are listed in order beside a comparison.** *Exclude Groups*
+  listed grades 9–12 as 10, 11, 12, 9 beside a table reading 9, 10, 11, 12, and so did a
+  chart's *Hide groups* under two groupings. (#1944)
+- **A typo in a number cell no longer erases the value stored there.** In the Data view,
+  text a number variable cannot read — `4-2`, say — was saved as an empty cell when you pressed
+  Enter or Tab, with no message and no undo. The cell now keeps its value and says the variable
+  takes a number. (#1991)
+- **Moving to another source closes an open rating strip.** Left open on the next
+  conversation, document or observation — or, on Text Coding, the next record or question —
+  it rated the passage you had left, and on the first three, undoing that rating erased the
+  one it replaced. (#1965)
+- **The example project shows its linked variables on *Variable Groups*.** School and
+  Teacher_ID, matched across the example's datasets, were in no variable group, so five
+  columns appeared nowhere on that page and the Data view's link from a School column to it
+  led to nothing. They are now the variable group *Linking variables*; an example opened
+  before 1.9.0 keeps its old form. A variable group of columns that are not numbers, imported
+  from a project file, no longer gets a scale score it cannot compute, and the Data view's
+  links to a row or a group of *Variable Groups* now land on it. (#1993)
+- **Scrolling to the end of a panel no longer moves the whole window onto a blank area.** The
+  Variables view with a variable selected did this at an ordinary window size such as
+  1366 × 768; the Quantitative and Qualitative pages and the observation timeline did it in
+  small windows. (#1995)
+- **The Data view shows which cell is selected and which the keyboard is on.** Neither was
+  drawn, so a click and the arrow keys moved through the grid with nothing to show where you
+  were. A clicked cell now has a blue outline, and the cell the arrow keys reach a green one.
+  (#1992)
+- **Choosing *New canvas…* in the canvas picker leaves you typing the new canvas's name.**
+  Keyboard focus went back to the picker behind the dialog, so the next key went nowhere.
+  (#1994)
+- **A Timeline of the *Machine* layer on a Canvas says it shows a model's coding.** On the
+  Canvas and in its exports it looked like a Timeline of people's coding of the same codes. It
+  now names the model whose codes it shows, in a line above the figure and in every export of it
+  (in Word, under the picture). A chart saved from now on from the Qualitative page's *Machine*
+  or *Consensus* layer carries its layer in its automatic name (for example *5 codes · Machine
+  layer*); charts saved before keep their names. (#1990)
+- **A rating scale that runs below zero reads "−2 to 2".** The rating strip wrote it "−2–2",
+  which reads as two dashes, and so did the note on rating scales when merging codes and the
+  *Reconcile codes* step of a project merge. (#1985, #1520)
+
+### Changed
+
+- **A frequency chart of one variable draws all its bars in one colour.** Each bar is
+  already named on its axis, so a colour per answer added nothing. An answer given a
+  colour of its own in Chart Options keeps it, a palette chosen there still colours answer
+  by answer, and stacked bars keep a colour per answer.
+
+### Security
+
+- **Moved the desktop app to Electron 44.12.1** (from 44.11.2). It carries the security
+  fixes of Chrome's 1 December update, none of them reported as exploited, and the
+  44 line's other fixes since 44.11.2. No change in how the app behaves. (#1795)
+
 ## [1.8.1] - 2026-12-07
 
 ### Fixed
@@ -4879,7 +5413,8 @@ plus a Linux AppImage, are attached to the release on the
 - At-rest database encryption (SQLCipher) and a layered backup system in packaged
   desktop builds.
 
-[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.6.0...v1.7.0

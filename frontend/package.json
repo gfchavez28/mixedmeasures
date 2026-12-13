@@ -1,8 +1,8 @@
 {
   "name": "mixedmeasures-frontend",
   "private": true,
-  "version": "1.8.1",
-  "releaseDate": "2026-12-07",
+  "version": "1.9.0",
+  "releaseDate": "2026-12-14",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -13,7 +13,8 @@
     "lint": "eslint . --report-unused-disable-directives",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:charts": "vitest run --config vitest.browser.config.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -67,14 +68,17 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
+    "@vitest/browser": "^4.1.12",
+    "@vitest/browser-playwright": "^4.1.12",
     "eslint": "^10.8.1",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "jsdom": "^29.0.2",
+    "playwright": "^1.65.2",
     "tailwindcss": "^4.2.4",
     "typescript": "^5.3.3",
     "typescript-eslint": "^8.57.1",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "vitest": "^4.1.12"
   }
 }

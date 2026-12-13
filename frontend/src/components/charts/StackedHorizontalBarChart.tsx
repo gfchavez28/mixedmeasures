@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from 'react'
+import { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import {
   BarChart,
   Bar,
@@ -10,13 +10,19 @@ import {
   ReferenceLine,
   ResponsiveContainer,
 } from 'recharts'
-import { DISPLAY_PRECISION, mergeFormatting, computeYAxisWidth, wrapLabel } from '@/lib/chart-data'
+import { DISPLAY_PRECISION, mergeFormatting, computeYAxisWidth, nameColumnWidth, wrapLabel, chartIsDark } from '@/lib/chart-data'
+import type { ChartColorPalette } from '@/lib/chart-data'
+import { insideLabelPaint, outlineProps, resolveSegmentFills, swatchSize, type SeriesFill } from '@/lib/chart-fills'
 import { useChartColors } from '@/lib/theme-context'
+import { FillSwatch } from './ChartPatterns'
+import { usePatternPaint } from './usePatternPaint'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 import type { StackedBarData, DivergingStackedBarData, ChartFormatting, VariableNMode, SortOrder } from '@/lib/chart-data'
 import type { RechartsTooltipProps, RechartsPayloadEntry, ChartDataRow } from '@/lib/chart-types'
+import { sameBarLabelLayout, type BarLabelLayout } from '@/lib/bar-label-layout'
 import { ChartFigure } from './ChartFigure'
-import { barRowLabel } from './bar-row-label'
+import { HiddenValuesNote } from './HiddenValuesNote'
+import { StackedBarLabelLayer } from './StackedBarLabelLayer'
 
 interface StackedHorizontalBarChartProps {
   data: StackedBarData
@@ -59,14 +65,14 @@ function CustomTooltip({ active, payload, label }: RechartsTooltipProps) {
   )
 }
 
-function DivergingTooltip({ active, payload, label }: RechartsTooltipProps) {
+export function DivergingTooltip({ active, payload, label, order }: RechartsTooltipProps & { order?: readonly string[] }) {
   if (!active || !payload?.length) return null
   if (payload[0]?.payload._metricId === -1) return null
   const row = payload[0]?.payload
   if (!row) return null
   // Collect all unique labels from the rendered payload (dedupe center halves)
   const seenLabels = new Set<string>()
-  const items: { label: string; pct: number | null; count: number; fill: string }[] = []
+  let items: { label: string; pct: number | null; count: number; fill: string }[] = []
   for (const entry of payload) {
     // Strip _left/_right suffix for center label deduplication
     let displayName = entry.name as string
@@ -83,6 +89,12 @@ function DivergingTooltip({ active, payload, label }: RechartsTooltipProps) {
       count: (row[`_count_${displayName}`] as number) ?? 0,
       fill: entry.fill ?? '',
     })
+  }
+  // The answers in the scale's order. The payload follows the STACKING order, which runs
+  // outwards from 0 on each side (the middle answer first), not along the scale.
+  if (order) {
+    const rank = (l: string) => { const i = order.indexOf(l); return i < 0 ? order.length : i }
+    items = [...items].sort((a, b) => rank(a.label) - rank(b.label))
   }
   return (
     <div className="bg-mm-surface border rounded shadow-xs px-3 py-2 text-xs max-w-xs">
@@ -139,6 +151,23 @@ export default function StackedHorizontalBarChart({
   )
 }
 
+/**
+ * Each answer's segment fill (`chart-fills.ts::resolveSegmentFills`): its colour — a custom one
+ * included — and, under Off, a pattern once the palette comes round again (D3, as a group's bar);
+ * under the *Patterns* option a pattern from the first answer, or ink on paper. The `<defs>` go
+ * inside the chart's own svg, so an image of it carries its patterns.
+ */
+function useSegmentPaint(responseLabels: string[], colors: Record<string, string>, fmt: ChartFormatting, theme: ChartColorPalette) {
+  const isDark = chartIsDark(theme)
+  const fills = useMemo(
+    () => resolveSegmentFills(responseLabels, colors, fmt.colorPalette, fmt.patterns, isDark),
+    [responseLabels, colors, fmt.colorPalette, fmt.patterns, isDark],
+  )
+  const fillList = useMemo(() => responseLabels.map(l => fills[l]), [responseLabels, fills])
+  const pat = usePatternPaint(fillList)
+  return { fills, pat }
+}
+
 // ── Standard (non-diverging) renderer ───────────────────────────────────────
 
 function StandardRenderer({
@@ -157,6 +186,7 @@ function StandardRenderer({
   const { rows, responseLabels, colors } = data
   const chartTheme = useChartColors()
   const isGrouped = useMemo(() => rows.some(r => r.groupLabel), [rows])
+  const seg = useSegmentPaint(responseLabels, colors, fmt, chartTheme)
 
   const chartData = useMemo(() => {
     const processed = rows.map(row => {
@@ -165,6 +195,7 @@ function StandardRenderer({
         _fullLabel: row.fullLabel,
         _metricLabel: row.metricLabel,
         _groupColor: row.groupColor,
+        _groupDotColor: row.groupDotColor,
         _totalN: row.totalN,
         _metricId: row.metricId,
         _groupLabel: row.groupLabel,
@@ -225,8 +256,8 @@ function StandardRenderer({
     if (overrideWidth != null) return overrideWidth
     if (chartData.length === 0) return 120
     const longest = Math.max(...chartData.map((d) => ((d._metricLabel || d.label) as string).length))
-    return Math.min(350, Math.max(120, longest * 7))
-  }, [chartData, overrideWidth])
+    return nameColumnWidth(longest, containerWidth, { min: 120, max: 350 }) // #1924: a share of the chart, names wrap
+  }, [chartData, overrideWidth, containerWidth])
 
   const maxCharsPerLine = useMemo(() => {
     const charWidth = fmt.labelFontSize * 0.6
@@ -240,6 +271,29 @@ function StandardRenderer({
   })) * (fmt.labelFontSize + 4) + 8 + groupIndicatorHeight)
   const chartHeight = Math.max(300, chartData.length * rowHeight)
 
+  // ── The segment labels, laid out by `StackedBarLabelLayer` (Phase 3 step 3, part 2, 2026-12-08d) ──
+  // Read from each row by POSITION (#1314: never recharts' label index, which the all-zero
+  // separator rows and empty segments shift); the label states the row's own share or count. A
+  // segment of no length — an empty answer, a separator row — is not drawn, so it has no label.
+  const labelSeries = useMemo(
+    () => responseLabels.map(l => chartData.map(r => r[l] as number | null | undefined)),
+    [responseLabels, chartData],
+  )
+  const labelTexts = useMemo(() => responseLabels.map(l => chartData.map(row => {
+    if (fmt.dataLabels === 'none') return null
+    const val = row[mode === '100%' ? `_pct_${l}` : `_count_${l}`] as number | null | undefined
+    if (val == null) return null
+    return mode === '100%' ? `${val.toFixed(DISPLAY_PRECISION)}%` : val.toFixed(0)
+  })), [responseLabels, chartData, mode, fmt.dataLabels])
+  const labelPaint = useMemo(
+    () => responseLabels.map(l => insideLabelPaint(seg.fills[l])),
+    [responseLabels, seg.fills],
+  )
+  const [labelLayout, setLabelLayout] = useState<BarLabelLayout | null>(null)
+  const onLabelLayout = useCallback((next: BarLabelLayout) => {
+    setLabelLayout(prev => (sameBarLabelLayout(prev, next) ? prev : next))
+  }, [])
+
   if (chartData.length === 0 || responseLabels.length === 0) return null
 
   return (
@@ -250,6 +304,7 @@ function StandardRenderer({
           data={chartData}
           margin={{ top: 4, right: 40, bottom: 4, left: 0 }}
         >
+          {seg.pat.defs}
           <CartesianGrid stroke={chartTheme.grid} horizontal={false} />
           <XAxis
             type="number"
@@ -257,6 +312,10 @@ function StandardRenderer({
             axisLine={{ stroke: chartTheme.axis }}
             tickLine={{ stroke: chartTheme.axis }}
             domain={mode === '100%' ? [0, 100] : undefined}
+            // #1914: the 100 % axis ends AT 100. A row's shares are rounded, so they can sum to
+            // 100.01; recharts widened the axis to it and ended it "100.01" at every width (on a
+            // 618-px Canvas, printed on "90"). Held, the 0.01 overflow is clipped — under a pixel.
+            allowDataOverflow={mode === '100%'}
             label={
               mode === '100%'
                 ? { value: '%', position: 'insideBottomRight', offset: -4, fontSize: fmt.axisFontSize - 1, fill: chartTheme.textMuted }
@@ -278,7 +337,7 @@ function StandardRenderer({
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '12px', fontSize: fmt.labelFontSize - 1, color: chartTheme.text, paddingTop: 8 }}>
                 {responseLabels.map(label => (
                   <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: colors[label], flexShrink: 0 }} />
+                    <FillSwatch fill={seg.fills[label]} size={swatchSize(fmt.patterns, 10)} />
                     {label}
                   </span>
                 ))}
@@ -290,40 +349,24 @@ function StandardRenderer({
               key={label}
               dataKey={label}
               stackId="stack"
-              fill={colors[label]}
+              fill={seg.pat.paint(seg.fills[label])}
+              {...outlineProps(seg.fills[label])}
               barSize={fmt.barSize}
               isAnimationActive={false}
-              // #1314: the label reads its own row — never `chartData[index]`, which the
-              // all-zero separator rows shift with no empty segment at all — and never the
-              // label's `value`, which is the stack's cumulative end (bar-row-label.ts).
-              label={fmt.dataLabels === 'none' ? false : barRowLabel<ChartDataRow>((row, { x, y, width, height }) => {
-                if (row._metricId === -1) return null
-                if (width < 40) return null
-                const val = mode === '100%'
-                  ? row[`_pct_${label}`] as number | undefined
-                  : row[`_count_${label}`] as number | undefined
-                if (val == null || val === 0) return null
-                const cx = x + width / 2
-                const cy = y + height / 2
-                const valSuffix = mode === '100%' ? '%' : ''
-                const precision = mode === '100%' ? DISPLAY_PRECISION : 0
-                return (
-                  <text
-                    x={cx}
-                    y={cy + 4}
-                    textAnchor="middle"
-                    fill="#fff"
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {val.toFixed(precision)}{valSuffix}
-                  </text>
-                )
-              })}
             />
           ))}
+          <StackedBarLabelLayer
+            categories={chartData.map(d => String(d.label))}
+            series={labelSeries}
+            texts={labelTexts}
+            barSize={fmt.barSize}
+            fontSize={fmt.dataLabelFontSize}
+            paint={labelPaint}
+            onLayout={onLabelLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
+      {labelLayout && <HiddenValuesNote shown={labelLayout.shown} total={labelLayout.total} />}
     </ChartFigure>
   )
 }
@@ -344,6 +387,7 @@ function DivergingRenderer({
   const { rows, responseLabels, leftLabels, rightLabels, centerLabel, centerMode, colors, maxExtent, hasMixedScales } = data
   const chartTheme = useChartColors()
   const isGrouped = useMemo(() => rows.some(r => r.groupLabel), [rows])
+  const seg = useSegmentPaint(responseLabels, colors, fmt, chartTheme)
 
   const chartData = useMemo(() => {
     const processed = rows.map(row => {
@@ -352,6 +396,7 @@ function DivergingRenderer({
         _fullLabel: row.fullLabel,
         _metricLabel: row.metricLabel,
         _groupColor: row.groupColor,
+        _groupDotColor: row.groupDotColor,
         _totalN: row.totalN,
         _metricId: row.metricId,
         _groupLabel: row.groupLabel,
@@ -417,8 +462,8 @@ function DivergingRenderer({
     if (overrideWidth != null) return overrideWidth
     if (chartData.length === 0) return 120
     const longest = Math.max(...chartData.map((d) => ((d._metricLabel || d.label) as string).length))
-    return Math.min(350, Math.max(120, longest * 7))
-  }, [chartData, overrideWidth])
+    return nameColumnWidth(longest, containerWidth, { min: 120, max: 350 }) // #1924: a share of the chart, names wrap
+  }, [chartData, overrideWidth, containerWidth])
 
   const maxCharsPerLine = useMemo(() => {
     const charWidth = fmt.labelFontSize * 0.6
@@ -432,25 +477,41 @@ function DivergingRenderer({
   })) * (fmt.labelFontSize + 4) + 8 + groupIndicatorHeight)
   const chartHeight = Math.max(300, chartData.length * rowHeight)
 
+  // The bars, in STACKING order. Under `stackOffset="sign"` each side stacks outwards from 0 in
+  // this order (`chart-bar-geometry.ts::rechartsStack`), so the middle answer's two halves come
+  // FIRST — one each side of 0, together one segment across it — and then each side's answers
+  // from 0 outwards (`leftLabels` is already inside-out). #1923: the halves came after the left
+  // answers, so the left half was drawn at the far left end of every bar.
+  const barDefs = useMemo(() => {
+    const defs: { dataKey: string; stackId: string; fill: SeriesFill; displayLabel: string }[] = []
+    if (centerLabel && centerMode === 'center') {
+      defs.push({ dataKey: `${centerLabel}_left`, stackId: 'stack', fill: seg.fills[centerLabel], displayLabel: centerLabel })
+      defs.push({ dataKey: `${centerLabel}_right`, stackId: 'stack', fill: seg.fills[centerLabel], displayLabel: centerLabel })
+    }
+    for (const label of leftLabels) defs.push({ dataKey: label, stackId: 'stack', fill: seg.fills[label], displayLabel: label })
+    for (const label of rightLabels) defs.push({ dataKey: label, stackId: 'stack', fill: seg.fills[label], displayLabel: label })
+    return defs
+  }, [centerLabel, centerMode, leftLabels, rightLabels, seg.fills])
+
+  // ── The segment labels, laid out by `StackedBarLabelLayer` (Phase 3 step 3, part 2, 2026-12-08d) ──
+  // Each answer's share, read from its row by POSITION (#1314). The middle answer has ONE label,
+  // in its right-hand half (its left half has none), clear of the zero line.
+  const labelSeries = useMemo(
+    () => barDefs.map(def => chartData.map(r => r[def.dataKey] as number | null | undefined)),
+    [barDefs, chartData],
+  )
+  const labelTexts = useMemo(() => barDefs.map(def => chartData.map(row => {
+    if (fmt.dataLabels === 'none' || def.dataKey === `${centerLabel}_left`) return null
+    const pct = row[`_pct_${def.displayLabel}`] as number | null | undefined
+    return pct == null ? null : `${pct.toFixed(DISPLAY_PRECISION)}%`
+  })), [barDefs, chartData, fmt.dataLabels, centerLabel])
+  const labelPaint = useMemo(() => barDefs.map(def => insideLabelPaint(def.fill)), [barDefs])
+  const [labelLayout, setLabelLayout] = useState<BarLabelLayout | null>(null)
+  const onLabelLayout = useCallback((next: BarLabelLayout) => {
+    setLabelLayout(prev => (sameBarLabelLayout(prev, next) ? prev : next))
+  }, [])
+
   if (chartData.length === 0 || responseLabels.length === 0) return null
-
-  // Build bar definitions: left stack (negative), center halves, right stack (positive)
-  // Left bars use stackId "left", right bars use stackId "right"
-  const barDefs: { dataKey: string; stackId: string; fill: string; displayLabel: string }[] = []
-
-  // Left labels (already reversed = outside-in) → stacked left
-  for (const label of leftLabels) {
-    barDefs.push({ dataKey: label, stackId: 'stack', fill: colors[label], displayLabel: label })
-  }
-  // Center halves
-  if (centerLabel && centerMode === 'center') {
-    barDefs.push({ dataKey: `${centerLabel}_left`, stackId: 'stack', fill: colors[centerLabel], displayLabel: centerLabel })
-    barDefs.push({ dataKey: `${centerLabel}_right`, stackId: 'stack', fill: colors[centerLabel], displayLabel: centerLabel })
-  }
-  // Right labels
-  for (const label of rightLabels) {
-    barDefs.push({ dataKey: label, stackId: 'stack', fill: colors[label], displayLabel: label })
-  }
 
   return (
     <ChartFigure ref={containerRef} label="Diverging stacked bar chart">
@@ -466,6 +527,7 @@ function DivergingRenderer({
           margin={{ top: 4, right: 40, bottom: 4, left: 0 }}
           stackOffset="sign"
         >
+          {seg.pat.defs}
           <CartesianGrid stroke={chartTheme.grid} horizontal={false} />
           <XAxis
             type="number"
@@ -484,14 +546,14 @@ function DivergingRenderer({
             axisLine={{ stroke: chartTheme.axis }}
             tickLine={false}
           />
-          <Tooltip content={<DivergingTooltip />} />
+          <Tooltip content={<DivergingTooltip order={responseLabels} />} />
           <ReferenceLine x={0} stroke={chartTheme.axis} strokeWidth={1.5} />
           <Legend
             content={() => (
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '12px', fontSize: fmt.labelFontSize - 1, color: chartTheme.text, paddingTop: 8 }}>
                 {responseLabels.map(label => (
                   <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: colors[label], flexShrink: 0 }} />
+                    <FillSwatch fill={seg.fills[label]} size={swatchSize(fmt.patterns, 10)} />
                     {label}
                   </span>
                 ))}
@@ -503,39 +565,26 @@ function DivergingRenderer({
               key={def.dataKey}
               dataKey={def.dataKey}
               stackId={def.stackId}
-              fill={def.fill}
+              fill={seg.pat.paint(def.fill)}
+              {...outlineProps(def.fill)}
               barSize={fmt.barSize}
               isAnimationActive={false}
-              // #1314: as in the standard renderer — the row, never `chartData[index]`.
-              // A segment left of zero has a NEGATIVE width.
-              label={fmt.dataLabels === 'none' ? false : barRowLabel<ChartDataRow>((row, { x, y, width, height }) => {
-                if (row._metricId === -1) return null
-                if (Math.abs(width) < 40) return null
-                // Show absolute percentage
-                const displayLabel = def.displayLabel
-                const pct = row[`_pct_${displayLabel}`] as number | undefined
-                if (pct == null || pct === 0) return null
-                // Don't duplicate label for split center
-                if (def.dataKey.endsWith('_left')) return null
-                const cx = x + width / 2
-                const cy = y + height / 2
-                return (
-                  <text
-                    x={cx}
-                    y={cy + 4}
-                    textAnchor="middle"
-                    fill="#fff"
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {pct.toFixed(DISPLAY_PRECISION)}%
-                  </text>
-                )
-              })}
             />
           ))}
+          <StackedBarLabelLayer
+            categories={chartData.map(d => String(d.label))}
+            series={labelSeries}
+            texts={labelTexts}
+            offset="sign"
+            barSize={fmt.barSize}
+            fontSize={fmt.dataLabelFontSize}
+            paint={labelPaint}
+            referenceX={0}
+            onLayout={onLabelLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
+      {labelLayout && <HiddenValuesNote shown={labelLayout.shown} total={labelLayout.total} />}
     </ChartFigure>
   )
 }
@@ -575,7 +624,11 @@ function StackedYAxisTick(props: StackedYAxisTickProps) {
     (showVariableN === 'differing' && n != null && n !== chartN)
 
   const groupLabel = row?._groupLabel as string | undefined
-  const groupColor = row?._groupColor as string | undefined
+  // Black and white colours no name: a group's name takes the text colour.
+  const groupColor = fmt.patterns === 'bw' ? colors.text : row?._groupColor as string | undefined
+  // The dot carries the group's colour where the name may not (a chosen palette's names are in the
+  // text colour, #1918): the row's dot colour, else the name's.
+  const groupDot = fmt.patterns === 'bw' ? colors.text : (row?._groupDotColor as string | undefined) ?? groupColor
   const metricLabel = row?._metricLabel as string | undefined
 
   if (isGrouped && groupLabel && metricLabel) {
@@ -594,7 +647,7 @@ function StackedYAxisTick(props: StackedYAxisTickProps) {
       return (
         <g>
           <title>{fullLabel}</title>
-          <circle cx={x - 4} cy={groupY} r={3} fill={groupColor || colors.textMuted} />
+          <circle cx={x - 4} cy={groupY} r={3} fill={groupDot || colors.textMuted} />
           <text x={x - 12} y={groupY} textAnchor="end" fill={groupColor || colors.textMuted} style={{ fontSize: groupFontSize, fontStyle: 'italic' }} dominantBaseline="central">
             {groupLabel.length > maxCharsPerLine ? groupLabel.slice(0, maxCharsPerLine - 3) + '...' : groupLabel}
           </text>
@@ -617,7 +670,7 @@ function StackedYAxisTick(props: StackedYAxisTickProps) {
         {lines.map((line: string, i: number) => (
           <text key={i} x={x} y={metricStartY + i * lineHeight + lineHeight / 2} textAnchor="end" fill={colors.text} style={{ fontSize: fmt.labelFontSize }} dominantBaseline="central">{line}</text>
         ))}
-        <circle cx={x - 4} cy={groupY} r={3} fill={groupColor || colors.textMuted} />
+        <circle cx={x - 4} cy={groupY} r={3} fill={groupDot || colors.textMuted} />
         <text x={x - 12} y={groupY} textAnchor="end" fill={groupColor || colors.textMuted} style={{ fontSize: groupFontSize, fontStyle: 'italic' }} dominantBaseline="central">
           {groupLabel.length > maxCharsPerLine ? groupLabel.slice(0, maxCharsPerLine - 3) + '...' : groupLabel}
         </text>

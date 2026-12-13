@@ -121,13 +121,17 @@ export const VARIABLE_RULES_INELIGIBLE_TYPES: readonly string[] = ['open_text', 
  * #1799, #1826). Naming the wrong one sends the
  * researcher to change something that is not the cause.
  */
-export type VariableRulesRefusal = 'computed' | 'managed' | 'ineligible_type'
+export type VariableRulesRefusal = 'computed' | 'managed' | 'managed_identifier' | 'ineligible_type'
 
 export function variableRulesRefusal(
   column: { column_type: string; source?: string | null },
 ): VariableRulesRefusal | null {
   if (column.source === 'computed') return 'computed'
-  if (column.source === 'managed') return 'managed'
+  // #1894 — the participant table's ID column is managed too, and the score
+  // columns' words ("recomputed from your coding") are false of it. Told apart by
+  // the server's own rule (`participant_dataset.managed_column_refusal`: managed +
+  // the identifier type), so the two say the same thing.
+  if (column.source === 'managed') return column.column_type === 'identifier' ? 'managed_identifier' : 'managed'
   if (VARIABLE_RULES_INELIGIBLE_TYPES.includes(column.column_type)) return 'ineligible_type'
   return null
 }

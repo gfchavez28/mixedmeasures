@@ -142,7 +142,7 @@ export default function QualCooccurrence({
   return (
     <div>
       {/* Matrix */}
-      <div className="overflow-x-auto border rounded-lg">
+      <div data-scrollable-table="" className="overflow-x-auto border rounded-lg">
         <table style={{ borderCollapse: 'collapse', fontSize: labelFontSize ?? 12 }}>
           <caption className="sr-only">Code co-occurrence matrix: how often each pair of codes is applied together.</caption>
           <thead>

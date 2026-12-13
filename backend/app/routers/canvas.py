@@ -926,7 +926,12 @@ def _decode_chart_tables(raw: dict[str, Any]) -> dict[int, ChartTable]:
     comparison's method note, the groups left out of its tests) — is validated as a joint
     display's is: absent reads as none, a non-string drops the entry, one over
     ``_MAX_TABLE_NOTE_CHARS`` marks it ``too_large``. Before, the server never read it, so
-    Word printed the table without the words that qualify it."""
+    Word printed the table without the words that qualify it.
+
+    #1899 — a ``caption`` is validated the same way (absent = none, a non-string drops the
+    entry) and, unlike the note, is printed under the chart's IMAGE as well as its table: it says
+    what the image no longer does (a blind Timeline's scope). One over the note's limit is
+    dropped, never cut; a table too large for Word keeps its caption."""
     out: dict[int, ChartTable] = {}
     total = 0
     for key, value in list(raw.items())[:_MAX_CHART_COUNT]:
@@ -937,12 +942,18 @@ def _decode_chart_tables(raw: dict[str, Any]) -> dict[int, ChartTable]:
         if not isinstance(value, dict):
             continue
         headers, rows, note = value.get("headers"), value.get("rows"), value.get("note", "")
-        if not isinstance(headers, list) or not headers or not isinstance(rows, list) or not isinstance(note, str):
+        caption = value.get("caption", "")
+        if (
+            not isinstance(headers, list) or not headers or not isinstance(rows, list)
+            or not isinstance(note, str) or not isinstance(caption, str)
+        ):
             continue
+        if len(caption) > _MAX_TABLE_NOTE_CHARS:
+            caption = ""
         width = len(headers)
         cells = width * (len(rows) + 1)
         if len(rows) > _MAX_TABLE_ROWS or width > _MAX_TABLE_COLS or total + cells > _MAX_TABLE_TOTAL_CELLS:
-            out[material_id] = ChartTable(headers=[], rows=[], too_large=True)
+            out[material_id] = ChartTable(headers=[], rows=[], too_large=True, caption=caption)
             continue
         if not all(isinstance(h, str) for h in headers) or not all(
             isinstance(r, list) and len(r) <= width and all(isinstance(c, str) for c in r) for r in rows
@@ -951,11 +962,12 @@ def _decode_chart_tables(raw: dict[str, Any]) -> dict[int, ChartTable]:
         if any(len(c) > _MAX_TABLE_CELL_CHARS for c in headers) or any(
             len(c) > _MAX_TABLE_CELL_CHARS for r in rows for c in r
         ) or len(note) > _MAX_TABLE_NOTE_CHARS:
-            out[material_id] = ChartTable(headers=[], rows=[], too_large=True)
+            out[material_id] = ChartTable(headers=[], rows=[], too_large=True, caption=caption)
             continue
         total += cells
         out[material_id] = ChartTable(
             headers=list(headers), rows=[r + [""] * (width - len(r)) for r in rows], note=note,
+            caption=caption,
         )
     return out
 

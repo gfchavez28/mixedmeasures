@@ -494,7 +494,8 @@ function TimedTable({
 }) {
   const byCoder = mode === 'coder'
   return (
-    <div className="overflow-x-auto rounded-lg border border-mm-surface-border bg-mm-surface">
+    // #1888: `data-scrollable-table` — an image capture un-clamps it (`lib/capture-expand.ts`).
+    <div data-scrollable-table="" className="overflow-x-auto rounded-lg border border-mm-surface-border bg-mm-surface">
       <table className="w-full text-xs border-collapse">
         <caption className="sr-only">
           Timed analytics{byCoder ? ' by code and coder' : ''} for {obsName}

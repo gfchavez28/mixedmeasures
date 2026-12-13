@@ -24,6 +24,7 @@ vi.mock('@/lib/theme-context', async (orig) => {
 
 import BoxPlotChart from './BoxPlotChart'
 import { describeBoxBasis } from '@/lib/box-plot-basis'
+import { estimateTextWidth, LINE_ASCENT_EM, LINE_DESCENT_EM } from '@/lib/chart-text-layout'
 import type { GroupStat } from '@/lib/api'
 
 afterEach(cleanup)
@@ -127,5 +128,96 @@ describe('#522b — group label legibility', () => {
     const rotated = [...container.querySelectorAll('text')]
       .filter(t => (t.getAttribute('transform') || '').includes('rotate'))
     expect(rotated).toHaveLength(0)
+  })
+})
+
+/**
+ * #1928 — the angled names lost their first letters at the drawing's bottom edge, and the first
+ * name at its left too (*"ong School Name 3"*): the padding was a constant 96 below and 56 left.
+ * The drawing now takes the room the names reach.
+ *
+ * The oracle is the drawn name's own box — its four corners, turned about its anchor by the angle
+ * the `<text>` carries — never the closed form the component sizes itself by
+ * (`slantedTickDepth`/`slantedTickReach`). The width is the module's measured table, which the
+ * browser check matched to the drawn font (`npm run test:charts` reads the picture).
+ */
+describe('#1928 — angled names are drawn whole', () => {
+  const named = (names: string[]) => names.map(n => group(n, 15))
+  const NINE_LONG = Array.from({ length: 9 }, (_, i) => `Long School Name ${i}`)
+
+  /** Each angled name's turned box, in the drawing's own units. */
+  function nameBoxes(container: HTMLElement) {
+    return [...container.querySelectorAll('text')]
+      .filter(t => (t.getAttribute('transform') || '').includes('rotate'))
+      .map(t => {
+        const m = /rotate\((-?[\d.]+) (-?[\d.]+) (-?[\d.]+)\)/.exec(t.getAttribute('transform') ?? '')!
+        const [deg, ax, ay] = [Number(m[1]), Number(m[2]), Number(m[3])]
+        const fs = Number(t.getAttribute('font-size'))
+        const w = estimateTextWidth(t.textContent ?? '', fs)
+        // textAnchor="end" at (ax, ay), the baseline through it: the box before turning.
+        const corners = [[ax - w, ay - LINE_ASCENT_EM * fs], [ax, ay - LINE_ASCENT_EM * fs], [ax - w, ay + LINE_DESCENT_EM * fs], [ax, ay + LINE_DESCENT_EM * fs]]
+        const a = (deg * Math.PI) / 180
+        const turned = corners.map(([x, y]) => [
+          ax + (x - ax) * Math.cos(a) - (y - ay) * Math.sin(a),
+          ay + (x - ax) * Math.sin(a) + (y - ay) * Math.cos(a),
+        ])
+        return {
+          text: t.textContent,
+          left: Math.min(...turned.map(p => p[0])),
+          bottom: Math.max(...turned.map(p => p[1])),
+        }
+      })
+  }
+
+  function drawing(container: HTMLElement) {
+    const [, , w, h] = (container.querySelector('svg')!.getAttribute('viewBox') ?? '').split(' ').map(Number)
+    // The value axis: the one vertical line from the plot's top.
+    const axis = [...container.querySelectorAll('line')].find(l => l.getAttribute('x1') === l.getAttribute('x2') && l.getAttribute('y1') === '16')!
+    return { width: w, height: h, plotHeight: Number(axis.getAttribute('y2')) - Number(axis.getAttribute('y1')) }
+  }
+
+  it('no long name runs past the bottom or the left edge', () => {
+    const { container } = render(<BoxPlotChart groups={named(NINE_LONG)} />)
+    const boxes = nameBoxes(container)
+    const { height } = drawing(container)
+    expect(boxes).toHaveLength(9)
+    for (const b of boxes) {
+      expect(b.bottom, `${b.text}'s lowest point`).toBeLessThanOrEqual(height)
+      expect(b.left, `${b.text}'s left end`).toBeGreaterThanOrEqual(0)
+    }
+  })
+
+  it('the FIRST name decides the left: it alone reaches past 56 px', () => {
+    // One long name first, the rest short: only the first's reach can move the plot's left edge.
+    const { container } = render(<BoxPlotChart groups={named(['A much longer school name', ...Array.from({ length: 8 }, (_, i) => `School ${i}`)])} />)
+    const [first] = nameBoxes(container)
+    expect(first.left).toBeGreaterThanOrEqual(0)
+    expect(first.left).toBeLessThan(4) // the room is the name's, not more
+  })
+
+  it('the deepest name decides the bottom, wherever it stands', () => {
+    // The long name LAST: the bottom must follow it, not the first.
+    const { container } = render(<BoxPlotChart groups={named([...Array.from({ length: 8 }, (_, i) => `School ${i}`), 'A much, much longer school name'])} />)
+    const boxes = nameBoxes(container)
+    const { height } = drawing(container)
+    expect(Math.max(...boxes.map(b => b.bottom))).toBeLessThanOrEqual(height)
+    expect(height - Math.max(...boxes.map(b => b.bottom))).toBeLessThan(4)
+  })
+
+  it('the plot keeps the height it always had; the drawing grows below it', () => {
+    const { container } = render(<BoxPlotChart groups={named(NINE_LONG)} />)
+    const { height, plotHeight } = drawing(container)
+    expect(plotHeight).toBe(360 - 16 - 96) // height − top − the angled names' 96 px, as before #1928
+    expect(height).toBeGreaterThan(360)
+    expect(container.querySelector('svg')!.style.maxHeight).toBe(`${height}px`)
+  })
+
+  it('short angled names keep the old drawing: 640 × 360, the axis at 56 px', () => {
+    const { container } = render(<BoxPlotChart groups={named(Array.from({ length: 12 }, (_, i) => `Site ${i + 10}`))} />)
+    expect(nameBoxes(container)).toHaveLength(12)
+    const { width, height } = drawing(container)
+    expect([width, height]).toEqual([640, 360])
+    const axis = [...container.querySelectorAll('line')].find(l => l.getAttribute('x1') === l.getAttribute('x2') && l.getAttribute('y1') === '16')!
+    expect(axis.getAttribute('x1')).toBe('56')
   })
 })

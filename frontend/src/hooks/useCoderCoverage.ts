@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { codeAnalysisApi, type Coder } from '@/lib/api'
-import { isMachineCoder } from '@/lib/coding-layers'
+import { isMachineCoder, projectMachineIds, projectMachineNames } from '@/lib/coding-layers'
 
 /**
  * Track J · Group A (#3/#13) — coder coverage for ONE source (conversation /
@@ -78,11 +78,16 @@ export function useCoderCoverage(
  * `['coder-coverage', pid]` refreshes it after any coding — the coding import in
  * particular, which is how a model layer arrives.
  */
-export function useProjectCoderKinds(projectId: number) {
+export function useProjectCoderKinds(
+  projectId: number,
+  /** #1877 — a reader that needs the answer only in one state (the Canvas Timeline: blind, on
+   *  the Machine layer) asks only then. Disabled, `known` and `failed` both read false. */
+  options: { enabled?: boolean } = {},
+) {
   const { data, isError } = useQuery({
     queryKey: ['coder-coverage', projectId, null, null, null, ''],
     queryFn: () => codeAnalysisApi.coderCoverage(projectId),
-    enabled: !!projectId,
+    enabled: !!projectId && (options.enabled ?? true),
     staleTime: 60_000,
   })
   return useMemo(() => {
@@ -97,7 +102,11 @@ export function useProjectCoderKinds(projectId: number) {
       hasActiveMachine: machines.some(c => !c.archived),
       /** #1814 — the ids of the models that coded THIS project, archived ones included (their
        *  codings still count on the Machine layer); `null` until the coverage answers. */
-      machineIds: data != null ? machines.map(c => c.user_id).sort((a, b) => a - b) : null,
+      machineIds: data != null ? projectMachineIds(coders) : null,
+      /** #1990 — each of those models' names (coverage names an ARCHIVED model too, which the
+       *  roster does not); `null` until the coverage answers. A model's name is not a colleague's,
+       *  so it is shown while blind. */
+      machineNames: data != null ? projectMachineNames(coders) : null,
     }
     // `isError` too: a failure leaves `data` undefined, so a memo on `data` alone never sees it.
   }, [data, isError])

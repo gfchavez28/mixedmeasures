@@ -649,3 +649,134 @@ describe('#870 (a) — the focused rating strip claims its keys, so the chord la
     view.unmount()
   })
 })
+
+/**
+ * #1940 — a one-key shortcut acts on a BARE key.
+ *
+ * MEASURED on a scratch install before the fix (2026-12-10h), a passage selected on each
+ * of the four coding pages: Ctrl+C, Cmd+C and Alt+C opened *Create code* and no copy ran
+ * (the browser's `copy` event never fired — the hook had cancelled the keydown); Ctrl+S
+ * quoted the passage; Ctrl+N opened *Create note*; Ctrl+J jumped to the next uncoded
+ * passage; and on the observation page Ctrl+P cut a new clip. The digits had always asked
+ * about the modifiers; the letters, F2 and every `extraKeys` handler had not.
+ *
+ * ⚠️ Each case asserts BOTH halves — the action did not run AND the keydown was left
+ * alone (`defaultPrevented` false) — because the second is what gives the key back to
+ * the browser: a verb that is skipped but still cancelled copies nothing either.
+ */
+describe('#1940 — the shortcuts stand down for Ctrl, Cmd and Alt', () => {
+  function pressed(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    act(() => { window.dispatchEvent(e) })
+    return e
+  }
+
+  const MODIFIERS = [
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+    ['Alt', { altKey: true }],
+  ] as const
+
+  /** The hook's own verbs: the key, and the callback it runs on a bare press. */
+  const VERBS = [
+    ['c', 'onCreateCode'],
+    ['s', 'onToggleQuote'],
+    ['n', 'onCreateNote'],
+    ['j', 'onJumpUncoded'],
+    ['F2', 'onEditOrRename'],
+  ] as const
+
+  describe('population: every verb × every modifier', () => {
+    for (const [key, callback] of VERBS) {
+      for (const [name, init] of MODIFIERS) {
+        it(`${name}+${key} runs nothing and leaves the key to the browser`, () => {
+          const spies = setup()
+          const e = pressed(key, init)
+          expect(spies[callback]).not.toHaveBeenCalled()
+          expect(e.defaultPrevented).toBe(false)
+        })
+      }
+    }
+  })
+
+  it('POSITIVE CONTROL — the same keys, bare, still run their verbs and claim the key', () => {
+    const spies = setup()
+    for (const [key, callback] of VERBS) {
+      const e = pressed(key)
+      expect(spies[callback], key).toHaveBeenCalledTimes(1)
+      expect(e.defaultPrevented, key).toBe(true)
+    }
+  })
+
+  describe('extraKeys — one dispatcher, so every page’s own keys follow', () => {
+    // What the four pages bind: g r (all) · i o p s u j k l (observation) · Space.
+    const EXTRA = ['g', 'r', 'p', 'i', 'o', 'u', 'k', 'l', ' ']
+
+    for (const [name, init] of MODIFIERS) {
+      it(`${name} + a page’s own key never reaches its handler`, () => {
+        const handlers = Object.fromEntries(EXTRA.map(k => [k, vi.fn(() => true)]))
+        setup({ extraKeys: handlers })
+        for (const key of EXTRA) {
+          const e = pressed(key, init)
+          expect(handlers[key], `${name}+${JSON.stringify(key)}`).not.toHaveBeenCalled()
+          expect(e.defaultPrevented, `${name}+${JSON.stringify(key)}`).toBe(false)
+        }
+      })
+    }
+
+    it('POSITIVE CONTROL — bare, and with Shift, each reaches its handler', () => {
+      const handlers = Object.fromEntries(EXTRA.map(k => [k, vi.fn(() => true)]))
+      setup({ extraKeys: handlers })
+      for (const key of EXTRA) {
+        expect(pressed(key).defaultPrevented, JSON.stringify(key)).toBe(true)
+        expect(handlers[key], JSON.stringify(key)).toHaveBeenCalledTimes(1)
+      }
+      // Shift is how `<` and `>` are typed, and `,` / `.` read it for the bigger step.
+      const step = vi.fn(() => true)
+      setup({ extraKeys: { ',': step } })
+      pressed(',', { shiftKey: true })
+      expect(step).toHaveBeenCalledTimes(1)
+    })
+
+    // Text Coding's `[` / `]` (previous / next column). `[` is Option+5 on a German Mac
+    // keyboard and AltGr+8 on a German Windows one (which Windows may report as
+    // Ctrl+Alt): on those keyboards the modifier is how the key is TYPED.
+    it('a bracket typed through Option or AltGr still moves the column; Ctrl+[ and Cmd+[ do not', () => {
+      const prev = vi.fn(() => true)
+      setup({ extraKeys: { '[': prev } })
+      pressed('[', { altKey: true })
+      pressed('[', { altKey: true, ctrlKey: true })
+      expect(prev).toHaveBeenCalledTimes(2)
+      expect(pressed('[', { ctrlKey: true }).defaultPrevented).toBe(false)
+      expect(pressed('[', { metaKey: true }).defaultPrevented).toBe(false)
+      expect(prev).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('what reads a modifier ON PURPOSE is untouched: undo, redo, the arrow jump, the nudge', () => {
+    const { onUndo, onRedo, onArrowNav, onArrowHorizontal } = setup()
+    pressed('z', { ctrlKey: true })
+    pressed('z', { metaKey: true })
+    expect(onUndo).toHaveBeenCalledTimes(2)
+    pressed('y', { ctrlKey: true })
+    expect(onRedo).toHaveBeenCalledTimes(1)
+    pressed('ArrowDown', { ctrlKey: true })
+    expect(onArrowNav).toHaveBeenLastCalledWith(1, { extend: false, jump: true })
+    pressed('ArrowLeft', { altKey: true })
+    expect(onArrowHorizontal).toHaveBeenLastCalledWith('left', { shift: false, alt: true })
+  })
+
+  it('a pending chord is not completed by Ctrl+digit, and Ctrl+C does not leave it armed', () => {
+    const { view, onToggleCode } = setup()
+    pressed('2')
+    expect(view.result.current.chordPrefix).toBe(2)
+    pressed('c', { ctrlKey: true })
+    expect(view.result.current.chordPrefix).toBeNull()
+    pressed('2')
+    pressed('1', { ctrlKey: true })
+    expect(onToggleCode).not.toHaveBeenCalled()
+    // …and Ctrl+1 CANCELLED the chord, as any non-digit key does: were it still armed,
+    // the next bare digit would apply a code from category 2 the coder no longer meant.
+    expect(view.result.current.chordPrefix).toBeNull()
+  })
+})

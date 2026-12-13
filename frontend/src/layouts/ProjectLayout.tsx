@@ -1,7 +1,9 @@
 import { Suspense, useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { Outlet, useParams, useLocation, useOutletContext } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { projectsApi, scratchpadApi, type Project, type Conversation, type Dataset, type DatasetDataResponse, type DatasetList } from '@/lib/api'
+import { projectsApi, scratchpadApi, isNotFoundAnswer, type Project, type Conversation, type Dataset, type DatasetDataResponse, type DatasetList } from '@/lib/api'
+import { parseRouteId } from '@/lib/route-id'
+import { NotFoundState } from '@/components/NotFoundState'
 import TopRail from '@/components/TopRail'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import SearchPopover from '@/components/SearchPopover'
@@ -100,7 +102,11 @@ function resolveEntityName(
 
 export default function ProjectLayout() {
   const { projectId: pidStr } = useParams()
-  const projectId = Number(pidStr)
+  // #1906 — one strict reader: `Number('1e1')` is 10 and `Number(' 7 ')` is 7.
+  // `NaN` for an address that names no project keeps every `!isNaN(projectId)`
+  // query below disabled; the page then says so (the early return before render).
+  const parsedProjectId = parseRouteId(pidStr)
+  const projectId = parsedProjectId ?? NaN
   const location = useLocation()
   const queryClient = useQueryClient()
 
@@ -141,8 +147,12 @@ export default function ProjectLayout() {
     enabled: !isNaN(projectId),
   })
 
-  // #1770 (F-7): the window names the page and the project, not only the app.
-  useDocumentTitle(documentTitle(projectPageTitle(location.pathname), project?.name))
+  // #1906 — an address that names no project (decided before render, below).
+  const projectNotFound = parsedProjectId === null || isNotFoundAnswer(projectError)
+
+  // #1770 (F-7): the window names the page and the project, not only the app —
+  // and not a page the address does not reach (#1906: it read "Overview").
+  useDocumentTitle(documentTitle(projectNotFound ? 'Project not found' : projectPageTitle(location.pathname), project?.name))
 
   const activeWorkspace = detectWorkspace(location.pathname)
   const isCompact = detectCompact(location.pathname)
@@ -151,11 +161,13 @@ export default function ProjectLayout() {
   const memoContext = useMemo(() => {
     const path = location.pathname
     // /conversations/:cid
-    const convMatch = path.match(/\/conversations\/(\d+)/)
-    if (convMatch) return { entityType: 'conversation', entityId: Number(convMatch[1]) }
-    // /datasets/:did (numeric only, not /datasets/text-coding etc.)
-    const dsMatch = path.match(/\/datasets\/(\d+)/)
-    if (dsMatch) return { entityType: 'dataset', entityId: Number(dsMatch[1]) }
+    // #1906: the segment is read by `parseRouteId`, so `/conversations/12abc` (a
+    // not-found page) attaches nothing to conversation 12.
+    const convId = parseRouteId(path.match(/\/conversations\/([^/]+)/)?.[1])
+    if (convId !== null) return { entityType: 'conversation', entityId: convId }
+    // /datasets/:did (an id only, not /datasets/text-coding etc.)
+    const dsId = parseRouteId(path.match(/\/datasets\/([^/]+)/)?.[1])
+    if (dsId !== null) return { entityType: 'dataset', entityId: dsId }
     // /analysis/quantitative
     if (path.includes('/analysis/quantitative')) return { entityType: 'analysis' as const, entityId: null }
     // /analysis/canvas
@@ -184,13 +196,15 @@ export default function ProjectLayout() {
         // breadcrumbs only ever worked because the workbench sets
         // `breadcrumbLabel` itself, which masked it. Adding observations without
         // fixing this would have shipped the same dead branch again.
+        // #1906: read by `parseRouteId` — `(\d+)` took `/datasets/12abc` as 12 and
+        // named dataset 12 above a page that says the address names nothing.
         const name = breadcrumbLabel || resolveEntityName(
           detectWorkspace(location.pathname),
-          Number(
+          parseRouteId(
             location.pathname.match(
-              /\/(conversations|datasets|documents|observations)\/(\d+)/,
-            )?.[2] || '0',
-          ),
+              /\/(conversations|datasets|documents|observations)\/([^/]+)/,
+            )?.[2],
+          ) ?? 0,
           projectId,
           queryClient,
         )
@@ -248,6 +262,22 @@ export default function ProjectLayout() {
     isMemosOpen,
     setBreadcrumbLabel,
   }), [project, projectId, isCompact, openSearch, openCodebook, closeCodebook, openMemos, closeMemos, openKeyboardHelp, openExport, isCodebookOpen, isMemosOpen, setBreadcrumbLabel])
+
+  // #1906 — an address that names no project (not a number, or a 404 from the
+  // ownership gate) is a page of its own: no rail, whose tabs and search would all
+  // point into a project that is not there, and no workspace page under it. The
+  // `<main id="main-content">` stays, because it is the skip link's target and the
+  // last rung of the dialog focus ladder (`lib/dialog-focus-return.ts`), which a
+  // door landing here may look for. Any other failure keeps the message below.
+  if (projectNotFound) {
+    return (
+      <div className="h-screen flex flex-col">
+        <main id="main-content" tabIndex={-1} className="flex-1 overflow-auto">
+          <NotFoundState kind="project" reason={parsedProjectId === null ? 'address' : 'missing'} />
+        </main>
+      </div>
+    )
+  }
 
   return (
     <div className="h-screen flex flex-col">

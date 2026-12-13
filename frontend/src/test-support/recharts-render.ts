@@ -113,14 +113,24 @@ function bandAt(bands: CategoryBand[], y: number): string {
 }
 
 /**
- * Every data label recharts drew, as the text shown on each category's band, left to right.
+ * Every data label the chart drew, as the text shown on each category's band, left to right.
  * Every category is present; one with no label maps to `[]`.
+ *
+ * Two drawers: recharts' own label lists (the stacked bars), and `BarLabelLayer`
+ * (`.mm-bar-value-labels`, every other bar chart since the chart-legibility build's Phase 3
+ * step 3, 2026-12-08c). A value's muted `(n=…)` rides in the value's `<text>` as a `<tspan>`;
+ * it is read as its own item, after its value, as it was when it was a `<text>` of its own.
  */
 export function dataLabelsByCategory(container: Element): Map<string, string[]> {
   const bands = yAxisCategories(container)
   const placed = new Map<string, { x: number; text: string }[]>(bands.map(b => [b.category, []]))
-  for (const t of container.querySelectorAll('.recharts-label-list text')) {
-    placed.get(bandAt(bands, num(t, 'y')))!.push({ x: num(t, 'x'), text: t.textContent ?? '' })
+  for (const t of container.querySelectorAll('.recharts-label-list text, .mm-bar-value-labels text')) {
+    const at = placed.get(bandAt(bands, num(t, 'y')))!
+    const x = num(t, 'x')
+    const own = [...t.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent ?? '').join('')
+    // Equal x keeps insertion order (a stable sort): the value, then its note.
+    if (own) at.push({ x, text: own })
+    for (const span of t.querySelectorAll('tspan')) at.push({ x, text: span.textContent ?? '' })
   }
   return new Map([...placed].map(([c, items]) => [c, items.sort((a, b) => a.x - b.x).map(i => i.text)]))
 }

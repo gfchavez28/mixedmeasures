@@ -34,6 +34,7 @@ import {
 // ChevronsUpDown = "expand all"   icon (chevrons pointing outward from center)
 import type { DatasetToggleState } from './useDatasetToggles'
 import { cn } from '@/lib/utils'
+import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 
 interface DatasetOption {
   dataset_id: number
@@ -49,6 +50,13 @@ interface CrosswalkHeaderProps {
   bracketCount: number
   /** Phase 3b — opens the "Create variable group" dialog */
   onCreateDomain?: () => void
+  /**
+   * #1900 — why *New variable group* cannot act (no dataset column in the
+   * project), or null. A persistent state the researcher changes on another
+   * screen, so the button takes `lib/mode-disabled.ts`'s mode arm: focusable,
+   * the reason in its name, the click guarded.
+   */
+  createDomainBlockedReason?: string | null
   /** Phase 4 — kicks off Suggest Groups. Disabled when fewer than 2 datasets
    * or when the suggestions query is in flight. */
   onSuggestGroups?: () => void
@@ -81,6 +89,7 @@ export function CrosswalkHeader({
   toggleState,
   bracketCount,
   onCreateDomain,
+  createDomainBlockedReason = null,
   onSuggestGroups,
   isSuggestLoading = false,
   datasetCount,
@@ -189,9 +198,16 @@ export function CrosswalkHeader({
         <Button
           variant="default"
           size="sm"
-          onClick={onCreateDomain}
-          disabled={!onCreateDomain}
-          title="Create a new variable group"
+          {...modeDisabledProps<HTMLButtonElement>({
+            label: 'New variable group',
+            blockedReason: createDomainBlockedReason,
+            unavailable: !onCreateDomain,
+            onActivate: () => onCreateDomain?.(),
+          })}
+          className={MODE_DISABLED_CLASS}
+          title={createDomainBlockedReason
+            ? `${createDomainBlockedReason[0].toUpperCase()}${createDomainBlockedReason.slice(1)}.`
+            : 'Create a new variable group'}
         >
           <Plus className="w-4 h-4 mr-1.5" />
           New variable group

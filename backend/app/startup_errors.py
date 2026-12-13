@@ -64,7 +64,13 @@ class FatalStartupError(Exception):
 
     Anything NOT deriving from this still gets a marker line, but framed honestly as
     an unexpected failure rather than as advice — see `fatal_startup_message`.
+
+    `fatal_kind` (#1742): when the shell can offer a way out of this failure, which
+    one — a word from `FATAL_KINDS`, written on its own marked line after the message
+    (`emit_fatal_startup`). None for every failure whose way out is the message itself.
     """
+
+    fatal_kind: str | None = None
 
 
 class PortInUseError(FatalStartupError):
@@ -179,6 +185,50 @@ MM_PHASE_PREFIX = "MM-PHASE: "
 #: committed. The shell waits for the update with its own, longer deadline in between.
 STARTUP_PHASES = ("migrating", "migrated")
 
+#: The one line `run_server.py`'s key check prints (#1742): the shell's answer to "does
+#: this recovery key open the database?", asked BEFORE it stores the key. Mirrored in
+#: `electron/backend-process.js` (`KEY_CHECK_PREFIX`, `KEY_CHECK_RESULTS`) and pinned by
+#: `test_key_check_1742.py::TestCrossLanguageContract`, like the two prefixes above. It
+#: goes to STDOUT and is never a failure: the check is not a startup, and no dialog
+#: shows its output. ASCII only (#873): the payload is a word from the tuple below.
+KEY_CHECK_PREFIX = "MM-KEY-CHECK: "
+
+#: `opens` — the key reads the database · `absent` — no database there, or an empty file ·
+#: `not_a_database` — the driver's "file is not a database", which is what a WRONG key
+#: gets (and garbage) · `unreadable` — anything else the driver said (damage, a lock,
+#: permissions). Only `opens` lets the shell store the key.
+KEY_CHECK_RESULTS = ("opens", "absent", "not_a_database", "unreadable")
+
+#: The one line `run_server.py`'s startup restore prints (#1742, its second half): the
+#: crash dialog's *Restore the newest backup*, run in a short process of its own
+#: (`MM_STARTUP_RESTORE=find|run`) after a startup refused an unreadable database.
+#: The payload is one JSON object (`json.dumps`, so ASCII, #873) whose `result` is a
+#: word from the tuple below. Mirrored in `electron/backend-process.js`
+#: (`STARTUP_RESTORE_PREFIX`, `STARTUP_RESTORE_RESULTS`) and pinned by
+#: `test_startup_restore_1742.py::TestCrossLanguageContract`. STDOUT, never a failure.
+STARTUP_RESTORE_PREFIX = "MM-RESTORE: "
+
+#: `find` answers `found` (the newest backup it may restore, described) or `none`;
+#: `run` answers `restored`, `not_started` (nothing was changed), `partway` (the swap
+#: happened and something after it failed) or `failed` (an error no arm names).
+STARTUP_RESTORE_RESULTS = ("found", "none", "restored", "not_started", "partway", "failed")
+
+
+#: The marker for WHICH KIND of fatal startup failure this is, when the shell can offer
+#: a way out of it (#1742, its second half): a word from `FATAL_KINDS`, on its own line
+#: right after the `MM-FATAL:` line and in the same write. Mirrored in
+#: `electron/fatal-error.js` (`MM_FATAL_KIND_PREFIX`, `FATAL_KINDS`) and pinned by
+#: `test_startup_restore_1742.py::TestCrossLanguageContract`. ASCII only (#873). The
+#: message stays the guidance; the kind only tells the shell which buttons to add.
+MM_FATAL_KIND_PREFIX = "MM-FATAL-KIND: "
+
+#: `database_damaged` — SQLite says the database is damaged: the crash dialog offers
+#: *Restore the newest backup*. `database_not_opened` — SQLite says "file is not a
+#: database" (damaged at its start, another installation's, or not a database): the
+#: restore, and on an encrypted install the recovery-key import as well. Decided by
+#: `database.unreadable_database_kind`.
+FATAL_KINDS = ("database_damaged", "database_not_opened")
+
 
 def emit_startup_phase(phase: str, stream: TextIO | None = None) -> None:
     """Tell the shell which startup phase this is (#1362). Never raises.
@@ -217,12 +267,18 @@ def emit_fatal_startup(exc: BaseException, stream: TextIO | None = None) -> None
     build has `sys.stderr = None`** — the spec still says `console=True` today, and
     its own comment says "flip to False later", so this guard is a live concern rather
     than a hypothetical one.
+
+    #1742: a failure the shell can offer a way out of carries its KIND on a second
+    marked line, in the SAME write — so the two arrive together, and a kind can never
+    reach the shell without the message it belongs to. An unknown kind is not written.
     """
     out = stream if stream is not None else sys.stderr
     if out is None:
         return
     try:
-        _write_marker_line(out, f"\n{MM_FATAL_PREFIX}{fatal_startup_message(exc)}\n")
+        kind = getattr(exc, "fatal_kind", None)
+        tail = f"{MM_FATAL_KIND_PREFIX}{kind}\n" if kind in FATAL_KINDS else ""
+        _write_marker_line(out, f"\n{MM_FATAL_PREFIX}{fatal_startup_message(exc)}\n{tail}")
     except Exception:  # noqa: BLE001
         # This runs while `exc` is propagating. A failure to REPORT must never
         # replace the failure being reported — the user would lose the real cause

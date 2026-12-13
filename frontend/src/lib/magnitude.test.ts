@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeScaleCrossing, scaleRange, scalesDiffer } from './magnitude'
+import { describeScaleCrossing, ratingScaleWords, scaleRange, scalesDiffer } from './magnitude'
 import {
   anchorLabelFor,
   anchorLayout,
@@ -169,9 +169,22 @@ describe('scalesDiffer / describeScaleCrossing (#869 b/c)', () => {
   const tenCoarse = { min: 0, max: 10, step: 2, anchors: [{ value: 10, label: 'lots' }] }
   const bipolar = { min: -1, max: 1, step: 0.5, anchors: [] }
 
-  it('formats a range with an en dash and a Unicode minus', () => {
+  it('formats a range with an en dash — and with "to" once a bound is below zero (#1985)', () => {
     expect(scaleRange(ten)).toBe('0–10')
-    expect(scaleRange(bipolar)).toBe('−1–1')
+    expect(scaleRange({ min: 1, max: 3 })).toBe('1–3')
+    // `−1–1` read as two dashes: a minus bound takes words, the Unicode minus kept.
+    expect(scaleRange(bipolar)).toBe('−1 to 1')
+    expect(scaleRange({ min: -2, max: 2 })).toBe('−2 to 2')
+    expect(scaleRange({ min: -10, max: -1 })).toBe('−10 to −1')
+    // A ZERO floor is not below zero: it keeps the dash (the falsy-zero class's
+    // sibling — a `<= 0` here would turn every 0–10 into words).
+    expect(scaleRange({ min: 0, max: 5 })).toBe('0–5')
+  })
+
+  it('#1947 — says a range in WORDS for a list of codes, never the en dash', () => {
+    expect(ratingScaleWords(ten)).toBe('rating scale 0 to 10')
+    expect(ratingScaleWords(bipolar)).toBe('rating scale −1 to 1')
+    expect(ratingScaleWords({ min: 0.5, max: 2.5 })).toBe('rating scale 0.5 to 2.5')
   })
 
   it('a difference is about the RANGE, never step or anchors', () => {
@@ -190,7 +203,7 @@ describe('scalesDiffer / describeScaleCrossing (#869 b/c)', () => {
   it('names both ranges when they differ, and what happens to ratings outside the target', () => {
     const note = describeScaleCrossing({ name: 'Joy', scale: ten }, { name: 'Mood', scale: bipolar })!
     expect(note).toContain('“Joy” is rated 0–10')
-    expect(note).toContain('“Mood” −1–1')
+    expect(note).toContain('“Mood” −1 to 1') // #1985: a bound below zero takes words
     expect(note).toContain('outside it are not moved as ratings')
   })
 

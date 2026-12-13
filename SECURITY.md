@@ -100,9 +100,18 @@ window — the same-user limit below.
   archive are stored unencrypted, and the archive can only be restored on the
   machine that created it (its key lives in that machine's keychain). Treat a
   `.mmbackup` as sensitive and keep it on a trusted machine; full-archive encryption
-  is planned for a future release. The one-time recovery-key export (**Settings →
-  Data protection**) saves the key, but this version cannot import it yet, so a lost
-  keychain cannot yet be recovered from inside the app.
+  is planned for a future release.
+- **A lost keychain is recovered with the recovery key, on the same installation.**
+  **Settings → Data protection → Save recovery key…** saves the key once, as a text
+  file. If the app later cannot open its data because the stored key is lost or
+  damaged (a reset keychain, a replaced key file), it offers **Import recovery key**
+  at startup: it opens the database with the chosen key in a separate check, refuses
+  a key that does not open it, and only then stores it, keeping the old key file
+  beside it under a new name. If the data itself cannot be read because it was
+  copied in from another installation, the startup message offers the same import,
+  for that installation's key, beside **Restore the newest backup**. A fresh install
+  has no data to open, so it does not ask for a key; moving projects to another
+  machine is `.mmproject`'s job, below.
 - **Move projects between machines with `.mmproject`, not `.mmbackup`.** The
   `.mmproject` export is a database-agnostic JSON + files bundle and is the supported
   cross-machine path. It is not encrypted, so treat an exported project file as you

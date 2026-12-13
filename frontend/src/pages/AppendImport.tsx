@@ -5,10 +5,13 @@ import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { FileInput, Check, TriangleAlert, Link2, FileQuestion, CircleAlert } from 'lucide-react'
 import {
   datasetsApi,
+  isNotFoundAnswer,
   type DatasetAppendPreviewResponse,
   type DatasetAppendResponse,
   type AppendMatchedColumn,
 } from '@/lib/api'
+import { parseRouteId } from '@/lib/route-id'
+import { NotFoundState } from '@/components/NotFoundState'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -53,10 +56,14 @@ export default function AppendImport() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const pid = parseInt(projectId || '0')
-  const did = parseInt(datasetId || '0')
+  // #1906 — `parseInt` read `/datasets/12abc/append` as dataset 12, and an address
+  // naming no dataset still drew the whole wizard. An address that names none is 0
+  // to the query below (gated on `!!did`), and the page says so before render.
+  const parsedDatasetId = parseRouteId(datasetId)
+  const did = parsedDatasetId ?? 0
   const { setBreadcrumbLabel } = useProjectLayout()
 
-  const { data: dataset } = useQuery({
+  const { data: dataset, error: datasetFailure } = useQuery({
     queryKey: ['dataset', pid, did],
     queryFn: () => datasetsApi.get(pid, did),
     enabled: !!pid && !!did,
@@ -205,6 +212,15 @@ export default function AppendImport() {
   const newRowCount = preview
     ? preview.total_rows - (skipDuplicates ? preview.duplicate_count : 0)
     : 0
+
+  // #1906 — after every hook. A file cannot be appended to a dataset that is not
+  // there, so the wizard is not drawn at all.
+  if (parsedDatasetId === null) {
+    return <NotFoundState kind="dataset" reason="address" projectId={pid} />
+  }
+  if (isNotFoundAnswer(datasetFailure)) {
+    return <NotFoundState kind="dataset" reason="missing" projectId={pid} />
+  }
 
   return (
     <div className="h-full overflow-auto">

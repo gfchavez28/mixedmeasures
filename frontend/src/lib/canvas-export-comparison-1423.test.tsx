@@ -34,7 +34,7 @@ import { describeUndefined } from './stat-format'
 import GroupComparisonTable from '@/components/charts/GroupComparisonTable'
 import ComparisonTestStrip from '@/components/analysis/ComparisonTestStrip'
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const SIG = { show_05: true, show_01: true, show_001: true }
 
 /**

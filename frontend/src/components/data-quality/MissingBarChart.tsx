@@ -12,6 +12,12 @@ import {
 } from 'recharts'
 import { useTheme } from '@/lib/theme-context'
 import type { VariableMissingSummary } from '@/lib/api'
+import { ReferenceLabelLayer } from '@/components/charts/ReferenceLabelLayer'
+import { referenceLabelRowsHeight } from '@/lib/reference-label-layout'
+
+/** The severity thresholds the bars are coloured by, drawn as dashed lines with their names. */
+const THRESHOLDS = [5, 10, 20]
+const THRESHOLD_FONT_SIZE = 9
 
 interface MissingBarChartProps {
   variables: VariableMissingSummary[]
@@ -68,7 +74,8 @@ export default function MissingBarChart({ variables, sortBy = 'pct_missing' }: M
       <BarChart
         data={data}
         layout="vertical"
-        margin={{ top: 20, right: 24, bottom: 8, left: 8 }}
+        // #1916 (b): room above the plot for two rows of threshold names
+        margin={{ top: Math.ceil(referenceLabelRowsHeight(THRESHOLD_FONT_SIZE)), right: 24, bottom: 8, left: 8 }}
       >
         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} horizontal={false} />
         <XAxis
@@ -101,10 +108,16 @@ export default function MissingBarChart({ variables, sortBy = 'pct_missing' }: M
           }}
         />
 
-        {/* Reference lines */}
-        <ReferenceLine x={5} stroke={refLineColor} strokeDasharray="4 4" label={{ value: '5%', position: 'top', fontSize: 9, fill: refLineColor }} />
-        <ReferenceLine x={10} stroke={refLineColor} strokeDasharray="4 4" label={{ value: '10%', position: 'top', fontSize: 9, fill: refLineColor }} />
-        <ReferenceLine x={20} stroke={refLineColor} strokeDasharray="4 4" label={{ value: '20%', position: 'top', fontSize: 9, fill: refLineColor }} />
+        {/* Reference lines — their names placed together (#1916 (b): at a 370-px chart "5%" and
+            "10%" printed one on the other, each drawn by its own line) */}
+        {THRESHOLDS.map(t => (
+          <ReferenceLine key={t} x={t} stroke={refLineColor} strokeDasharray="4 4" />
+        ))}
+        <ReferenceLabelLayer
+          lines={THRESHOLDS.map(t => ({ x: t, text: `${t}%` }))}
+          fontSize={THRESHOLD_FONT_SIZE}
+          fill={refLineColor}
+        />
 
         <Bar dataKey="pct" radius={[0, 3, 3, 0]} maxBarSize={20}>
           {data.map((entry, idx) => (

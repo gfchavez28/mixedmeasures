@@ -35,24 +35,25 @@ import {
   FILTER_CHIPS,
   formatDate,
 } from '@/lib/memo-constants'
+import { type ChipColors, entityChipColors } from '@/lib/section-colors'
 
 
-// Active/inactive color pairs for filter chips — aligned with ENTITY_TYPE_COLORS
-const FILTER_CHIP_COLORS: Record<FilterType, { active: string; inactive: string }> = {
-  all:          { active: 'bg-mm-text text-mm-bg', inactive: 'bg-mm-bg text-mm-text-muted hover:bg-mm-surface-hover' },
-  project:      { active: 'bg-purple-600 text-white dark:bg-purple-500 dark:text-white', inactive: 'bg-purple-50 text-purple-700 hover:bg-purple-100 dark:bg-purple-900/20 dark:text-purple-300 dark:hover:bg-purple-900/30' },
-  conversation: { active: 'bg-teal-600 text-white dark:bg-teal-500 dark:text-white', inactive: 'bg-teal-50 text-teal-700 hover:bg-teal-100 dark:bg-teal-900/20 dark:text-teal-300 dark:hover:bg-teal-900/30' },
-  code:         { active: 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-white', inactive: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-300 dark:hover:bg-emerald-900/30' },
-  // eslint-disable-next-line no-restricted-syntax -- categorical entity-color map hue (the internal design notes carve-out; siblings raw, not the mm-blue "selected" token)
-  code_category:{ active: 'bg-blue-600 text-white dark:bg-blue-500 dark:text-white', inactive: 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-300 dark:hover:bg-blue-900/30' },
-  analysis:     { active: 'bg-orange-600 text-white dark:bg-orange-500 dark:text-white', inactive: 'bg-orange-50 text-orange-700 hover:bg-orange-100 dark:bg-orange-900/20 dark:text-orange-300 dark:hover:bg-orange-900/30' },
-  dataset:      { active: 'bg-sky-600 text-white dark:bg-sky-500 dark:text-white', inactive: 'bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-900/20 dark:text-sky-300 dark:hover:bg-sky-900/30' },
-  canvas:       { active: 'bg-indigo-600 text-white dark:bg-indigo-500 dark:text-white', inactive: 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-300 dark:hover:bg-indigo-900/30' },
-  // #681. `document` is indigo in ENTITY_TYPE_COLORS but indigo is already
-  // `canvas` in THIS row, so it takes violet here — the two maps have diverged
-  // before (canvas is amber there, indigo here) despite the comment above.
-  document:     { active: 'bg-violet-600 text-white dark:bg-violet-500 dark:text-white', inactive: 'bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-900/20 dark:text-violet-300 dark:hover:bg-violet-900/30' },
-  observation:  { active: 'bg-rose-600 text-white dark:bg-rose-500 dark:text-white', inactive: 'bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-900/20 dark:text-rose-300 dark:hover:bg-rose-900/30' },
+// #1902 (d) — a filter chip takes its WORKSPACE's colour, or is neutral
+// (`lib/section-colors.ts`, decided on pictures 2026-12-11d). This map had a
+// palette of its own that contradicted the rail and the tag map beside it
+// (#681's violet document, an indigo canvas), and its selected chips drew white
+// on a mid-tone below 4.5:1. `all` keeps its own recipe.
+const FILTER_CHIP_COLORS: Record<FilterType, ChipColors> = {
+  all: { active: 'bg-mm-text text-mm-bg', inactive: 'bg-mm-bg text-mm-text-muted hover:bg-mm-surface-hover' },
+  project: entityChipColors('project'),
+  conversation: entityChipColors('conversation'),
+  code: entityChipColors('code'),
+  code_category: entityChipColors('code_category'),
+  analysis: entityChipColors('analysis'),
+  dataset: entityChipColors('dataset'),
+  canvas: entityChipColors('canvas'),
+  document: entityChipColors('document'),
+  observation: entityChipColors('observation'),
 }
 
 const CREATABLE_ENTITY_TYPES: { value: string; label: string }[] = [
@@ -379,13 +380,31 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
     <>
       {/* Header */}
       <div className="border-b border-mm-border-subtle bg-mm-bg flex-shrink-0">
-        <div className="flex items-center gap-2 px-4 py-2">
-          <StickyNote className="h-3.5 w-3.5 text-mm-text-muted flex-shrink-0" />
-          <span className="text-xs font-semibold text-mm-text-muted uppercase tracking-wider">Memos</span>
-          {memosKnown && (
-            <span className="text-xs text-mm-text-muted bg-mm-surface rounded-full px-2 py-0.5">
-              {filteredMemos.length}
-            </span>
+        {/* #1902 (e) — in the SLIDE-OUT (`headerExtra`) the header takes the
+            Codebook slide-out's form: a sentence-case title at its size and the
+            count in words, the close button at the right and *Open full page* in
+            the footer (`MemosSlideOut`). The Memos & Notes page keeps its
+            two-pane header, which matches the Notes pane beside it. */}
+        <div className={`flex items-center gap-2 px-4 ${headerExtra ? 'py-3' : 'py-2'}`}>
+          {headerExtra ? (
+            <>
+              <h2 className="text-base font-semibold text-mm-text">Memos</h2>
+              {memosKnown && (
+                <span className="text-xs text-mm-text-muted">
+                  {filteredMemos.length} memo{filteredMemos.length !== 1 ? 's' : ''}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <StickyNote className="h-3.5 w-3.5 text-mm-text-muted flex-shrink-0" />
+              <span className="text-xs font-semibold text-mm-text-muted uppercase tracking-wider">Memos</span>
+              {memosKnown && (
+                <span className="text-xs text-mm-text-muted bg-mm-surface rounded-full px-2 py-0.5">
+                  {filteredMemos.length}
+                </span>
+              )}
+            </>
           )}
           <button
             onClick={() => setShowArchived(prev => !prev)}
@@ -419,8 +438,10 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
           )}
         </div>
         {/* Second row for slide-out: filter chips */}
+        {/* #1902 (e) — the chips WRAP: as a scrolling row the slide-out cut
+            *Observa…* off behind a scrollbar. */}
         {headerExtra && (
-          <div className="flex items-center gap-1 px-4 pb-2 overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-1 px-4 pb-2">
             {FILTER_CHIPS.map(chip => {
               const colors = FILTER_CHIP_COLORS[chip.value]
               return (

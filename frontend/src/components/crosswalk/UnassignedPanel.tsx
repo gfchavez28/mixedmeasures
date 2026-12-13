@@ -44,6 +44,14 @@ import {
 
 interface UnassignedPanelProps {
   unassigned: ProjectColumnInfo[]
+  /**
+   * #1900 — how many columns the project has at all. REQUIRED, so a mount
+   * decides: with an empty `unassigned` the panel said *"All columns are
+   * assigned to a variable group"* on a project with NO datasets, a claim about
+   * work that was never done. A primitive, so it crosses this memo boundary
+   * without churn (F2, #332).
+   */
+  columnCount: number
   selectedIds: Set<number>
   onToggle: (column_id: number) => void
   searchHighlightIds: Set<number>
@@ -203,6 +211,7 @@ const UnassignedCard = memo(function UnassignedCard({
 
 export const UnassignedPanel = memo(function UnassignedPanel({
   unassigned,
+  columnCount,
   selectedIds,
   onToggle,
   searchHighlightIds,
@@ -305,7 +314,12 @@ export const UnassignedPanel = memo(function UnassignedPanel({
 
       {/* Scrollable body */}
       <div className="flex-1 overflow-y-auto">
-        {unassigned.length === 0 ? (
+        {unassigned.length === 0 && columnCount === 0 ? (
+          // #1900 — nothing to assign is not everything assigned.
+          <p className="text-xs text-mm-text-muted italic px-3 py-4 leading-snug">
+            This project has no dataset columns yet. Import a dataset to start a variable group.
+          </p>
+        ) : unassigned.length === 0 ? (
           <p className="text-xs text-mm-text-muted italic px-3 py-4 leading-snug">
             All columns are assigned to a variable group. Drop a cell here to remove it.
           </p>

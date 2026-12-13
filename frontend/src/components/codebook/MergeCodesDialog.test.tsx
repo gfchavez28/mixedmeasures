@@ -66,7 +66,7 @@ describe('MergeCodesDialog — the rating-scale disclosure', () => {
     // Target defaults to the most segments (SCALED, 17), so OTHER_SCALE is the source.
     renderDialog([SCALED, OTHER_SCALE])
     expect(
-      screen.getByText(/“Materials use” is rated −1–1 and “Curriculum fidelity” 0–10/),
+      screen.getByText(/“Materials use” is rated −1 to 1 and “Curriculum fidelity” 0–10/),
     ).toBeInTheDocument()
   })
 

@@ -40,7 +40,7 @@ from app.database import Base
 from app.models.project import Project
 from app.models.user import User
 from app.routers import backup as backup_router
-from app.schemas.backup import BackupInfo
+from app.schemas.backup import PreRestoreBackupInfo
 from app.services import backup as backup_service
 from app.services import restore_gate
 from app.services.backup import create_backup
@@ -291,7 +291,7 @@ def test_the_restore_request_does_not_wait_for_its_own_slot(_schema, tmp_path, m
     # The suite's engine is the shared :memory: one; disposing it would drop the
     # database every other test in this process is using.
     monkeypatch.setattr(engine, "dispose", lambda: None)
-    monkeypatch.setattr(backup_router, "restore_from_backup", lambda *a, **k: BackupInfo(
+    monkeypatch.setattr(backup_router, "restore_from_backup", lambda *a, **k: PreRestoreBackupInfo(
         filename="pre_restore_20260101_000001.mmbackup",
         created_at="2026-01-01T00:00:01+00:00", size_bytes=1, backup_type="pre_restore",
     ))

@@ -213,4 +213,17 @@ describe('VariableRulesUnavailable', () => {
     expect(screen.getByText(/open_text/)).toBeInTheDocument()
     expect(screen.getByText(/change the variable type/i)).toBeInTheDocument()
   })
+
+  it('#1894 — the participant table\'s ID column is described as IDs, never as scores', () => {
+    render(<VariableRulesUnavailable refusal="managed_identifier" columnType="identifier" />)
+    const note = screen.getByRole('note')
+    expect(note).toHaveTextContent(/each participant’s ID/)
+    expect(note).toHaveTextContent(/Participants page/)
+    expect(note.textContent).not.toMatch(/score|recomputed from your coding|no usable rating/i)
+  })
+
+  it('…while a score column keeps its own words (the positive control)', () => {
+    render(<VariableRulesUnavailable refusal="managed" columnType="numeric" />)
+    expect(screen.getByRole('note')).toHaveTextContent(/scores recomputed from your coding/)
+  })
 })

@@ -13,12 +13,13 @@ import { DEFAULT_FORMATTING } from '@/lib/chart-data'
 
 afterEach(cleanup)
 
-function renderSidebar(comparisonChartMode: 'table' | 'bar') {
+function renderSidebar(comparisonChartMode: 'table' | 'bar', setComparisonPatterns = vi.fn()) {
   const qa = {
     relView: 'comparisons', setRelView: vi.fn(),
     groupBy: null, setGroupBy: vi.fn(),
     comparisonChartMode, setComparisonChartMode: vi.fn(),
     comparisonPalette: 'default', setComparisonPalette: vi.fn(),
+    comparisonPatterns: 'off', setComparisonPatterns,
     relTitle: '', setRelTitle: vi.fn(), relSubtitle: '', setRelSubtitle: vi.fn(),
     relFootnote: '', setRelFootnote: vi.fn(),
     showChartN: false, setShowChartN: vi.fn(),
@@ -40,6 +41,21 @@ describe('#1757 — each Comparisons option in the mode that reads it', () => {
     renderSidebar('table')
     open(/appearance/i)
     expect(screen.queryByRole('combobox', { name: 'Color Palette' })).not.toBeInTheDocument()
+  })
+
+  it('Patterns (2026-12-08): beside the palette with the Bar Chart, not the Table; choosing one sets it', () => {
+    Element.prototype.scrollIntoView ??= vi.fn()
+    const set = vi.fn()
+    renderSidebar('bar', set)
+    open(/appearance/i)
+    const trigger = screen.getByRole('combobox', { name: 'Patterns' })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'With color' }))
+    expect(set).toHaveBeenCalledWith('color')
+    cleanup()
+    renderSidebar('table')
+    open(/appearance/i)
+    expect(screen.queryByRole('combobox', { name: 'Patterns' })).not.toBeInTheDocument()
   })
 
   it('AL-14: Effect Size with the Table, not the Bar Chart', () => {

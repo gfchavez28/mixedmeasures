@@ -139,11 +139,21 @@ async def create_note(
         # becomes the note's (below), and the project check alone let a note on
         # this conversation take another conversation's turn or a document's
         # paragraph.
-        if excerpt.segment_id is None or db.query(Segment.id).filter(
+        quoted = None if excerpt.segment_id is None else db.query(Segment).filter(
             Segment.id == excerpt.segment_id,
             Segment.conversation_id == conversation_id,
-        ).first() is None:
+        ).first()
+        if quoted is None:
             raise HTTPException(status_code=400, detail="That quote is not in this conversation.")
+        # #1881: the note takes the quote's passage (below), so a quote left on a
+        # passage a merge or split HID — a text merge carries no quotes (#1369) —
+        # would put the note where no workbench shows it, as the segment arm above
+        # already refuses.
+        if _hidden_by(quoted) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="That quote's passage was merged or split, so a note can't be added to it.",
+            )
         # The note takes the quote's passage (below); one named beside it must be that one.
         if data.segment_id and data.segment_id != excerpt.segment_id:
             raise HTTPException(status_code=400, detail="That quote is not on that passage.")

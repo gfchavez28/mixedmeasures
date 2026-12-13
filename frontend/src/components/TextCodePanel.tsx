@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ColorSwatchPicker } from '@/components/ColorSwatchPicker'
 import { ColorDotButton } from '@/components/ColorDotButton'
+import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
+import { ratingScaleWords } from '@/lib/magnitude'
 
 import { findCodeByName } from '@/lib/code-name'
 import { type Code, type CodeCategory, codesApi } from '@/lib/api'
@@ -14,7 +16,7 @@ import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
 import { categoryShortcutPrefixes } from '@/lib/codeShortcuts'
 import { LoadState } from '@/components/LoadStatus'
 import type { ListLoad } from '@/lib/list-status'
-import { focusedElementOwnsKey } from '@/lib/keyboard-scope'
+import { focusedElementOwnsKey, isBareKey } from '@/lib/keyboard-scope'
 
 interface TextCodePanelProps {
   codes: Code[]
@@ -193,6 +195,9 @@ export default function TextCodePanel({
       // A control that claimed the key (the code-set picker claims every
       // printable key while focused) keeps it — #1041.
       if (e.defaultPrevented) return
+      // A bare `n` only (#1940): Ctrl+N with nothing selected moved focus here —
+      // measured — and with Ctrl, Cmd or Alt the key is the browser's or the app's.
+      if (!isBareKey(e)) return
       if (e.key === 'n') {
         e.preventDefault()
         inputRef.current?.focus()
@@ -228,7 +233,11 @@ export default function TextCodePanel({
         key={code.id}
         role="option"
         aria-selected={isApplied}
-        aria-label={`${code.name}${shortcut ? ` ${shortcut}` : ''}${isApplied ? ', applied' : ''}`}
+        // #1947: this option is named by its label, so the scale's words go here
+        // and the marker below draws only (`announce={false}`).
+        // After the shortcut, so a range never reads straight into the key
+        // ("… 1 to 3 3.1").
+        aria-label={`${code.name}${shortcut ? ` ${shortcut}` : ''}${code.magnitude_scale ? `, ${ratingScaleWords(code.magnitude_scale)}` : ''}${isApplied ? ', applied' : ''}`}
         className={`
           flex items-center gap-2 w-full px-2.5 py-1.5 text-sm text-left rounded transition-colors
           ${isApplied ? 'bg-mm-bg font-medium' : 'hover:bg-mm-surface-hover'}
@@ -257,6 +266,7 @@ export default function TextCodePanel({
           </PopoverContent>
         </Popover>
         <span className="flex-1 truncate">{code.name}</span>
+        <MagnitudeScaleMarker scale={code.magnitude_scale} announce={false} />
         {shortcut && (
           <span className="text-[11px] text-muted-foreground font-mono shrink-0">{shortcut}</span>
         )}
@@ -277,7 +287,8 @@ export default function TextCodePanel({
     >
       {selectedCount === 0 && (
         <div className="px-3 py-1">
-          <span className="text-[11px] text-muted-foreground">Select a text</span>
+          {/* #1904 — the other three panels' wording ("Select a segment/clip to apply codes."). */}
+          <span className="text-[11px] text-muted-foreground">Select a text to apply codes.</span>
         </div>
       )}
 
@@ -334,10 +345,18 @@ export default function TextCodePanel({
       {!codesKnown ? (
         <LoadState load={codesLoad} size="panel" loadingLabel="Loading codes…" failedTitle="Codes could not be loaded." />
       ) : (
-      <div ref={listRef} className="flex-1 overflow-y-auto px-1 pb-2 max-h-[50vh]" role="listbox" aria-label="Available codes">
+      // #1904 — the group headers are the shared `CodePanel`'s bands (decided on pictures,
+      // the internal design notes): a *Universal Codes* band, each category a band
+      // with its colour as a left rule and a dot, *Uncategorized* a band. They were small inline
+      // text here, and the universal codes had no header. ⚠️ Look only: the rows, their order and
+      // the shortcut prefixes are unchanged (`code-panel-shortcut-parity.test.tsx`).
+      <div ref={listRef} className="flex-1 overflow-y-auto pb-2 max-h-[50vh]" role="listbox" aria-label="Available codes">
         {/* Universals */}
         {groupedCodes.universals.length > 0 && (
-          <div className="mb-1">
+          <div className="border-b">
+            <div className="px-4 py-1.5 bg-mm-blue/12 text-xs font-medium text-mm-blue-text">
+              Universal Codes
+            </div>
             {groupedCodes.universals.map(code =>
               renderCodeItem(code, flatIndexMap.get(code.id) ?? 0)
             )}
@@ -348,12 +367,15 @@ export default function TextCodePanel({
         {Array.from(groupedCodes.categorized.entries()).map(([catId, catCodes]) => {
           const cat = categories.find(c => c.id === catId)
           return (
-            <div key={catId} className="mb-1">
-              <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-mm-text-faint">
+            <div key={catId} className="border-b">
+              <div
+                className="px-4 py-1.5 bg-mm-bg text-xs font-medium text-mm-text-secondary flex items-center gap-2"
+                style={cat?.color ? { borderLeft: `3px solid ${cat.color}` } : undefined}
+              >
                 {cat?.color && (
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
+                  <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: cat.color }} />
                 )}
-                {cat?.name || 'Category'}
+                <span className="min-w-0 flex-1">{cat?.name || 'Category'}</span>
                 {categoryPrefixes.has(catId) && (
                   <span className="font-mono text-mm-text-faint">[{categoryPrefixes.get(catId)}]</span>
                 )}
@@ -367,14 +389,14 @@ export default function TextCodePanel({
 
         {/* Uncategorized */}
         {groupedCodes.uncategorized.length > 0 && (
-          <div className="mb-1">
+          <div className="border-b">
             {(groupedCodes.categorized.size > 0 || groupedCodes.universals.length > 0) && (
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-mm-text-faint">
+              <div className="px-4 py-1.5 bg-mm-bg text-xs font-medium text-mm-text-muted">
                 Uncategorized
               </div>
             )}
             {groupedCodes.categorized.size > 0 && (
-              <div className="px-2.5 py-0.5 text-[10px] text-mm-text-faint">
+              <div className="px-4 py-0.5 text-[10px] text-mm-text-faint">
                 Categorize for shortcuts
               </div>
             )}

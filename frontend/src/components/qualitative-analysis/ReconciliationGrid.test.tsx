@@ -41,6 +41,7 @@ const { navigateMock, DEFAULT_RECONCILIATION } = vi.hoisted(() => ({
       },
     ],
     total: 2,
+    units_in_scope: 2,
     has_more: false,
   },
 }))
@@ -306,9 +307,10 @@ describe('ReconciliationGrid', () => {
   })
 })
 
-// The picker's mapping is unit-tested rather than driven through the UI: Radix
-// Select does not open under synthetic events in jsdom, and the behavior that
-// actually matters here is the key/params pair, not the menu mechanics.
+// The picker's mapping is unit-tested rather than driven through the UI: the
+// behavior that matters here is the key/params pair, not the menu mechanics.
+// (Radix Select DOES open in jsdom on an Enter keydown once `scrollIntoView` and the
+// pointer-capture methods are stubbed — #1950's block below drives it that way.)
 describe('ReconciliationSourcePicker mapping', () => {
   it('keys the query on the chosen source, and on nothing when showing all', () => {
     expect(sourceQueryKey(null)).toBeNull()
@@ -420,6 +422,24 @@ describe('#35 — ratings in the grid', () => {
     expect(headers[0]).toHaveAttribute('tabindex', '0')
     fireEvent.keyDown(headers[0], { key: 'j' })
     expect(headers[1]).toHaveAttribute('tabindex', '0')
+    expect(headers[0]).toHaveAttribute('tabindex', '-1')
+  })
+
+  // #1940 — `j` / `k` are bare-key shortcuts. Ctrl+K opens the project search (and Cmd+K
+  // on a Mac); the grid also moved its cursor on the same press, and cancelled the key.
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+    ['Alt', { altKey: true }],
+  ])('%s with J or K does not move the cursor, and the key is left to the browser', async (_name, mods) => {
+    await renderRated({ ...RATED, units: [RATED.units[1], RATED.units[0]] })
+    const headers = screen.getAllByRole('rowheader')
+    expect(fireEvent.keyDown(headers[0], { key: 'j', ...mods })).toBe(true)
+    expect(fireEvent.keyDown(headers[0], { key: 'k', ...mods })).toBe(true)
+    expect(headers[0]).toHaveAttribute('tabindex', '0')
+    expect(headers[1]).toHaveAttribute('tabindex', '-1')
+    // What reads Ctrl on purpose still does: Ctrl+End goes to the last row.
+    fireEvent.keyDown(headers[0], { key: 'End', ctrlKey: true })
     expect(headers[0]).toHaveAttribute('tabindex', '-1')
   })
 
@@ -670,5 +690,79 @@ describe('#963 Tier 3 — what the grid says before, and instead of, an answer',
     renderGrid(1, { clientRetry: 1 })
     await screen.findByText('Reconciliation could not be loaded.')
     expect(reconciliation()).toHaveBeenCalledTimes(2)
+  })
+})
+
+/**
+ * #1950 — an empty page claims AGREEMENT only where units exist to agree.
+ *
+ * The source picker lists every source; narrowed to one no two coders coded, the default
+ * *Needs review* filter answered an empty page and the grid read *"All units have consensus —
+ * nothing to review."* under a green tick (driven on the Ferncrest example, 2026-12-12c). The
+ * server now sends `units_in_scope`, the narrowing's count BEFORE the filter; at 0 the page says
+ * no two coders have coded, under either filter, with no tick.
+ */
+describe('#1950 — the empty page says why it is empty', () => {
+  const reconciliation = () =>
+    (codeAnalysisApi as unknown as { reconciliation: ReturnType<typeof vi.fn> }).reconciliation
+  const empty = (unitsInScope: number) => ({
+    ...DEFAULT_RECONCILIATION, units: [], total: 0, units_in_scope: unitsInScope,
+  })
+  const tick = () => document.querySelector('svg.text-emerald-500')
+  const CONSENSUS = 'All units have consensus — nothing to review.'
+
+  beforeEach(() => {
+    reconciliation().mockReset()
+    // The picker's open path calls these; jsdom has none of them.
+    Element.prototype.scrollIntoView ??= vi.fn()
+    Element.prototype.hasPointerCapture ??= vi.fn(() => false)
+    Element.prototype.releasePointerCapture ??= vi.fn()
+  })
+  afterEach(() => {
+    reconciliation().mockReset()
+    reconciliation().mockResolvedValue(DEFAULT_RECONCILIATION)
+  })
+
+  it('positive control: units in scope, none needing review — the consensus sentence and its tick', async () => {
+    reconciliation().mockResolvedValue(empty(3))
+    renderGrid()
+    expect(await screen.findByText(CONSENSUS)).toBeInTheDocument()
+    expect(tick()).not.toBeNull()
+  })
+
+  it('nothing in scope: says no two coders have coded, claims no consensus, shows no tick', async () => {
+    reconciliation().mockResolvedValue(empty(0))
+    renderGrid()
+    expect(await screen.findByText(
+      'No two coders have coded the same source yet, so there is nothing to reconcile.',
+    )).toBeInTheDocument()
+    expect(screen.queryByText(CONSENSUS)).toBeNull()
+    expect(tick()).toBeNull()
+  })
+
+  it('narrowed to a source no two coders coded: says so of THIS source, under either filter', async () => {
+    // Every source but the chosen one answers the standing grid.
+    reconciliation().mockImplementation((_pid: number, params: { source_id?: number }) =>
+      Promise.resolve(params.source_id === 5 ? empty(0) : DEFAULT_RECONCILIATION))
+    renderGrid()
+    const picker = await screen.findByRole('combobox', { name: /narrow reconciliation to one source/i })
+    fireEvent.keyDown(picker, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Interview 1' }))
+    const said = 'No two coders have coded this source yet, so there is nothing to reconcile here.'
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(screen.queryByText(CONSENSUS)).toBeNull()
+    expect(tick()).toBeNull()
+    expect(reconciliation()).toHaveBeenLastCalledWith(42, expect.objectContaining({
+      source_type: 'conversation', source_id: 5, disagreements_only: true,
+    }))
+
+    // *All units* asks again and says the same — never "No coded units to show.", which
+    // reads as if the source had nothing coded at all.
+    fireEvent.click(screen.getByRole('tab', { name: 'All units' }))
+    await waitFor(() => expect(reconciliation()).toHaveBeenLastCalledWith(42, expect.objectContaining({
+      source_id: 5, disagreements_only: false,
+    })))
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(screen.queryByText('No coded units to show.')).toBeNull()
   })
 })

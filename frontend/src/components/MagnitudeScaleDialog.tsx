@@ -31,7 +31,8 @@ import {
 
 interface Props {
   projectId: number
-  code: Code
+  /** Only what the dialog reads, so the Codebook's tree node opens it too (#1946). */
+  code: Pick<Code, 'id' | 'name' | 'magnitude_scale'>
   open: boolean
   onOpenChange: (open: boolean) => void
 }

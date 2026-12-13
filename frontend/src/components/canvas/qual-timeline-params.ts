@@ -14,6 +14,7 @@
  * the oddity is the view's and the comment says so — do not normalize it here.
  */
 import type { Code, Observation } from '@/lib/api'
+import { blindNoticeApplies, withheldCoderScope } from '@/lib/coding-layers'
 import type { MachineCoderIds } from '@/lib/coding-progress'
 import type { TimedLayer, TimedLens } from '@/lib/timed-analytics'
 import type {
@@ -96,7 +97,11 @@ export interface TimelineCoderLens {
   lens: TimedLens
   /** Drives per-coder affordances inside `TimedAnalytics`. */
   multiCoder: boolean
-  /** True when the lens was narrowed by blind mode rather than by the config. */
+  /**
+   * True when the lens was narrowed to the VIEWER by blind mode — the people's layer only
+   * (`blindNoticeApplies`, #1877), so the embed's "only your own coding" notice is true
+   * whenever it shows.
+   */
   blinded: boolean
 }
 
@@ -140,6 +145,19 @@ export interface TimelineCoderLens {
  * No React Query hazard here — the clip queries are unfiltered and the lens is
  * applied in pure compute downstream, so the #454 "key on the effective scope"
  * rule has nothing to bite on. Do not add a redundant key for it.
+ *
+ * 🔴 **#1877 — blind mode withholds PEOPLE, so the withheld scope follows the
+ * saved LAYER: `withheldCoderScope`, the Qualitative page's one rule (#1814).**
+ * On the people's layer it is the viewer; on the Machine layer it is this
+ * project's models, so the embed draws what the page draws. It narrowed to the
+ * viewer on every layer until #1877, so a Machine-layer Timeline drew nothing
+ * under "this timeline shows only your own coding" and exported an empty table.
+ * No colleague can reach the Machine layer: `detailVisible` drops every person's
+ * mark there before the include set is asked. While the models are unknown (the
+ * caller has no coverage answer, or it failed) the scope is the viewer's — an
+ * empty layer, fail closed — as on the page. `blinded` (the notice) and the
+ * per-coder affordances follow `blindNoticeApplies`: only the people's layer is
+ * narrowed to the viewer, and a model's name is not a colleague's.
  */
 export function resolveTimelineCoderLens(
   savedCoderIds: readonly number[] | null,
@@ -150,12 +168,19 @@ export function resolveTimelineCoderLens(
   machineCoderIds: MachineCoderIds,
   /** #1077 (b) — `timedLayerFor(params.layerScope)`; the caller gates consensus off. */
   layer: TimedLayer,
+  /**
+   * #1877 — THIS project's models, from coverage (`projectMachineIds`), `null` while unknown.
+   * Read only while withholding on the Machine layer; REQUIRED so a caller decides it.
+   */
+  projectMachineIds: readonly number[] | null,
 ): TimelineCoderLens {
   if (withholding) {
+    const scope = withheldCoderScope(layer, self, projectMachineIds)
+    const viewerOnly = blindNoticeApplies(withholding, layer)
     return {
-      lens: { include: new Set(self != null ? [self] : []), machineCoderIds, layer },
-      multiCoder: false,
-      blinded: true,
+      lens: { include: new Set(scope ?? []), machineCoderIds, layer },
+      multiCoder: viewerOnly ? false : rosterMultiCoder,
+      blinded: viewerOnly,
     }
   }
   return {
@@ -167,4 +192,42 @@ export function resolveTimelineCoderLens(
     multiCoder: rosterMultiCoder,
     blinded: false,
   }
+}
+
+/**
+ * #1990 — the models a Machine-layer Timeline can show, by name: this project's models
+ * (`projectMachineNames`, from coverage), narrowed to the lens's include set when it has one (a
+ * saved coder filter, or the withheld scope). `null` while the models are unknown (no coverage
+ * answer, or it failed) — the caption then names no model rather than guessing.
+ *
+ * ⚠️ A SCOPE, not a census: a model listed here may have no mark in the observations drawn, as
+ * "Shows only Alice's coding" (#1899) holds whether or not Alice coded there.
+ */
+export function timelineModelNames(
+  coderLens: TimelineCoderLens,
+  projectMachineNames: ReadonlyMap<number, string> | null,
+): string[] | null {
+  if (projectMachineNames == null) return null
+  const include = coderLens.lens.include
+  return [...projectMachineNames]
+    .filter(([id]) => include == null || include.has(id))
+    .sort(([a], [b]) => a - b)
+    .map(([, name]) => name)
+}
+
+/**
+ * #1990 — what a Machine-layer Timeline says it shows, on the Canvas and in every export (the
+ * table's `caption`, which Word prints under the image too). Before it a Machine-layer Timeline
+ * and its people's twin were two identical "5 codes" blocks — the third of MM's five questions,
+ * provenance, unanswered on the page that writes the findings up. The words follow
+ * `LAYER_SCOPE_META.machine` ("Codes imported from a model").
+ */
+export function machineTimelineCaption(modelNames: readonly string[] | null): string {
+  const quoted = (modelNames ?? []).map(n => `“${n}”`)
+  const from = quoted.length === 0
+    ? 'a model'
+    : quoted.length === 1
+      ? `the model ${quoted[0]}`
+      : `the models ${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`
+  return `Shows the Machine layer: codes imported from ${from}, not a person’s coding.`
 }

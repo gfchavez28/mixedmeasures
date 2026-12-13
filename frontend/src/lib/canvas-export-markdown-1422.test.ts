@@ -29,7 +29,7 @@ import { metricsApi } from '@/lib/api'
 import { exportCanvasHtml, exportCanvasMarkdown } from './canvas-export'
 import { reportToMarkdown, type JointDisplayReport } from './joint-display-report'
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const NO_NAMES = () => null
 const CANVAS = { id: 1, name: 'Canvas' } as never
 

@@ -113,6 +113,73 @@ describe('VideoPane', () => {
     expect(handle.current!.exitOverlay()).toBe(false)
   })
 
+  // #1952 — a docked size is the most the well takes. jsdom computes no layout,
+  // so these pin the STYLES that make it give way; the measurements are in
+  // the internal design notes (git-ignored).
+  describe('#1952 — a docked pane gives way, down to a floor', () => {
+    const paneOf = (container: HTMLElement) => container.querySelector('[data-video-pane]') as HTMLElement
+    const wellOf = (container: HTMLElement) => paneOf(container).firstElementChild as HTMLElement
+
+    it.each([['S', 282], ['M', 342], ['L', 412]] as const)(
+      'at %s the size is the well\'s BASIS, never a fixed height, with the floor below it',
+      (size, px) => {
+        const { container } = renderPane()
+        fireEvent.click(screen.getByRole('button', { name: size }))
+        const well = wellOf(container)
+        expect(well.style.flexBasis).toBe(`${px}px`)
+        expect(well.style.flexShrink).toBe('1')
+        expect(well.style.flexGrow).toBe('0')
+        expect(well.style.height).toBe('')
+        expect(well.style.minHeight).toBe('150px')
+        // The pane is a shrinkable column whose floor holds the well's floor,
+        // the transport strip and its border — below it the strip would be
+        // drawn under the next row (#894).
+        const pane = paneOf(container)
+        expect(pane.className).toMatch(/\bflex flex-col\b/)
+        expect(pane.className).not.toMatch(/\bflex-shrink-0\b/)
+        expect(pane.style.minHeight).toBe('189px')
+      },
+    )
+
+    it('the transport strip does not shrink, and its height is the one the floor counts', () => {
+      const { container } = renderPane()
+      const strip = wellOf(container).nextElementSibling as HTMLElement
+      expect(strip.className).toMatch(/\bh-\[38px\]/)
+      expect(strip.className).toMatch(/\bflex-shrink-0\b/)
+      // 150 (the well) + 38 (this strip) + 1 (the pane's bottom border).
+      expect(paneOf(container).style.minHeight).toBe(`${150 + 38 + 1}px`)
+    })
+
+    it('theater keeps its fixed expansion and the pane does not shrink', () => {
+      const { container } = renderPane()
+      fireEvent.click(screen.getByRole('button', { name: 'Theater mode' }))
+      const well = wellOf(container)
+      // (Its `max(412px, …)` height is a CSS function jsdom does not parse, so
+      // it reads empty here; what is pinned is that it is NOT a shrinkable basis.)
+      expect(well.style.flexBasis).toBe('')
+      expect(well.style.minHeight).toBe('')
+      expect(paneOf(container).className).toMatch(/\bflex-shrink-0\b/)
+      expect(paneOf(container).style.minHeight).toBe('')
+    })
+
+    it('collapsed and PiP keep fixed sizes too', () => {
+      const { container } = renderPane()
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse video pane' }))
+      expect(paneOf(container).className).toMatch(/\bflex-shrink-0\b/)
+      fireEvent.click(screen.getByRole('button', { name: /show video/i }))
+      fireEvent.click(screen.getByRole('button', { name: 'Pop out mini-player' }))
+      expect(paneOf(container).className).toMatch(/\bflex-shrink-0\b/)
+      expect(wellOf(container).style.height).toBe('180px')
+    })
+
+    it('each size button says it is a MOST, not a fixed size', () => {
+      renderPane()
+      expect(screen.getByRole('button', { name: 'S' })).toHaveProperty('title', 'Small (up to ~320px)')
+      expect(screen.getByRole('button', { name: 'M' })).toHaveProperty('title', 'Medium (up to ~380px)')
+      expect(screen.getByRole('button', { name: 'L' })).toHaveProperty('title', 'Large (up to ~450px)')
+    })
+  })
+
   it('renders the codec-error message inside the well', () => {
     renderPane({ mediaError: 'This video uploaded, but your browser can’t play this codec.' })
     expect(screen.getByText(/can’t play this codec/)).toBeTruthy()

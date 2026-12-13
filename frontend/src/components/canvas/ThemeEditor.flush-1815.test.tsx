@@ -11,7 +11,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { render, act } from '@testing-library/react'
 import { createRef, type MutableRefObject } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import ThemeEditor, { type InsertNodeHandle } from './ThemeEditor'
+import ThemeEditor, { type InsertNodeHandle, type ThemeFlush } from './ThemeEditor'
 
 vi.mock('@/layouts/ProjectLayout', () => ({
   useProjectLayout: () => ({ projectId: '1', project: null, isCompact: false }),
@@ -32,8 +32,8 @@ afterEach(() => { vi.useRealTimers() })
 async function mountEditor() {
   const onUpdate = vi.fn<(json: Record<string, unknown>, cause?: string) => void>()
   const insertNodeRef = createRef<InsertNodeHandle | null>() as MutableRefObject<InsertNodeHandle | null>
-  const flushes = new Set<() => void>()
-  const registerFlush = (flush: () => void) => { flushes.add(flush); return () => { flushes.delete(flush) } }
+  const flushes = new Set<ThemeFlush>()
+  const registerFlush = (flush: ThemeFlush) => { flushes.add(flush); return () => { flushes.delete(flush) } }
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
       <ThemeEditor
@@ -50,7 +50,7 @@ async function mountEditor() {
   expect(flushes.size).toBe(1)
   vi.useFakeTimers()
   onUpdate.mockClear()
-  const flushAll = () => { for (const f of [...flushes]) f() }
+  const flushAll = (force = false) => { for (const f of [...flushes]) f(force) }
   return { onUpdate, insertNodeRef, view, flushes, flushAll }
 }
 
@@ -76,6 +76,19 @@ describe('#1815 — a flush sends the waiting save now', () => {
     const { onUpdate, flushAll } = await mountEditor()
     flushAll()
     expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('🔴 #1884 — a FORCED flush sends the editor’s content though nothing waits (its last save failed)', async () => {
+    const { onUpdate, insertNodeRef, flushAll } = await mountEditor()
+    act(() => { insertNodeRef.current!.insertImage({ imageId: 7 }) })
+    act(() => { vi.advanceTimersByTime(5000) })    // the debounce sent it (and, say, it failed)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    flushAll(false)
+    expect(onUpdate, 'unforced, nothing waits').toHaveBeenCalledTimes(1)
+    flushAll(true)
+    expect(onUpdate).toHaveBeenCalledTimes(2)
+    expect(holdsTheImage(onUpdate.mock.calls[1][0])).toBe(true)
+    expect(onUpdate.mock.calls[1][1]).toBeUndefined()
   })
 
   it('an unmounted editor unregisters its flush', async () => {

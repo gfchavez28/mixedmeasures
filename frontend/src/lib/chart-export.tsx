@@ -1,4 +1,3 @@
-/* eslint-disable react-refresh/only-export-components */
 /**
  * SVG and PNG export utilities for chart components.
  * Includes batch export-all-charts-as-ZIP functionality.
@@ -10,6 +9,8 @@ import { flushSync } from 'react-dom'
 // to avoid bundling them in the main chunk (only needed on user-triggered export)
 
 import type { MetricDefinitionResponse } from './api'
+import { captureFontOptions } from './capture-fonts'
+import { expandForCapture, keepInCapture } from './capture-expand'
 import { safeFilename } from './filename'
 import {
   shapeFrequencyBars,
@@ -50,59 +51,17 @@ function isCanvasExportBlocked(): boolean {
 
 // ── Single-chart export ──────────────────────────────────────────────────────
 
-const EXPORT_FILTER = (node: Node) => {
-  if (node instanceof HTMLElement) {
-    return !node.dataset?.excludeExport
-  }
-  return true
-}
-
-/**
- * #385/#386: before capturing a chart figure, expand any ScrollableTable inside
- * it to its full content size so the export isn't clipped to the visible box.
- * Releases the vertical `max-height` clamp (#385) AND the horizontal width clamp
- * (#386) — the latter also requires widening the capture root, otherwise the
- * figure stays at panel width and html-to-image clips the overflowing table.
- * Explicit px widths (from scrollWidth) avoid max-content circularity with
- * `w-full` tables. No-op when the figure has no ScrollableTable (e.g. bar/SVG
- * charts), so those captures are untouched. Returns a restore fn for `finally`.
- */
-function expandForCapture(root: HTMLElement): () => void {
-  const tables = Array.from(root.querySelectorAll<HTMLElement>('[data-scrollable-table]'))
-  if (tables.length === 0) return () => {}
-  const saved = tables.map((el) => ({
-    el,
-    scrollWidth: el.scrollWidth,
-    maxHeight: el.style.maxHeight,
-    overflow: el.style.overflow,
-    width: el.style.width,
-  }))
-  for (const t of saved) {
-    t.el.style.maxHeight = 'none'
-    t.el.style.overflow = 'visible'
-    t.el.style.width = `${t.scrollWidth}px`
-  }
-  // Read root.scrollWidth AFTER expanding the tables (forces reflow) so it
-  // reflects the full content width, then pin the root to it.
-  const savedRoot = { width: root.style.width, maxWidth: root.style.maxWidth }
-  root.style.maxWidth = 'none'
-  root.style.width = `${root.scrollWidth}px`
-  return () => {
-    for (const t of saved) {
-      t.el.style.maxHeight = t.maxHeight
-      t.el.style.overflow = t.overflow
-      t.el.style.width = t.width
-    }
-    root.style.width = savedRoot.width
-    root.style.maxWidth = savedRoot.maxWidth
-  }
-}
+// 🔴 #1954 — what an image leaves out is decided by ONE rule, `keepInCapture` (an element carrying
+// `data-exclude-export`, whatever its value), shared with the Canvas capture. This file's own filter
+// tested the value for truth, so the codebook map's `data-exclude-export=""` zoom toolbar and hint
+// text printed in its PNG.
 
 export async function exportAsSvg(element: HTMLElement, filename: string) {
   const restore = expandForCapture(element)
   try {
     const { toSvg } = await import('html-to-image')
-    const dataUrl = await toSvg(element, { filter: EXPORT_FILTER, skipFonts: true })
+    // #1917: the app's font travels inside the SVG, so it draws as the chart was laid out.
+    const dataUrl = await toSvg(element, { filter: keepInCapture, ...(await captureFontOptions()) })
     const link = document.createElement('a')
     link.download = `${filename}.svg`
     link.href = dataUrl
@@ -128,8 +87,8 @@ export async function exportAsPng(element: HTMLElement, filename: string, pixelR
     const { toPng } = await import('html-to-image')
     const dataUrl = await toPng(element, {
       pixelRatio,
-      filter: EXPORT_FILTER,
-      skipFonts: true,
+      filter: keepInCapture,
+      ...(await captureFontOptions()), // #1917
     })
     const link = document.createElement('a')
     link.download = `${filename}.png`
@@ -284,6 +243,7 @@ export async function exportAllChartsAsZip(
   const zip = new JSZip()
   const failed: string[] = []
   let exported = 0
+  const fontOptions = await captureFontOptions() // #1917: read once for the whole ZIP
 
   // Manifest CSV
   const manifestRows: string[] = [
@@ -374,8 +334,8 @@ export async function exportAllChartsAsZip(
       try {
         dataUrl = await toPng(container, {
           pixelRatio: 2,
-          filter: EXPORT_FILTER,
-          skipFonts: true,
+          filter: keepInCapture,
+          ...fontOptions,
         })
       } finally {
         restore()

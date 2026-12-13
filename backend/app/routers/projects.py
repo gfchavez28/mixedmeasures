@@ -119,6 +119,15 @@ async def list_projects(
     db: Session = Depends(get_db)
 ):
     """List all projects (shared across the local coder roster unless multi-tenant)."""
+    return project_list_response(db, user)
+
+
+def project_list_response(db: Session, user: User) -> ProjectListResponse:
+    """The Dashboard's project list — the first screen's read. Its own function because
+    the startup check (`services/serving_check.py`, #1742) makes the SAME reads: a
+    database damaged where they read used to open onto a Dashboard whose list failed,
+    after which every request on that connection failed too (SQLCipher keeps a failed
+    page check as the connection's error), Settings included."""
     from ..config import get_settings
     query = db.query(Project)
     if get_settings().mm_multiuser_auth_enabled:
@@ -400,9 +409,11 @@ def get_project_summary(
         DatasetRow.dataset_id.in_(db.query(dataset_ids_subq))
     ).scalar() or 0
 
+    # #1901: EVERY column, as the Datasets list's `column_count` and both dataset
+    # views count — it left out demographic and Skip columns, so the Overview said
+    # 27 variables beside a list that said 28 for the same datasets.
     total_variables = db.query(func.count(DatasetColumn.id)).filter(
         DatasetColumn.dataset_id.in_(db.query(dataset_ids_subq)),
-        DatasetColumn.column_type.notin_([ColumnType.DEMOGRAPHIC.value, ColumnType.SKIP.value])
     ).scalar() or 0
 
     open_ended_columns = db.query(func.count(DatasetColumn.id)).filter(

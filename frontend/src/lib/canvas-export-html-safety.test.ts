@@ -30,7 +30,7 @@ vi.mock('@/lib/api', () => ({
 import { metricsApi } from '@/lib/api'
 import { exportCanvasHtml, exportCanvasMarkdown } from './canvas-export'
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 /** No joint display here, so no author is named. */
 const NO_NAMES = () => null
 const CANVAS = { id: 1, name: 'Report "Q3" <draft>' } as never

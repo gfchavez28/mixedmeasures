@@ -164,9 +164,11 @@ export function landOnMainContentAfterNavigate(timeoutMs: number = RESTORED_FOCU
   }
   const observer = new MutationObserver(attempt)
   const timer = setTimeout(() => stop(), timeoutMs)
+  pendingNavigationLandings += 1
   function stop() {
     if (stopped) return
     stopped = true
+    pendingNavigationLandings -= 1
     observer.disconnect()
     clearTimeout(timer)
   }
@@ -174,6 +176,22 @@ export function landOnMainContentAfterNavigate(timeoutMs: number = RESTORED_FOCU
   attempt()
   return stop
 }
+
+/**
+ * #1907 — landings `landOnMainContentAfterNavigate` has started and not finished.
+ *
+ * A door whose button is INSIDE a dialog (the project list's *Create Project*, the
+ * import preview's *Import* and *Merge…*) closes the dialog and navigates in one
+ * act, and the dialog's own return (rules 1–3 below) then runs against the page
+ * being left: it put focus back on the *New Project* button, which went with its
+ * page, and the watch that follows a removal (rule 2) took the next page's first
+ * control in its place — the skip link. So while a landing is pending the next
+ * page's main content is where focus is going, and a closing dialog stands down
+ * (`returnFocusAfterDialog`). The landing stops itself once it lands, once focus
+ * is somewhere it did not put it, or after `RESTORED_FOCUS_WATCH_MS`, so a dialog
+ * closed after that runs its ladder as before.
+ */
+let pendingNavigationLandings = 0
 
 /**
  * Watch a restored element for `timeoutMs`: if it is REMOVED while it still holds
@@ -258,6 +276,8 @@ export function startDialogFocusSession(opener: FocusTarget | null): DialogFocus
  */
 export function returnFocusAfterDialog(candidates: FocusTarget[]): HTMLElement | null {
   if (!focusIsLost()) return null
+  // #1907 — the dialog's door navigated; the next page's landing owns focus.
+  if (pendingNavigationLandings > 0) return null
   if (candidates.length === 0) return null
   let focused: HTMLElement | null = null
   for (const c of candidates) {

@@ -1,158 +1,139 @@
 import { describe, it, expect } from 'vitest'
-import { placeDotLabels, visibleLabels, estimateLabelWidth } from './dumbbell-labels'
-
-/** The row-level question, expressed on top of the per-label answer. */
-const labelsCollide = (p: Parameters<typeof visibleLabels>[0], gap?: number) =>
-  visibleLabels(p, gap).some(v => !v)
+import { dotLabelKey, dotLabelRequests, dotMarks, DOT_LABEL_FONT_WEIGHT, DOT_LABEL_GAP, DOT_LABEL_OFFSET } from './dumbbell-labels'
+import { type Box, type Mark, boxesOverlap, estimateTextWidth, placeLabels } from './chart-text-layout'
 
 /**
- * #787 — the dumbbell's inline value labels.
+ * The one-line dumbbell's value labels (#787, #1889, #1431) — since D2 (2026-12-07e) the
+ * row a dumbbell draws for two groups without intervals, or for one group; more groups
+ * take lanes (`dumbbell-lanes.test.ts`).
  *
- * ⚠️ **The fixture below is the MEASURED repro, not an invented one.** Pre_Score by
- * Gender, four groups, rendered at x = 294 / 313 / 326 / 564 on one line — read off
- * the live chart, where the three clustered labels came out as `65.5665.7.4`. A
- * fixture with round made-up spacings would sit on one side of the threshold or the
- * other by luck; this one is the case a researcher actually hit.
- *
- * ⚠️ **#428(c)'s guard is what these tests must prove insufficient.** It suppressed
- * on `isJittered && dots > 5`. Here `jitterOffsets` are all zero — the dots are 19px
- * apart, past the 12px dot-collision threshold — and there are four dots, so BOTH
- * halves are false and the old rule allowed the collision through. If a future edit
- * reintroduces a dot-count or jitter proxy, `the measured repro` case fails.
+ * ⚠️ **The two labels below are the MEASURED #787 repro's**, not invented ones: "65.1" and
+ * "66.5" at 11 px, weight 600 — 21.188 and 23.812 px as SVG text in Chrome. Two centred
+ * labels need half of each plus `DOT_LABEL_GAP` (3) between their centres: 25.5 px.
  */
+const BASE = { row: 1, baseY: 68, dotRadius: 6, fontSize: 11, plotLeft: 0, plotRight: 1000 }
 
-/** The live measurement: four labels, no jitter, one line. */
-const REPRO = {
-  texts: ['65.1', '66.5', '67.4', '84.0'],
-  pixelXs: [294, 313, 326, 564],
-  jitterOffsets: [0, 0, 0, 0],
-  baseY: 68,
-  dotRadius: 6,
-  fontSize: 11,
+function place(params: {
+  texts: string[]; values: number[]; pixelXs: number[]; jitterOffsets: number[]
+  marks?: Mark[]; bounds?: Box; row?: number; baseY?: number
+}) {
+  const geometry = { ...BASE, ...params }
+  return placeLabels({
+    labels: dotLabelRequests(geometry),
+    marks: [...dotMarks(geometry), ...(params.marks ?? [])],
+    bounds: params.bounds,
+    gap: DOT_LABEL_GAP,
+  })
 }
 
-describe('estimateLabelWidth', () => {
+describe('the label box width', () => {
   /**
-   * Calibration, not arithmetic: four-character labels measured 23–28px in the real
-   * render via getBoundingClientRect. The estimate must land inside that band or the
-   * collision test is answering a different question than the screen is.
+   * Calibration, not arithmetic: "66.5" at 11 px in the weight the dumbbell draws
+   * (600) measured 23.812 px as SVG text in Chrome (2026-12-07c). The box must not be
+   * narrower than the glyphs, and the shared estimate errs at most 9 % wide.
    */
-  it('lands inside the measured width band for a four-character label', () => {
-    const w = estimateLabelWidth('66.5', 11)
-    expect(w).toBeGreaterThanOrEqual(23)
-    expect(w).toBeLessThanOrEqual(28)
+  it('lands on the measured width of a four-character label, in the weight drawn', () => {
+    const [l] = place({ texts: ['66.5'], values: [66.5], pixelXs: [300], jitterOffsets: [0] }).labels
+    const w = l.box!.right - l.box!.left
+    expect(w).toBeGreaterThanOrEqual(23.812 - 0.05)
+    expect(w).toBeLessThanOrEqual(23.812 * 1.09)
   })
 
-  it('scales with both text length and font size', () => {
-    expect(estimateLabelWidth('66.5', 11)).toBeLessThan(estimateLabelWidth('100.0%', 11))
-    expect(estimateLabelWidth('66.5', 11)).toBeLessThan(estimateLabelWidth('66.5', 16))
+  it('measures in the weight the chart draws, not the regular one', () => {
+    const [r] = dotLabelRequests({ ...BASE, texts: ['100.0%'], values: [100], pixelXs: [300], jitterOffsets: [0] })
+    expect(r.fontWeight).toBe(DOT_LABEL_FONT_WEIGHT)
+    expect(estimateTextWidth('100.0%', 11, DOT_LABEL_FONT_WEIGHT)).toBeGreaterThan(estimateTextWidth('100.0%', 11, 400))
   })
 })
 
-describe('visibleLabels', () => {
-  it('catches the measured repro that #428(c) let through', () => {
-    expect(labelsCollide(placeDotLabels(REPRO))).toBe(true)
-  })
-
-  it('leaves well-separated labels alone', () => {
-    expect(labelsCollide(placeDotLabels({ ...REPRO, pixelXs: [100, 300, 500, 700] }))).toBe(false)
-  })
-
-  it('is false for a single label, which cannot collide with anything', () => {
-    expect(labelsCollide(placeDotLabels({
-      ...REPRO, texts: ['66.5'], pixelXs: [313], jitterOffsets: [0],
-    }))).toBe(false)
+describe('two labels on one line (#787)', () => {
+  const pair = (apart: number, values = [65.1, 66.5]) => place({
+    texts: values.map(v => v.toFixed(1)), values, pixelXs: [300, 300 + apart], jitterOffsets: [0, 0],
   })
 
   /**
-   * ⚠️ The case an x-only test would get wrong. Jitter exists precisely to spread
-   * overlapping dots onto different lines; two labels sharing an x-range but sitting
-   * on different rows read fine. Suppressing them would be the opposite defect and
-   * equally invisible — the chart would simply be missing numbers nobody asked it to
-   * drop.
+   * The decision boundary, pinned on both sides: at 26 px apart both labels sit above
+   * their dots; at 25 they would meet, so the larger keeps its place and the other
+   * moves below its own dot — both still printed (#787 hid BOTH, and before it #428(c)
+   * printed `65.5665.7.4`). The dots are 19–26 px apart here, past the 12 px at which
+   * they would jitter: the dots alone never see this.
    */
-  it('does NOT suppress labels that share an x-range but sit on different lines', () => {
-    const placements = placeDotLabels({
-      ...REPRO,
-      texts: ['65.1', '66.5'],
-      pixelXs: [300, 302],
-      jitterOffsets: [-10, 10], // top dot labels above, bottom dot labels below
+  it('keeps both above at 26 px apart, and moves the smaller below at 25', () => {
+    expect(pair(26).labels.map(l => l.rung)).toEqual([0, 0])
+    const near = pair(25)
+    expect(near.labels.map(l => l.shown)).toEqual([true, true])
+    expect(near.labels.map(l => l.rung)).toEqual([1, 0]) // "65.1" below, "66.5" above
+    expect(boxesOverlap(near.labels[0].box!, near.labels[1].box!, DOT_LABEL_GAP)).toBe(false)
+  })
+
+  /** A rule the decision states needs a test where it ALONE decides (the 12-07d lesson). */
+  it('gives the larger value the first place whichever comes first', () => {
+    expect(pair(25, [66.5, 65.1]).labels.map(l => l.rung)).toEqual([0, 1])
+    expect(pair(25, [65.1, 66.5]).labels.map(l => l.rung)).toEqual([1, 0])
+  })
+
+  /**
+   * ⚠️ The case an x-only test would get wrong: two labels sharing an x-range on
+   * different lines read fine. A jittered pair labels its upper dot above and its lower
+   * dot below, and both stay.
+   */
+  it('shows both labels of a jittered pair, the upper above and the lower below', () => {
+    const p = place({ texts: ['65.1', '66.5'], values: [65.1, 66.5], pixelXs: [300, 302], jitterOffsets: [-5, 5] })
+    expect(p.labels.map(l => l.shown)).toEqual([true, true])
+    expect(p.labels[0].box!.bottom).toBeLessThanOrEqual(68 - 5 - 6 - DOT_LABEL_OFFSET + 1e-9)
+    expect(p.labels[1].box!.top).toBeGreaterThanOrEqual(68 + 5 + 6 + DOT_LABEL_OFFSET - 1e-9)
+  })
+
+  it('counts what it could not place, so the chart can say so', () => {
+    // Below is out of bounds for both, so at 25 px apart only one label can stand.
+    const p = place({
+      texts: ['65.1', '66.5'], values: [65.1, 66.5], pixelXs: [300, 325], jitterOffsets: [0, 0],
+      bounds: { left: 0, top: 0, right: 1000, bottom: 68 + 6 },
     })
-    expect(placements[0].anchor).toBe('middle')
-    expect(placements[1].anchor).toBe('middle')
-    expect(labelsCollide(placements)).toBe(false)
-  })
-
-  /**
-   * The decision boundary, pinned in both directions. Two centred four-character
-   * labels at font size 11 occupy 26.4px each, so they need 26.4 + LABEL_GAP of
-   * separation to read — the rule flips between 29 and 30px apart.
-   *
-   * ⚠️ A test that only asserts the FAR case passes under a rule that never
-   * suppresses anything, and a test that only asserts the NEAR case passes under one
-   * that always does. The boundary needs both sides or it pins nothing.
-   */
-  it('flips at the width of the labels themselves, not at any dot count', () => {
-    const at = (gap: number) => labelsCollide(placeDotLabels({
-      ...REPRO, texts: ['65.1', '66.5'], pixelXs: [300, 300 + gap], jitterOffsets: [0, 0],
-    }))
-    expect(at(29)).toBe(true)
-    expect(at(30)).toBe(false)
-  })
-
-  /**
-   * ⚠️ The dots in the repro are 19px apart — comfortably past the 12px at which
-   * they would jitter. That is the whole gap #428(c)'s rule could not see: dot
-   * geometry said "fine", label geometry said "unreadable", and only the dots were
-   * ever consulted.
-   */
-  /**
-   * 🔴 THE VISUAL CHECK'S OWN FINDING. Suppressing per ROW — #428(c)'s remedy, kept
-   * verbatim through the first draft of this fix — silenced `84.0` as well, which
-   * sits 238px from anything and is the most informative label on the chart. The
-   * numbers said the fix worked; the rendered chart said it over-applied.
-   */
-  it('hides ONLY the labels that collide, keeping the one with room', () => {
-    expect(visibleLabels(placeDotLabels(REPRO))).toEqual([false, false, false, true])
-  })
-
-  it('suppresses even when the DOTS are far enough apart not to jitter', () => {
-    const dotsWouldJitter = Math.abs(REPRO.pixelXs[1] - REPRO.pixelXs[0]) < REPRO.dotRadius * 2
-    expect(dotsWouldJitter).toBe(false)
-    expect(labelsCollide(placeDotLabels(REPRO))).toBe(true)
+    expect(p.labels.map(l => l.shown)).toEqual([false, true])
+    expect([p.shown, p.total]).toEqual([1, 2])
   })
 })
 
-describe('placeDotLabels', () => {
-  it('centres labels above the dots when nothing jittered', () => {
-    const p = placeDotLabels(REPRO)
-    expect(p.map(x => x.anchor)).toEqual(['middle', 'middle', 'middle', 'middle'])
-    expect(p[0].x).toBe(294)
-    expect(p[0].y).toBe(68 - 6 - 6)
+describe('labels against the chart\'s marks', () => {
+  it('never counts a label\'s own dot, and always another\'s', () => {
+    const geometry = { ...BASE, pixelXs: [300], jitterOffsets: [0] }
+    const own = dotMarks(geometry)[0]
+    expect(own.owner).toBe(dotLabelKey(1, 0))
+    // A tall mark under the label, owned by the label: no collision. Unowned: it must move.
+    const tall = { left: 290, top: 0, right: 310, bottom: 300 }
+    expect(place({ texts: ['66.5'], values: [66.5], pixelXs: [300], jitterOffsets: [0], marks: [{ ...tall, owner: own.owner }] })
+      .labels[0].shown).toBe(true)
+    expect(place({ texts: ['66.5'], values: [66.5], pixelXs: [300], jitterOffsets: [0], marks: [tall] })
+      .labels[0].shown).toBe(false)
   })
 
-  it('spreads a jittered row: top above, bottom below, middle to the right', () => {
-    const p = placeDotLabels({
-      ...REPRO,
-      texts: ['a', 'b', 'c'],
-      pixelXs: [300, 300, 300],
-      jitterOffsets: [-10, 0, 10],
-    })
-    expect(p[0].y).toBeLessThan(p[1].y)      // top label highest
-    expect(p[2].y).toBeGreaterThan(p[1].y)   // bottom label lowest
-    expect(p[1].anchor).toBe('start')        // middle pushed right of its dot
-    expect(p[1].x).toBeGreaterThan(300)
+  /**
+   * #1431's mark and a row's name live in the gutter left of the plot. A dot at the
+   * axis's start would centre its label half in that gutter; the label slides right
+   * until it clears the plot's edge, and stays over its dot.
+   */
+  it('keeps a label at the axis\'s start inside the plot', () => {
+    const [r] = dotLabelRequests({ ...BASE, plotLeft: 220, texts: ['0.0%'], values: [0], pixelXs: [220], jitterOffsets: [0] })
+    const p = placeLabels({ labels: [r] })
+    const box = p.labels[0].box!
+    expect(box.left).toBeGreaterThanOrEqual(220 - 1e-9)
+    expect(box.left).toBeLessThan(220 + 6) // still over its own dot (220 ± 6)
+    // …and at the right edge, inward the other way
+    const [q] = dotLabelRequests({ ...BASE, plotRight: 650, texts: ['100.0%'], values: [100], pixelXs: [650], jitterOffsets: [0] })
+    expect(placeLabels({ labels: [q] }).labels[0].box!.right).toBeLessThanOrEqual(650 + 1e-9)
   })
 
-  /** The box is what the collision test reads; a wrong anchor makes it wrong. */
-  it('derives the box from the anchor — centred labels straddle x, start labels begin at it', () => {
-    const [centred] = placeDotLabels({ ...REPRO, texts: ['66.5'], pixelXs: [300], jitterOffsets: [0] })
-    expect(centred.left).toBeLessThan(300)
-    expect(centred.right).toBeGreaterThan(300)
+  it('keys every label by its row and dot, so two rows never share a key', () => {
+    const a = dotLabelRequests({ ...BASE, row: 7, texts: ['1', '2'], values: [1, 2], pixelXs: [0, 50], jitterOffsets: [0, 0] })
+    const b = dotLabelRequests({ ...BASE, row: 8, texts: ['1', '2'], values: [1, 2], pixelXs: [0, 50], jitterOffsets: [0, 0] })
+    expect(new Set([...a, ...b].map(r => r.key)).size).toBe(4)
+  })
 
-    const jittered = placeDotLabels({
-      ...REPRO, texts: ['a', 'b', 'c'], pixelXs: [300, 300, 300], jitterOffsets: [-10, 0, 10],
-    })
-    expect(jittered[1].left).toBe(jittered[1].x)
+  /** A dot's box is the marker's: 12 × 12 for the 6-px radius the chart draws (measured). */
+  it('boxes each dot as the 12 × 12 marker the chart draws, at its jittered height', () => {
+    const [m] = dotMarks({ ...BASE, pixelXs: [548], jitterOffsets: [5] })
+    expect([m.right - m.left, m.bottom - m.top]).toEqual([12, 12])
+    expect([(m.left + m.right) / 2, (m.top + m.bottom) / 2]).toEqual([548, 73])
   })
 })

@@ -416,6 +416,14 @@ async def lifespan(app: FastAPI):
         # install does a few queries and opens nothing.
         from .services.data_repairs import run_data_repairs
         await asyncio.to_thread(run_data_repairs, SessionLocal)
+        # #1742: the first request's reads, made here and rolled back. A database
+        # damaged where they read started, then failed every request on every launch
+        # (12 of 201 pages, measured) — no dialog, Settings unreachable. Refused now,
+        # as an unreadable database, so the crash dialog can offer the newest backup.
+        from .services.serving_check import check_the_first_request
+        await asyncio.to_thread(
+            check_the_first_request, SessionLocal, Path(_settings_at_start.mm_database_path)
+        )
         _check_production_safety()
     except Exception as exc:
         emit_fatal_startup(exc)
@@ -450,7 +458,7 @@ _startup_settings = get_settings()
 app = FastAPI(
     title="Mixed Measures",
     description="Mixed-methods research analysis platform",
-    version="1.8.1",
+    version="1.9.0",
     lifespan=lifespan,
     docs_url="/docs" if _startup_settings.enable_api_docs else None,
     redoc_url="/redoc" if _startup_settings.enable_api_docs else None,

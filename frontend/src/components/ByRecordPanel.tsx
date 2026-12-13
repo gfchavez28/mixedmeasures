@@ -9,6 +9,7 @@ import { textCodingApi, type Code, type TextCodingResponse, type RecordContext, 
 import type { MagnitudeScale } from '@/lib/magnitude'
 import TextCodingContextMenu from '@/components/TextCodingContextMenu'
 import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
+import { focusIsOnAnotherControl } from '@/lib/keyboard-scope'
 import type { FloatingCoords } from '@/lib/floating-utils'
 import CodeChip from '@/components/qualitative-analysis/CodeChip'
 import { useCoders } from '@/hooks/useCoders'
@@ -124,13 +125,19 @@ export default function ByRecordPanel({
 
   // Card keyboard navigation (arrow keys only — [/] handled by TextCodingView,
   // via useCodeChordShortcuts' extraKeys hatch)
+  // 🔴 #1945 — a `window` listener, so it stands down as By Text's does (`ByTextTable.tsx`'s
+  // note): a key already claimed, and an arrow pressed with focus on another control. Measured
+  // before: ArrowDown on the focused *By Record* tab arrived here and was cancelled
+  // (`defaultPrevented` true after this listener). Focus on `<body>` still reaches the cards.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       const target = e.target as HTMLElement
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
       if (target.closest('[data-panel="codes"]')) return
 
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (focusIsOnAnotherControl(document.activeElement)) return
         e.preventDefault()
         if (recordComments.length === 0) return
         const currentDvId = selectedValueIds[selectedValueIds.length - 1]

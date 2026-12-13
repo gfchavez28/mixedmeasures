@@ -64,9 +64,16 @@ export function CrosswalkEmptyState({
             </Button>
           </div>
         )}
-        {datasetCount < 2 && (
+        {/* #1900 — this said "Import at least two datasets" for both cases, but a
+            group may hold one dataset's columns; only Suggest Groups needs two. */}
+        {datasetCount === 0 && (
           <p className="text-xs text-mm-text-muted italic">
-            Import at least two datasets to start mapping variable groups.
+            Import a dataset to start building variable groups.
+          </p>
+        )}
+        {datasetCount === 1 && (
+          <p className="text-xs text-mm-text-muted italic">
+            Suggest Groups looks across two or more datasets. With one, start a group with New variable group above.
           </p>
         )}
       </div>

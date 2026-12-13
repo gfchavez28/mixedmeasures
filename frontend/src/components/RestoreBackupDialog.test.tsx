@@ -53,6 +53,7 @@ function preview(
   summariesUnavailable = false,
   summaries: RestorePreview['manifest']['project_summaries'] = [],
   warnings: string[] = [],
+  withdrawalWarning: string | null = null,
 ): RestorePreview {
   return {
     manifest: {
@@ -71,8 +72,10 @@ function preview(
       project_summaries: summaries,
       project_summaries_unavailable: summariesUnavailable,
     },
-    warnings,
+    // #1989: the server puts #1936's sentence first among the warnings AND on its own.
+    warnings: withdrawalWarning ? [withdrawalWarning, ...warnings] : warnings,
     recording_count: 3,
+    withdrawal_warning: withdrawalWarning,
   }
 }
 
@@ -97,6 +100,7 @@ const RESULT: RestoreResult = {
   status: 'restored',
   pre_restore_backup: 'pre_restore_20260924_213000.mmbackup',
   pre_restore_taken_at: '2026-09-24T21:30:00+00:00',
+  pre_restore_database_damaged: false,
 }
 
 function deferred<T>() {
@@ -116,6 +120,7 @@ function Harness({
   summariesUnavailable = false,
   summaries = [],
   warnings = [],
+  withdrawalWarning = null,
   onClose,
   onReload,
 }: {
@@ -124,6 +129,7 @@ function Harness({
   summariesUnavailable?: boolean
   summaries?: RestorePreview['manifest']['project_summaries']
   warnings?: string[]
+  withdrawalWarning?: string | null
   onClose: () => void
   onReload: () => void
 }) {
@@ -133,7 +139,7 @@ function Harness({
       <button type="button" onClick={() => setOpen(true)}>reopen</button>
       <RestoreBackupDialog
         source={open ? source : null}
-        preview={open ? preview(videoFiles, summariesUnavailable, summaries, warnings) : null}
+        preview={open ? preview(videoFiles, summariesUnavailable, summaries, warnings, withdrawalWarning) : null}
         onClose={() => {
           onClose()
           setOpen(false)
@@ -150,6 +156,7 @@ function renderDialog(props: {
   summariesUnavailable?: boolean
   summaries?: RestorePreview['manifest']['project_summaries']
   warnings?: string[]
+  withdrawalWarning?: string | null
 } = {}) {
   // `main.tsx`'s mutation default, which toasts "Something went wrong" over any
   // error a mutation does not handle itself.
@@ -354,6 +361,24 @@ describe('RestoreBackupDialog', () => {
     expect(onReload).toHaveBeenCalledTimes(1)
   })
 
+  it('#1741: a damaged database is said to be KEPT, never offered as the way back', async () => {
+    restoreLocal.mockResolvedValue({ ...RESULT, pre_restore_database_damaged: true })
+    renderDialog()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+
+    expect(await screen.findByRole('heading', { name: 'Restore complete' })).toBeInTheDocument()
+    expect(screen.getByText(/was damaged/)).toHaveTextContent(
+      `It was kept as it was, in the “Before a restore” backup from ${formatTakenAt(RESULT.pre_restore_taken_at)}, ` +
+        'so nothing was thrown away, but that backup cannot be restored.',
+    )
+    expect(screen.queryByText(/if you need to go back/)).not.toBeInTheDocument()
+    // The sentence is part of what the focused Reload button says.
+    expect(screen.getByRole('button', { name: 'Reload Mixed Measures' })).toHaveAccessibleDescription(
+      /cannot be restored/,
+    )
+  })
+
   it('#1084 (a) — a reconnect while the outcome shows does not bring the page back online', async () => {
     // TanStack's own `online` listener undid a plain `setOnline(false)`: a Wi-Fi
     // reconnect, or a laptop woken on this screen, ran the paused fetches, the
@@ -384,6 +409,35 @@ describe('RestoreBackupDialog', () => {
     expect(onlineManager.isOnline()).toBe(false)
     act(() => { window.dispatchEvent(new Event('online')) })
     expect(onlineManager.isOnline()).toBe(true)
+  })
+
+  // #1989 — #1936's sentence was said once, before the act; the restore replaces the record
+  // that named them, and after the reload nothing says it. The ux round's preview, verbatim.
+  const E03 =
+    'This backup holds a participant who has since been withdrawn. In Professional Development ' +
+    'Audit — Northgate Health, 2024–26: E-03. Restoring it brings their data back, so withdraw ' +
+    'them again once the restore has finished.'
+
+  it('#1989: "Restore complete" says the withdrawal sentence again, and Reload is described by it', async () => {
+    restoreLocal.mockResolvedValue(RESULT)
+    renderDialog({ withdrawalWarning: E03, warnings: ['Some other warning.'] })
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    await screen.findByRole('heading', { name: 'Restore complete' })
+    const line = screen.getByText(/since been withdrawn/)
+    expect(line).toHaveTextContent(`${E03} Nothing in Mixed Measures will say this after the reload.`)
+    // Only that sentence comes back: the preview's other warnings were about the restore.
+    expect(screen.queryByText(/Some other warning/)).not.toBeInTheDocument()
+    const reload = screen.getByRole('button', { name: 'Reload Mixed Measures' })
+    expect(reload).toHaveAccessibleDescription(/In Professional Development Audit — Northgate Health, 2024–26: E-03\./)
+  })
+
+  it('#1989 control — with no one withdrawn, the restored screen says nothing of the kind', async () => {
+    restoreLocal.mockResolvedValue(RESULT)
+    renderDialog({ warnings: ['Some other warning.'] })
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    await screen.findByRole('heading', { name: 'Restore complete' })
+    expect(screen.queryByText(/withdrawn/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Nothing in Mixed Measures will say this/)).not.toBeInTheDocument()
   })
 
   it('keeps the video notice on screen instead of in a toast before a reload', async () => {

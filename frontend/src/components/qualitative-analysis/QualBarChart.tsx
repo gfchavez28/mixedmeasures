@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   BarChart,
   Bar,
@@ -7,7 +7,6 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
-  LabelList,
   Cell,
   ResponsiveContainer,
 } from 'recharts'
@@ -21,7 +20,10 @@ import type { ChartDataRow } from '@/lib/chart-types'
 import { shapeQualBarData, computeCellValue, codedShareAxis, orderedDrawnCodes, QUAL_GROUP_COLORS } from './qual-chart-data'
 import { UniversalChartNote } from './UniversalChartNote'
 import { ChartFigure } from '@/components/charts/ChartFigure'
-import { barClickRow, barRowLabel } from '@/components/charts/bar-row-label'
+import { barClickRow } from '@/components/charts/bar-row-label'
+import { BarLabelLayer } from '@/components/charts/BarLabelLayer'
+import { HiddenValuesNote } from '@/components/charts/HiddenValuesNote'
+import { groupedBandHeight, horizontalLabelMargin, sameBarLabelLayout, type BarLabelLayout } from '@/lib/bar-label-layout'
 
 interface QualBarChartProps {
   data: SourceFrequenciesResponse
@@ -164,6 +166,28 @@ export default function QualBarChart({
   const isGrouped = !!groupedResult
   const chartData: ChartDataRow[] = isGrouped ? groupedResult.chartData : simpleChartData
 
+  // ── The value labels, laid out by `BarLabelLayer` (Phase 3 step 3, 2026-12-08c) ──
+  // The grouped arm's labels had no fit check at all (`LabelList`), the simple arm's a
+  // `width < 40` guess; a label that does not fit is now hidden and COUNTED under the chart.
+  // The formats are the ones each arm drew: a share to one decimal (a grouped inside label to
+  // none), a count whole.
+  const labelSeries = useMemo(
+    () => (isGrouped
+      ? groupedResult.groupNames.map(gn => chartData.map(r => r[gn] as number | null | undefined))
+      : [simpleChartData.map(d => d.value)]),
+    [isGrouped, groupedResult, chartData, simpleChartData],
+  )
+  const shareDecimals = isGrouped && dataLabels === 'inside' ? 0 : 1
+  const formatValue = (v: number) => (isPercent ? `${(v * 100).toFixed(shareDecimals)}%` : String(v))
+  const [labelLayout, setLabelLayout] = useState<BarLabelLayout | null>(null)
+  const onLabelLayout = useCallback((next: BarLabelLayout) => {
+    setLabelLayout(prev => (sameBarLabelLayout(prev, next) ? prev : next))
+  }, [])
+  // Room on the right for the widest label outside (never less than the 70 px it always had).
+  const rightMargin = dataLabels === 'none' ? 40 : dataLabels === 'inside' ? 70 : horizontalLabelMargin(
+    labelSeries.flat().flatMap(v => (v == null || v === 0 ? [] : [{ value: formatValue(v) }])), dataFontSize, 500, 70,
+  )
+
   const yAxisWidth = useMemo(() => {
     if (chartData.length === 0) return 120
     const longest = Math.max(...chartData.map(d => (d.label as string).length))
@@ -180,7 +204,9 @@ export default function QualBarChart({
   }
 
   const groupCount = isGrouped ? groupedResult.groupNames.length : 1
-  const rowHeight = isGrouped ? Math.max(44, groupCount * 20 + 16) : 32
+  // A grouped row is as tall as its 18-px bars and their gaps need (`groupedBandHeight`; past six
+  // groups `groups × 20 + 16` was not, and recharts squeezed them).
+  const rowHeight = isGrouped ? Math.max(44, groupedBandHeight(groupCount, 18)) : 32
   const chartHeight = Math.max(300, chartData.length * rowHeight + 60)
 
   return (
@@ -189,7 +215,7 @@ export default function QualBarChart({
         <BarChart
           layout="vertical"
           data={chartData}
-          margin={{ top: 4, right: dataLabels !== 'none' ? 70 : 40, bottom: 4, left: 0 }}
+          margin={{ top: 4, right: rightMargin, bottom: 4, left: 0 }}
         >
           <CartesianGrid stroke={chartTheme.grid} horizontal={false} />
           <XAxis
@@ -253,32 +279,7 @@ export default function QualBarChart({
                     const codeId = barClickRow<ChartDataRow>(clicked)?._codeId as number | undefined
                     if (codeId != null) onCodeClick(codeId)
                   }}
-                >
-                  {dataLabels === 'inside' && (
-                    <LabelList
-                      dataKey={gn}
-                      position="center"
-                      style={{ fontSize: dataFontSize, fill: '#fff', fontWeight: 500 }}
-                      formatter={(v: unknown) => {
-                        const n = Number(v)
-                        if (!n) return ''
-                        return isPercent ? `${(n * 100).toFixed(0)}%` : String(n)
-                      }}
-                    />
-                  )}
-                  {dataLabels === 'outside' && (
-                    <LabelList
-                      dataKey={gn}
-                      position="right"
-                      style={{ fontSize: dataFontSize, fill: chartTheme.text, fontWeight: 500 }}
-                      formatter={(v: unknown) => {
-                        const n = Number(v)
-                        if (!n) return ''
-                        return isPercent ? `${(n * 100).toFixed(1)}%` : String(n)
-                      }}
-                    />
-                  )}
-                </Bar>
+                />
               ))}
             </>
           ) : (
@@ -294,52 +295,31 @@ export default function QualBarChart({
                 const codeId = barClickRow<(typeof simpleChartData)[number]>(clicked)?._codeId
                 if (codeId != null) onCodeClick(codeId)
               }}
-              // #504/#1314: the label reads its own row (bar-row-label.ts). An unused code draws
-              // no bar, so recharts calls this for none.
-              label={dataLabels === 'none' ? false : barRowLabel<(typeof simpleChartData)[number]>((entry, { x, y, width, height }) => {
-                const barEnd = x + width
-                const cy = y + height / 2
-                const displayValue = isPercent
-                  ? `${(entry.value * 100).toFixed(1)}%`
-                  : String(entry.count)
-
-                if (dataLabels === 'inside') {
-                  if (width < 40) return null
-                  return (
-                    <text
-                      x={barEnd - 6}
-                      y={cy + 4}
-                      textAnchor="end"
-                      fill="#fff"
-                      style={{ fontSize: dataFontSize, fontWeight: 500 }}
-                      aria-hidden="true"
-                    >
-                      {displayValue}
-                    </text>
-                  )
-                }
-
-                // outside
-                return (
-                  <text
-                    x={barEnd + 4}
-                    y={cy + 4}
-                    fill={chartTheme.text}
-                    style={{ fontSize: dataFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {displayValue}
-                  </text>
-                )
-              })}
             >
               {simpleChartData.map((entry, i) => (
                 <Cell key={i} fill={entry._color} />
               ))}
             </Bar>
           )}
+          {/* Every value label at once (Phase 3 step 3, 2026-12-08c) — read from the rows by
+              position, never recharts' label index (#504/#1314). An unused code draws no bar
+              and no label. */}
+          <BarLabelLayer
+            bars="horizontal"
+            categories={chartData.map(d => String(d.label))}
+            series={labelSeries}
+            barSize={isGrouped ? 18 : 20}
+            mode={dataLabels === 'none' ? 'none' : dataLabels === 'inside' ? 'inside' : 'outside'}
+            fontSize={dataFontSize}
+            fontWeight={500}
+            color={chartTheme.text}
+            insideFill={(s, i) => (isGrouped ? QUAL_GROUP_COLORS[s % QUAL_GROUP_COLORS.length] : simpleChartData[i]._color)}
+            format={formatValue}
+            onLayout={onLabelLayout}
+          />
         </BarChart>
       </ResponsiveContainer>
+      {labelLayout && <HiddenValuesNote shown={labelLayout.shown} total={labelLayout.total} />}
       <UniversalChartNote leftOut={axis.leftOut} />
     </ChartFigure>
   )

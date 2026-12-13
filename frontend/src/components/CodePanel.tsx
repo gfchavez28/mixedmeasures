@@ -4,6 +4,7 @@ import { SELECTED_TINT } from '@/lib/selection'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, Plus, Ellipsis, Pencil, Check, X, Power, PowerOff, StickyNote, FolderInput, ChevronLeft, Gauge } from 'lucide-react'
 import MagnitudeScaleDialog from '@/components/MagnitudeScaleDialog'
+import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
 import { type Code, codesApi, categoriesApi, retryUnanswered } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -958,6 +959,8 @@ function CodeItem({
         </PopoverContent>
       </Popover>
       <span className={cn("text-sm truncate flex-1 min-w-0", state !== 'none' && 'font-medium')}>{code.name}</span>
+      {/* #1947: a scaled code says so in the list, not only on its chip */}
+      <MagnitudeScaleMarker scale={code.magnitude_scale} />
       {shortcutLabel && (
         <span className="text-xs text-mm-text-secondary font-mono shrink-0">{shortcutLabel}</span>
       )}

@@ -109,7 +109,7 @@ export default function QualChartRouter({
   }
 
   if (kind === 'comparison_bar') {
-    return comparison ? <QualComparisonBar data={comparison} colorPalette={params.comparisonPalette} /> : null
+    return comparison ? <QualComparisonBar data={comparison} colorPalette={params.comparisonPalette} patterns={params.comparisonPatterns} /> : null
   }
 
   if (!data) return null

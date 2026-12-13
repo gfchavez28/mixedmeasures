@@ -1,5 +1,5 @@
 import { useMemo, useCallback } from 'react'
-import type { ChartType, SortOrder } from '@/lib/chart-data'
+import { toPatternMode, type ChartType, type PatternMode, type SortOrder } from '@/lib/chart-data'
 import { useComposableSearchParams } from '@/hooks/useComposableSearchParams'
 import { parseIntParam } from '@/lib/utils'
 import { toComparisonChartType, type ComparisonChartType } from '@/lib/comparison-chart-types'
@@ -81,6 +81,8 @@ export function useAnalysisUrlState() {
   const excludeGroupsRaw = searchParams.get('excludeGroups') || ''
   const excludeGroups = useMemo(() => excludeGroupsRaw ? excludeGroupsRaw.split(',').filter(Boolean) : [], [excludeGroupsRaw])
   const rcPalette = searchParams.get('rcPalette') || 'default'
+  // The *Patterns* option beside it (2026-12-08); absent or unknown is Off.
+  const rcPatterns: PatternMode = toPatternMode(searchParams.get('rcPatterns'))
 
   // ── Data Quality tab URL state ───────────────────────────────────────────
   const dqView = (searchParams.get('dqView') || 'summary') as 'summary' | 'bar' | 'patterns'
@@ -185,7 +187,7 @@ export function useAnalysisUrlState() {
     rcView, corrType, sigLevelsRaw, sigLevels, bonferroniOn,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
     // Comparison state
-    compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette,
+    compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette, rcPatterns,
     // Data Quality state
     dqView, dqIncludeNA, dqIncludeEmpty, dqSort,
     // Palette

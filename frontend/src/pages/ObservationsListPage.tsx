@@ -179,7 +179,9 @@ export default function ObservationsListPage() {
               <p className="text-sm text-mm-text-muted mb-6 max-w-lg mx-auto">
                 {SOURCE_KIND_ONE_LINER}
               </p>
-              <Button asChild>
+              {/* #1902 (a) — the Observations teal, as the toolbar's Import is,
+                  never the default green another section owns. */}
+              <Button asChild className="bg-mm-teal-fill text-mm-on-fill hover:bg-mm-teal-fill hover:opacity-90">
                 <Link to={`/projects/${projectId}/observations/import`}>
                   <FileInput className="w-4 h-4 mr-2" aria-hidden />
                   Import an observation

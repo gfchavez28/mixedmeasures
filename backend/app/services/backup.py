@@ -8,6 +8,7 @@ encryption is enabled), so backups work in both plaintext and encrypted modes.
 """
 
 import errno
+import gc
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
 from ..database import (
+    UNREADABLE_NOT_A_DATABASE,
     DatabaseBusyError,  # noqa: F401 — re-exported: every backup caller handles it
     classify_revision,
     database_file_revision,
@@ -46,18 +48,20 @@ from .archive_safety import (
 )
 from .media_storage import parse_media_owner_segment
 from .restore_gate import RestoreRefused
+from .tombstones import PARTICIPANT, Tombstones
 from ..schemas.backup import (
     BackupCheckFailure,
     BackupInfo,
     BackupManifest,
     BackupStatus,
+    PreRestoreBackupInfo,
     ProjectBackupSummary,
     RestorePreview,
 )
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.9.0"
 MANIFEST_FORMAT_VERSION = 1
 STALE_HOURS = 24
 #: How far ahead of this clock a backup's MODIFICATION time may read and still count
@@ -75,6 +79,7 @@ class RestoreError(RuntimeError):
 
     def __init__(
         self, message: str, pre_restore_filename: str, *, pre_restore_taken_at: str | None = None,
+        database_damaged: bool = False,
     ):
         super().__init__(message)
         self.pre_restore_filename = pre_restore_filename
@@ -82,6 +87,9 @@ class RestoreError(RuntimeError):
         #: it the way Backup history does — never by a filename whose digits are UTC
         #: and disagree with every row by the zone offset (#1140).
         self.pre_restore_taken_at = pre_restore_taken_at
+        #: #1741: that backup holds a database that had already failed its check, so it
+        #: is NOT a way back — the router must not send the researcher to restore it.
+        self.database_damaged = database_damaged
 
 
 class RestoreNotStarted(RuntimeError):
@@ -104,10 +112,21 @@ class RestoreNotStarted(RuntimeError):
 
     def __init__(
         self, message: str, pre_restore_filename: str | None = None, *, status_code: int = 500,
+        unusable_reason: str | None = None, stop_sentence: str | None = None,
     ):
         super().__init__(message)
         self.pre_restore_filename = pre_restore_filename
         self.status_code = status_code
+        #: #1958: why THIS BACKUP cannot be restored (one clause) when that is what stopped
+        #: it — damaged, unreadable by this version, its data not upgradable; `None` when
+        #: the stop was not the backup's (a full disk, another program, the copy of the
+        #: current data). The crash dialog's restore, which chooses the backup itself,
+        #: skips such a backup on its next try rather than choosing it again.
+        self.unusable_reason = unusable_reason
+        #: The sentence WITHOUT `_SAVED_FIRST`'s clause, for a door that says where the
+        #: copy of the current data is in its own words (#1958: the crash dialog, where
+        #: Backup history cannot be opened).
+        self.stop_sentence = message if stop_sentence is None else stop_sentence
 
 
 class BackupDamaged(ValueError):
@@ -174,8 +193,9 @@ def damaged_database_way_back(backup_dir: Path) -> str:
     backup writes nothing, so a folder can hold the record and no backup at all;
     "your earlier backups are kept" was then false (found by the 2026-11-21 review).
     Restoring is not refused by the check — the "Before a restore" backup is not
-    checked (`CHECKED_BACKUP_TYPES`) — though on an encrypted install it can still
-    fail to be taken of a damaged database (#1741)."""
+    checked (`CHECKED_BACKUP_TYPES`) — and since #1741 not by the damage either: on
+    an encrypted install a damaged database cannot be COPIED, so the restore keeps
+    its file as it was instead (`create_backup(damaged_database=…)`)."""
     if backup_dir.is_dir() and backup_files(backup_dir):
         return (
             "Your earlier backups are kept. Restore the newest one from Backup history "
@@ -192,6 +212,137 @@ def damaged_database_way_back(backup_dir: Path) -> str:
 #: swapped the database (the restored one passed `integrity_check` on the way in).
 BACKUP_CHECK_FAILURE_NAME = ".backup-check-failed.json"
 
+
+#: #1741: what the preview says of a "Before a restore" backup that kept a damaged
+#: database as its file (`BackupManifest.database_damaged`), and the clause a
+#: restore's own sentence carries for it.
+KEPT_DAMAGED_DATABASE_PREVIEW = (
+    "This backup cannot be restored: it holds a database that was already damaged when "
+    "the backup was taken. It was kept so that nothing was thrown away."
+)
+KEPT_DAMAGED_DATABASE_REASON = "it holds a database that was already damaged when it was taken"
+
+#: #1742 (its second half): the same, for a database that could not be opened AT ALL —
+#: SQLite's "file is not a database" (`BackupManifest.database_unopened`). That is
+#: damage at the start of the file, OR a database another installation made (its own
+#: key would open it), OR not a database; the driver cannot tell these apart, so the
+#: words name both rather than call it damaged. Reached through the crash dialog's
+#: *Restore the newest backup*, the one door a database that will not open can take.
+KEPT_UNOPENED_DATABASE_PREVIEW = (
+    "This backup cannot be restored: the database it holds could not be read when the "
+    "backup was taken — it was damaged, or made by another installation. It was kept so "
+    "that nothing was thrown away."
+)
+KEPT_UNOPENED_DATABASE_REASON = (
+    "it holds a database that could not be read when it was taken"
+)
+
+
+# ── #1936: a backup that holds someone withdrawn since ──────────────────────────
+#
+# Any backup taken before a withdrawal holds that person's data, and a restore replaces
+# the database the withdrawal record lives in, so after it nothing in the app says who
+# to withdraw again. The preview asks the BACKUP's own participants, one by one, the
+# record's one predicate (`Tombstones.withdrawn_participant`, as a merge does), so it
+# says so only when a restore would bring someone back — never from the folder's
+# "Before a withdrawal" backups, which can be deleted by hand, outlive a withdrawal that
+# failed, and say nothing about what a backup holds. Its IDs are named (never a display
+# name), because the researcher must know whom to withdraw again: the merge's refusal
+# names people by ID for the same reason. The crash dialog's door cannot ask this (its
+# database will not open) and keeps its own comparison (`startup_restore.py`).
+
+
+class _WithdrawalsUnread:
+    """`validate_backup(withdrawals=WITHDRAWALS_UNREAD)`: this installation's record of
+    withdrawals could not be read, so the preview says it could not check."""
+
+    def __repr__(self) -> str:
+        return "WITHDRAWALS_UNREAD"
+
+
+WITHDRAWALS_UNREAD = _WithdrawalsUnread()
+
+#: The most IDs the warning names before it counts the rest.
+MAX_WITHDRAWN_NAMED = 20
+
+WITHDRAWN_NOT_CHECKED_WARNING = (
+    "Whether this backup holds anyone who has since been withdrawn could not be checked. "
+    "If it does, restoring it brings their data back, so withdraw them again once the "
+    "restore has finished."
+)
+
+
+def withdrawn_in_backup_warning(held: list[tuple[str, str]]) -> str:
+    """The preview's sentence for the participants a backup holds whom the record calls
+    withdrawn, given as (project name, ID) in the backup's own order."""
+    n = len(held)
+    named: dict[str, list[str]] = {}
+    for project, identifier in held[:MAX_WITHDRAWN_NAMED]:
+        named.setdefault(project, []).append(identifier)
+    listed = " ".join(f"In {project}: {', '.join(ids)}." for project, ids in named.items())
+    rest = n - min(n, MAX_WITHDRAWN_NAMED)
+    if rest:
+        listed += f" {rest} more {'is' if rest == 1 else 'are'} not listed here."
+    who = ("a participant who has" if n == 1 else f"{n} participants who have")
+    return (
+        f"This backup holds {who} since been withdrawn. {listed} Restoring it brings their "
+        "data back, so withdraw them again once the restore has finished."
+    )
+
+
+def _withdrawn_people_held(
+    db_file: Path, by_project: dict[str, Tombstones],
+) -> list[tuple[str, str]] | None:
+    """The participants this backup's database holds whom the record calls withdrawn, as
+    (project name, ID) — or None when the backup records no project identity (a backup
+    from before identities were recorded, whose projects cannot be told apart)."""
+    conn = open_raw_connection(db_file)
+    try:
+        project_columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+        if "project_uuid" not in project_columns:
+            return None
+        participant_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(participants)")
+        }
+        # A backup from before participants carried a uuid is asked by ID alone.
+        uuid_column = "pt.uuid" if "uuid" in participant_columns else "NULL"
+        rows = conn.execute(
+            f"SELECT pr.project_uuid, pr.name, {uuid_column}, pt.identifier "
+            "FROM participants pt JOIN projects pr ON pr.id = pt.project_id "
+            "ORDER BY pr.name, pt.id"
+        ).fetchall()
+    finally:
+        conn.close()
+    held = []
+    for project_uuid, project_name, participant_uuid, identifier in rows:
+        record = by_project.get(project_uuid)
+        if record is not None and record.withdrawn_participant(participant_uuid, identifier):
+            held.append((project_name, identifier))
+    return held
+
+
+def _withdrawal_warning(
+    db_file: Path, withdrawals: "dict[str, Tombstones] | _WithdrawalsUnread",
+) -> str | None:
+    """#1936's warning for the preview, or None when the backup holds no one withdrawn."""
+    if withdrawals is WITHDRAWALS_UNREAD:
+        return WITHDRAWN_NOT_CHECKED_WARNING
+    if not any(t.identifier_hashes or t.uuids.get(PARTICIPANT) for t in withdrawals.values()):
+        return None  # nobody has been withdrawn on this installation
+    try:
+        held = _withdrawn_people_held(db_file, withdrawals)
+    except Exception:  # noqa: BLE001 — a backup we cannot ask is said, never passed
+        logger.warning("Could not check a backup for withdrawn participants", exc_info=True)
+        held = None
+    if held is None:
+        return WITHDRAWN_NOT_CHECKED_WARNING
+    return withdrawn_in_backup_warning(held) if held else None
+
+
+def database_was_unopened(problem: str | None) -> bool:
+    """Was SQLite's problem with a database that it could not be opened at all?
+    (`check_snapshot`'s answer; the driver's words, #953's `UNREADABLE_NOT_A_DATABASE`.)"""
+    return problem is not None and UNREADABLE_NOT_A_DATABASE in problem
 
 #: The clause a restore that stopped AFTER writing its pre-restore backup ends with.
 _SAVED_FIRST = (
@@ -221,8 +372,11 @@ def _not_started(
     """
     copy = _SAVED_FIRST if pre_restore_filename else ""
 
-    def stop(message: str, status: int) -> RestoreNotStarted:
-        return RestoreNotStarted(message + copy, pre_restore_filename, status_code=status)
+    def stop(message: str, status: int, unusable: str | None = None) -> RestoreNotStarted:
+        return RestoreNotStarted(
+            message + copy, pre_restore_filename, status_code=status,
+            unusable_reason=unusable, stop_sentence=message,
+        )
 
     if isinstance(e, BackupGone):
         return stop(
@@ -231,12 +385,13 @@ def _not_started(
             "was previewed. Nothing was changed.", 404,
         )
     if isinstance(e, BackupVersionRefused):
-        return stop(str(e), 400)
+        return stop(str(e), 400, "this version of Mixed Measures cannot read its data")
     if isinstance(e, BackupUpgradeFailed):
         return stop(
             "The restore did not start: this backup's data could not be upgraded to this "
             "version of Mixed Measures" + (f" ({e.detail})" if e.detail else "")
             + ". Nothing was changed.", 500,
+            "its data could not be upgraded to this version of Mixed Measures",
         )
     damaged = isinstance(e, BackupDamaged) or isinstance(e, _ARCHIVE_DAMAGE)
     reason = e.reason if isinstance(e, BackupDamaged) else "part of it is damaged"
@@ -245,13 +400,13 @@ def _not_started(
             f"The restore did not start: this backup could not be read ({reason}). "
             "Nothing was changed. If it could be previewed a moment ago, the file has been "
             "changed or damaged since — choose it again to check, or restore a different "
-            "backup.", 400,
+            "backup.", 400, reason,
         )
     if damaged:
         return stop(
             f"The restore stopped before replacing anything: this backup could not be "
             f"unpacked ({reason}). Nothing was changed. The backup file is damaged — "
-            "restore a different backup.", 400,
+            "restore a different backup.", 400, reason,
         )
     if _is_enospc(e):
         what = {
@@ -276,13 +431,39 @@ def _not_started(
             "The restore stopped before replacing anything: the database file could not "
             f"be replaced ({e}). Nothing was changed.", 500,
         )
+    # A ValueError here is the backup's own (its 400: "a backup that cannot be read" —
+    # an unsafe member, a manifest that names what is not there); anything else is not
+    # known to be, so it does not mark the backup unusable (#1958).
+    cause = str(e).rstrip(".") or type(e).__name__
+    unusable = cause if isinstance(e, ValueError) else None
     if phase == "check":
-        cause = str(e).rstrip(".") or type(e).__name__
         return stop(f"The restore did not start ({cause}). Nothing was changed.", 400
-                    if isinstance(e, ValueError) else 500)
+                    if isinstance(e, ValueError) else 500, unusable)
     return stop(
         f"The restore stopped before replacing anything: the backup could not be unpacked "
-        f"({e}). Nothing was changed.", 400 if isinstance(e, ValueError) else 500,
+        f"({e}). Nothing was changed.", 400 if isinstance(e, ValueError) else 500, unusable,
+    )
+
+
+def _pre_restore_backup_not_made(e: BaseException) -> RestoreNotStarted:
+    """The refusal when the "Before a restore" backup could not be written.
+
+    Only a full disk is told to free space (507). Every failure used to end "Free
+    some disk space, then try again" — on an encrypted install that was the answer
+    to a DAMAGED database (#1741), where space was never the problem; damage is now
+    kept rather than refused, and what remains is said as what it is.
+    """
+    if _is_enospc(e):
+        return RestoreNotStarted(
+            "The restore did not start: the copy of your current data that a restore saves "
+            "first could not be made, because there is not enough free disk space. Nothing "
+            "was changed. Free some disk space, then try again.",
+            status_code=507,
+        )
+    return RestoreNotStarted(
+        "The restore did not start: the copy of your current data that a restore saves "
+        f"first could not be made ({e}). Nothing was changed.",
+        status_code=500,
     )
 
 
@@ -755,6 +936,9 @@ VALID_BACKUP_TYPES = {"manual", "auto", "shutdown", "pre_restore", "pre_withdraw
 #: `pre_withdrawal` IS checked: a failed one stops the withdrawal, as every failed
 #: backup there already does. A new type must be put on one side or the other
 #: (`test_backup_check_1738.py` derives the population from `VALID_BACKUP_TYPES`).
+#: #1741: and where damage stops the COPY itself (an encrypted page that fails its
+#: HMAC), the restore keeps the damaged FILE as its undo point —
+#: `create_backup(damaged_database=…)`, `pre_restore` only.
 CHECKED_BACKUP_TYPES = frozenset({"manual", "auto", "shutdown", "pre_withdrawal"})
 UNCHECKED_BACKUP_TYPES = frozenset({"pre_restore"})
 
@@ -1064,6 +1248,44 @@ def check_snapshot(db_file: Path) -> str | None:
     return None
 
 
+def _copy_damaged_database_file(db_path: Path, dest: Path) -> None:
+    """Copy a DAMAGED live database as its file, with its `-wal` (#1741) — the one
+    exception to `backup-and-restore.md` §1b, and only for a restore's own backup.
+
+    Why it is needed: on an encrypted install a page that fails its HMAC stops
+    SQLite's backup API (`SQL logic error`), so no snapshot can be taken, and the
+    restore — the way out the app names for a damaged database — was refused with
+    "free some disk space". MEASURED 2026-12-09 on a scratch encrypted install, one
+    damaged page at a time through the real restore door: 172 of 199 pages refused
+    that way, and the restore worked only when the damage was on the last page.
+
+    Why §1b's two reasons do not hold HERE — the caller is the restore, inside its
+    exclusive gate, after the pool's dispose (same measurement, 173 restores):
+    - **#1044 (closing a descriptor drops the process's locks):** this process held
+      no descriptor and no lock on the live file at that moment, so a close drops
+      nothing — EXCEPT a connection from a request that failed with a 500 on the
+      damaged file, which the pool's dispose cannot reach: it stays open until the
+      cycle collector runs (measured on two pages; gone after `gc.collect()`). So the
+      collection runs first.
+    - **#1025 (commits left in the `-wal`):** no `-wal` existed then (the dispose's
+      last close checkpointed it); one that does is copied beside the file anyway.
+
+    The copy is never restorable by this app — its preview refuses a damaged
+    database — so it is kept so that nothing is thrown away, not as a way back.
+    A failure removes what was copied and propagates.
+    """
+    gc.collect()
+    try:
+        shutil.copyfile(db_path, dest)
+        wal = Path(f"{db_path}-wal")
+        if wal.exists():
+            shutil.copyfile(wal, Path(f"{dest}-wal"))
+    except BaseException:
+        for leftover in (dest, Path(f"{dest}-wal")):
+            leftover.unlink(missing_ok=True)
+        raise
+
+
 def _record_check_failure(backup_dir: Path, backup_type: str, at: datetime, detail: str) -> None:
     """Write the folder's record of a refused backup (`BACKUP_CHECK_FAILURE_NAME`).
     Staged and renamed, so a reader never meets half a file. Never raises: the
@@ -1139,6 +1361,7 @@ def create_backup(
     include_video: bool = True,
     *,
     busy_wait_seconds: float = BACKUP_BUSY_WAIT_SECONDS,
+    damaged_database: str | None = None,
 ) -> BackupInfo:
     """Create a .mmbackup ZIP containing the database and documents.
 
@@ -1164,10 +1387,22 @@ def create_backup(
     backup that passes removes the record. `pre_restore` is not checked (see
     `CHECKED_BACKUP_TYPES`).
 
+    `damaged_database` (#1741) — the restore's ONE exception to "never copy the live
+    database as a file" (`backup-and-restore.md` §1b): SQLite's problem with the live
+    database, which a restore passes when its normal "Before a restore" copy failed
+    and the live file then failed its check. The database member is then the FILE as
+    it was (`_copy_damaged_database_file`), the manifest says so (`database_damaged`),
+    and the preview refuses to restore it. `pre_restore` only.
+
     Returns BackupInfo on success. Raises on failure.
     """
     if backup_type not in VALID_BACKUP_TYPES:
         raise ValueError(f"Invalid backup type: {backup_type}")
+    if damaged_database is not None and backup_type != "pre_restore":
+        raise ValueError(
+            "Only a restore's own backup may keep a damaged database as its file "
+            f"(not {backup_type!r})"
+        )
 
     if not db_path.exists() or db_path.stat().st_size == 0:
         raise FileNotFoundError("No database found to back up")
@@ -1227,7 +1462,10 @@ def create_backup(
     try:
         checked = backup_type in CHECKED_BACKUP_TYPES
         try:
-            snapshot_database_file(db_path, tmp_db, busy_wait_seconds=busy_wait_seconds)
+            if damaged_database is not None:
+                _copy_damaged_database_file(db_path, tmp_db)
+            else:
+                snapshot_database_file(db_path, tmp_db, busy_wait_seconds=busy_wait_seconds)
         except DatabaseBusyError:
             raise
         except Exception:
@@ -1260,6 +1498,21 @@ def create_backup(
                 )
                 _record_check_failure(backup_dir, backup_type, taken_utc, problem)
                 raise DatabaseDamagedError(problem)
+        # 🔴 #1959: a restore's own backup is never REFUSED by the check (§11: it is the
+        # way out of a damaged database), but nothing may then call a damaged copy the way
+        # back. `damaged_database` is set only when the COPY failed (#1741, an encrypted
+        # install); on a plaintext one SQLite's backup API copies damaged pages as they
+        # are, the copy succeeds, and three screens named as the way back a backup its own
+        # preview refuses. So the staged copy is checked here too — only to SAY so: the
+        # manifest and the returned info carry it, and nothing is refused or recorded.
+        kept_problem = damaged_database
+        if backup_type == "pre_restore" and damaged_database is None:
+            kept_problem = check_snapshot(tmp_db)
+            if kept_problem is not None:
+                logger.error(
+                    "The pre-restore backup's copy of the database failed its integrity "
+                    "check (%s); it is kept, and marked as no way back", kept_problem,
+                )
         db_size = tmp_db.stat().st_size
 
         # Count documents
@@ -1295,8 +1548,10 @@ def create_backup(
                     media_files.append((arcname, file_path))
                     media_count += 1
 
-        # Build manifest
-        project_summaries = _read_project_summaries(tmp_db)
+        # Build manifest. A damaged database's project list is not read (#1741): the
+        # read could fail as the copy did, and opening the kept file would also replay
+        # its `-wal` into it — the file must stay exactly as it was.
+        project_summaries = None if damaged_database is not None else _read_project_summaries(tmp_db)
         manifest = BackupManifest(
             format_version=MANIFEST_FORMAT_VERSION,
             app_version=APP_VERSION,
@@ -1309,6 +1564,8 @@ def create_backup(
             video_files_excluded=video_excluded_count,
             project_summaries=project_summaries or [],
             project_summaries_unavailable=project_summaries is None,
+            database_damaged=kept_problem is not None,
+            database_unopened=database_was_unopened(kept_problem),
         )
 
         # Write the ZIP in staging, then rename it into place, so a file CARRYING A
@@ -1327,6 +1584,11 @@ def create_backup(
         ) as zf:
             zf.writestr("manifest.json", json.dumps(manifest.model_dump(), indent=2))
             zf.write(str(tmp_db), "database.db")
+            kept_wal = Path(f"{tmp_db}-wal")
+            if damaged_database is not None and kept_wal.exists():
+                # #1741: commits not yet checkpointed live here (#1025). No restore
+                # reads this member; it is kept for whoever tries to recover the data.
+                zf.write(str(kept_wal), "database.db-wal")
             for arcname, file_path in doc_files:
                 zf.write(str(file_path), arcname)
             for arcname, file_path in media_files:
@@ -1343,6 +1605,17 @@ def create_backup(
         size = backup_path.stat().st_size
         logger.info("Backup created: %s (%d bytes)", backup_filename, size)
 
+        if backup_type == "pre_restore":
+            # #1959: the restore's screens read the damage from here, whichever way the
+            # copy was made (`restore_from_backup`).
+            return PreRestoreBackupInfo(
+                filename=backup_filename,
+                created_at=manifest.created_at,
+                size_bytes=size,
+                backup_type=backup_type,
+                database_damaged=manifest.database_damaged,
+                database_unopened=manifest.database_unopened,
+            )
         return BackupInfo(
             filename=backup_filename,
             created_at=manifest.created_at,
@@ -1366,6 +1639,7 @@ def validate_backup(
     *,
     expansion_limit: int | None = MAX_ARCHIVE_EXPANDED_BYTES,
     free_bytes: int | None = None,
+    withdrawals: "dict[str, Tombstones] | _WithdrawalsUnread | None" = None,
 ) -> RestorePreview:
     """Validate a .mmbackup ZIP and return a restore preview.
 
@@ -1383,6 +1657,13 @@ def validate_backup(
     declares more than that, the preview says so (a warning, never a refusal: the
     figure is the archive's own claim, and a restore that runs out stops before it
     replaces anything).
+
+    `withdrawals` (#1936): this installation's record of withdrawals, by project
+    identity (`tombstones.load_every_project`), or `WITHDRAWALS_UNREAD`. Given, the
+    preview names — FIRST among its warnings — every participant the backup holds whom
+    the record calls withdrawn, or says it could not check. Backup history's two doors
+    pass it; the crash dialog's cannot (its database will not open) and the restore's
+    own re-check has no reader for the words, so both leave it `None`.
     """
     if not zip_path.exists():
         raise BackupGone("Backup file not found")
@@ -1460,6 +1741,15 @@ def validate_backup(
                     "its manifest.json could not be read",
                 ) from e
 
+            # #1741: a restore's backup of a database that had already failed its
+            # check. The integrity probe below would refuse it too, as "corrupted";
+            # this says what it is, and why it exists. #1742: one that could not be
+            # opened at all is not called damaged — it may be another installation's.
+            if manifest.database_unopened:
+                raise BackupDamaged(KEPT_UNOPENED_DATABASE_PREVIEW, KEPT_UNOPENED_DATABASE_REASON)
+            if manifest.database_damaged:
+                raise BackupDamaged(KEPT_DAMAGED_DATABASE_PREVIEW, KEPT_DAMAGED_DATABASE_REASON)
+
             warnings: list[str] = []
             if free_bytes is not None and expanded > free_bytes:
                 warnings.append(
@@ -1520,11 +1810,20 @@ def validate_backup(
                         f"version ({APP_VERSION}) as it is restored; the backup file "
                         "itself is not changed."
                     )
+                # #1936: asked of the backup's database as it is (an older one is
+                # upgraded only at restore), and said first — it is about a person.
+                # #1989: and returned on its own, for the screen after the restore.
+                withdrawal_note = None
+                if withdrawals is not None:
+                    withdrawal_note = _withdrawal_warning(probe_db, withdrawals)
+                    if withdrawal_note is not None:
+                        warnings.insert(0, withdrawal_note)
             finally:
                 shutil.rmtree(probe_dir, ignore_errors=True)
 
             return RestorePreview(
                 manifest=manifest, warnings=warnings, recording_count=_recording_count(names),
+                withdrawal_warning=withdrawal_note,
             )
     except _ARCHIVE_DAMAGE as e:
         raise BackupDamaged(
@@ -1562,11 +1861,13 @@ def restore_from_backup(
     backup_dir: Path,
     *,
     expansion_limit: int | None = MAX_ARCHIVE_EXPANDED_BYTES,
-) -> BackupInfo:
+) -> PreRestoreBackupInfo:
     """Restore from a .mmbackup ZIP.
 
     Creates a pre-restore safety backup first, then replaces the DB,
-    documents, and media. Returns the pre-restore backup info.
+    documents, and media. Returns the pre-restore backup info — with
+    `database_damaged` set when the live database had failed its check and that
+    backup holds its file as it was (#1741): kept, but not a way back.
 
     Failure-safety shape (#550): the WHOLE payload is extracted to staging
     before anything is mutated, and every stage is a SIBLING of what it replaces
@@ -1640,7 +1941,7 @@ def _restore_holding_the_lock(
     backup_dir: Path,
     *,
     expansion_limit: int | None,
-) -> BackupInfo:
+) -> PreRestoreBackupInfo:
     """`restore_from_backup`'s body, run while the restore lock is held (or cannot be).
 
     🔴 **#1140: every failure before the swap is `RestoreNotStarted`, whatever its
@@ -1661,23 +1962,42 @@ def _restore_holding_the_lock(
     # Create pre-restore safety backup (includes media files).
     # Busy and missing keep their own meanings at the router; anything else here is
     # a backup that could not be WRITTEN, before the restore touched anything.
+    damaged: str | None = None
     try:
-        pre_restore_info = create_backup(db_path, docs_dir, media_dir, backup_dir, "pre_restore")
+        info = create_backup(db_path, docs_dir, media_dir, backup_dir, "pre_restore")
     except (DatabaseBusyError, FileNotFoundError):
         raise
     except Exception as e:
-        logger.error("Restore not started: the pre-restore backup failed: %s", e)
-        cause = (
-            "there is not enough free disk space"
-            if _is_enospc(e)
-            else f"it could not be written ({e})"
+        # 🔴 #1741: on an encrypted install a damaged page stops the COPY itself, so a
+        # restore of a damaged database — the way out the app names for one — was
+        # refused here with "free some disk space" (172 of 199 pages, measured). So
+        # a failed copy asks the LIVE file, as `create_backup` does for the checked
+        # types (#1738): damage means its file is kept as it was, and the restore
+        # goes ahead. A full disk is not asked about: the file copy would fail too.
+        damaged = None if _is_enospc(e) else check_snapshot(db_path)
+        if damaged is None:
+            logger.error("Restore not started: the pre-restore backup failed: %s", e)
+            raise _pre_restore_backup_not_made(e) from e
+        logger.error(
+            "The pre-restore backup could not copy the database, which failed its "
+            "check (%s); keeping its file as it is instead", damaged,
         )
-        raise RestoreNotStarted(
-            "The restore did not start: the copy of your current data that a restore "
-            f"saves first could not be made, because {cause}. Nothing was changed. "
-            "Free some disk space, then try again.",
-            status_code=507 if _is_enospc(e) else 500,
-        ) from e
+        try:
+            info = create_backup(
+                db_path, docs_dir, media_dir, backup_dir, "pre_restore",
+                damaged_database=damaged,
+            )
+        except Exception as kept_error:
+            logger.error(
+                "Restore not started: the damaged database's file could not be kept: %s",
+                kept_error,
+            )
+            raise _pre_restore_backup_not_made(kept_error) from kept_error
+    # #1959: `create_backup` says whether the database it kept is damaged — from the
+    # failed copy (#1741, above) OR from its check of a copy that succeeded (a plaintext
+    # install copies damaged pages as they are). This used to read `damaged` alone.
+    assert isinstance(info, PreRestoreBackupInfo)
+    pre_restore_info = info
     logger.info("Pre-restore backup created: %s", pre_restore_info.filename)
 
     tmp_video_keep = media_dir.parent / VIDEO_KEEP_DIR_NAME
@@ -1882,6 +2202,7 @@ def _restore_holding_the_lock(
             f"backup '{pre_restore_info.filename}' before the restore began.",
             pre_restore_info.filename,
             pre_restore_taken_at=pre_restore_info.created_at,
+            database_damaged=pre_restore_info.database_damaged,
         ) from e
     finally:
         # Restore historically did not clean up — a failed restore leaked the full

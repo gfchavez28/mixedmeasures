@@ -20,6 +20,10 @@
  * below is Space and Enter and nothing else. Widening it to "any key while a button is
  * focused" would silently kill the chord layer.
  *
+ * ⚠️ **A third refusal lives at the bottom of this file: `isBareKey` (#1940)** — a key
+ * pressed WITH Ctrl, Cmd or Alt is a command to the browser or the system, never a
+ * one-key shortcut. It is used beyond the hook, by every listener that matches a letter.
+ *
  * ⚠️ **The sibling stand-down is NOT here** — it is one line in the hook
  * (`if (e.defaultPrevented) return`). Radix menus and dialogs handle their own
  * navigation and `preventDefault` before this window-bubble listener runs, so
@@ -170,4 +174,49 @@ export function focusIsOnAnotherControl(el: Element | null): boolean {
 
   if (el.tagName === 'A') return el.hasAttribute('href')
   return CONTROL_TAGS.has(el.tagName)
+}
+
+/**
+ * A printable character that is neither a letter, a digit nor a space — `[`, `]`, `,`,
+ * `<`. One code point; a named key (`F2`, `Enter`, `Dead`) is longer and never matches.
+ */
+const TYPED_SYMBOL = /^[^\p{L}\p{N}\s]$/u
+
+/**
+ * Is this a BARE key — pressed with no Ctrl, Cmd or Alt — and so one a single-key
+ * shortcut may act on? (#1940)
+ *
+ * A shortcut written as `if (e.key === 's')` fires for Ctrl+S, Cmd+S and Alt+S too: the
+ * key is `s` in all four. MEASURED on a scratch install before this existed
+ * (2026-12-10h), a passage selected on each of the four coding pages: Ctrl+C, Cmd+C and
+ * Alt+C opened *Create code* and nothing was copied (the browser's `copy` event never
+ * fired, because the listener had cancelled the keydown); Ctrl+S quoted the passage;
+ * Ctrl+N opened *Create note*; Ctrl+J jumped to the next uncoded passage; and on the
+ * observation page Ctrl+P cut a new clip. With Ctrl or Cmd the key is a command to the
+ * browser, the system or the app's menu — copy, save, print — and belongs to it.
+ *
+ * ⚠️ **Shift is not asked about.** It is part of how a key is typed (`G`, `<`, `M`), and
+ * a handler that distinguishes it reads `shiftKey` itself.
+ *
+ * ⚠️ **Alt is a command for a letter, a digit or a named key — NOT for a symbol.** Alt
+ * with a letter is how a browser's and a system's menus are opened (Alt+F, Alt+E), and
+ * Alt+C opened *Create code* here (measured). But on many keyboards Alt is the only way
+ * to TYPE a symbol: `[` is Option+5 on a German Mac keyboard and AltGr+8 on a German Windows one,
+ * and Windows may report AltGr as Ctrl+Alt. Refusing every Alt would take Text Coding's
+ * `[` / `]` (previous / next column) away from those keyboards, so a symbol arriving
+ * with Alt — or with Ctrl+Alt — is the character that was typed. Cmd with it, or Ctrl
+ * alone, is still a command. **Reasoned from how layouts produce characters, not driven
+ * on such a keyboard** — the alternative costs those keyboards a working shortcut for
+ * certain, which is why the exemption is here rather than left for a report.
+ *
+ * ⚠️ **Call it AFTER whatever reads a modifier on purpose** — Ctrl+Z, Ctrl+ArrowDown
+ * (jump to the end), Alt+ArrowLeft (the start edge), Ctrl+Home — never before it.
+ *
+ * Every handler that compares a key with one letter asks this or names its modifier:
+ * `keyboard-scope.test.ts` scans the sources for one that does neither.
+ */
+export function isBareKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'>): boolean {
+  if (e.metaKey) return false
+  if (e.altKey) return TYPED_SYMBOL.test(e.key)
+  return !e.ctrlKey
 }

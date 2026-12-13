@@ -1,6 +1,6 @@
 {
   "name": "mixedmeasures-desktop",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "private": true,
   "description": "Electron desktop shell for Mixed Measures",
   "author": "George Chavez <contact@mixedmeasures.com>",
@@ -14,7 +14,7 @@
     "dist": "electron-builder"
   },
   "devDependencies": {
-    "electron": "^44.11.2",
+    "electron": "^44.12.1",
     "electron-builder": "^26.17.0"
   },
   "build": {
@@ -30,6 +30,8 @@
       "preload.js",
       "backend-process.js",
       "key-manager.js",
+      "key-import.js",
+      "startup-restore.js",
       "updater.js",
       "zoom.js",
       "fatal-error.js",

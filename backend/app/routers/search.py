@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func
+from sqlalchemy import false, func
 
 from ..database import get_db
 from ..models.user import User
@@ -45,6 +45,7 @@ from ..models.dataset import Dataset, DatasetColumn, DatasetRow, DatasetValue
 from ..models.canvas import Canvas, CanvasTheme
 from .helpers import _get_project_or_404, TEXT_TYPES
 from ..auth import get_current_user
+from ..services.text_search import text_contains
 
 router = APIRouter(tags=["search"])
 
@@ -639,6 +640,12 @@ async def search_study(
 
     # Search comments (open-ended dataset values)
     if "text" in requested_types:
+        # #1920: spacing aside, like Text Coding's search over the same answers —
+        # a phrase copied from an answer that holds a line break, a tab or a
+        # non-breaking space found nothing here either. A query of nothing but
+        # spacing finds no answer. The other arms still compare characters
+        # exactly (filed as #1933).
+        answer_clause = text_contains(db, DatasetValue.value_text, q)
         text_query = (
             db.query(
                 DatasetValue,
@@ -660,7 +667,7 @@ async def search_study(
                 DatasetColumn.column_type.in_(TEXT_TYPES),
                 DatasetValue.value_text.isnot(None),
                 DatasetValue.value_text != "",
-                DatasetValue.value_text.ilike(search_pattern),
+                answer_clause if answer_clause is not None else false(),
             )
             .order_by(DatasetValue.id)
         )

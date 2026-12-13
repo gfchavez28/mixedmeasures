@@ -6,6 +6,7 @@ import { TableVirtuoso, type TableVirtuosoHandle, type TableComponents } from 'r
 import { SELECTED_CELL } from '@/lib/selection'
 import { useSegmentSelection } from '@/hooks/useSegmentSelection'
 import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
+import { focusIsOnAnotherControl } from '@/lib/keyboard-scope'
 import { Quote } from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/tooltip'
 import { textCodingApi, type Code, type TextCodingResponse, type RecordContext, type Coder } from '@/lib/api'
@@ -369,13 +370,24 @@ function ByTextTable({
   })
 
   // Keyboard navigation within table
+  // 🔴 #1945 — this listener is on `window`, so it sees every arrow on the page, and it stands
+  // down as the shared hook's vertical branch does (#784, #789; `frontend-a11y.md`'s #1041 rule):
+  // a key something else already claimed (`defaultPrevented` — an open menu's own arrows), and a
+  // key pressed while focus is on another CONTROL (a tab, a toolbar button, a slide-out's Close).
+  // Measured before (2026-12-12c, the Ferncrest example): ArrowDown on the focused *By Text* tab,
+  // on the Codebook slide-out's Close button and on the coder menu's button each moved the
+  // selection, so the next chord coded an answer the researcher had not picked. Focus on
+  // `<body>` (first arrival) and on the grid itself still reach the list — never "focus must be
+  // inside the grid", which #789 refuted twice.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       const target = e.target as HTMLElement
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
       if (target.closest('[data-panel="codes"]')) return
 
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (focusIsOnAnotherControl(document.activeElement)) return
         e.preventDefault()
         handleArrowNav(e.key === 'ArrowDown' ? 1 : -1, { extend: e.shiftKey })
       }

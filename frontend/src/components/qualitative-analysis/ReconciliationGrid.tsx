@@ -27,8 +27,17 @@ import { formatMagnitude } from '@/lib/magnitude'
 import type { ListStatus } from '@/lib/list-status'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
 import { RECONCILIATION_UNITS_NOTE } from '@/lib/reliability-basis'
+import { isBareKey } from '@/lib/keyboard-scope'
 
 const RENDER_CAP = 200 // matches the backend limit; disagreements-first keeps the set small
+
+/** #1950 — the empty page when no two coders have coded what the grid shows (`units_in_scope`
+ *  0). It says why there is nothing, and claims no agreement. */
+function nothingToReconcileSentence(narrowedToOneSource: boolean): string {
+  return narrowedToOneSource
+    ? 'No two coders have coded this source yet, so there is nothing to reconcile here.'
+    : 'No two coders have coded the same source yet, so there is nothing to reconcile.'
+}
 
 /**
  * #35 — a unit needs review for EITHER fact: the coders applied different codes,
@@ -236,12 +245,17 @@ export default function ReconciliationGrid({
       case 'ArrowLeft': nc = Math.max(c - 1, 0); break
       case 'Home': if (e.ctrlKey) { nr = 0 } nc = 0; break
       case 'End': if (e.ctrlKey) { nr = rows - 1 } nc = totalCols - 1; break
+      // `j` / `k` are BARE keys (#1940): Ctrl+K and Cmd+K open the project search, and
+      // this grid also moved its cursor — and cancelled the key — on the same press.
+      // The arrows, Home and End above read Ctrl on purpose and are not asked.
       case 'j': case 'J': {
+        if (!isBareKey(e)) return
         const next = units.findIndex((u, i) => i > r && needsReview(u))
         if (next >= 0) { nr = next; setSrAnnouncement('Next disagreement') }
         break
       }
       case 'k': case 'K': {
+        if (!isBareKey(e)) return
         for (let i = r - 1; i >= 0; i--) { if (needsReview(units[i])) { nr = i; setSrAnnouncement('Previous disagreement'); break } }
         break
       }
@@ -346,12 +360,23 @@ export default function ReconciliationGrid({
       </div>
 
       {units.length === 0 ? (
-        <div className="text-center py-16">
-          <Check className="w-8 h-8 mx-auto text-emerald-500 mb-2" aria-hidden="true" />
-          <p className="text-mm-text-muted">
-            {disagreementsOnly ? 'All units have consensus — nothing to review.' : 'No coded units to show.'}
-          </p>
-        </div>
+        // 🔴 #1950 — "nothing needs review" is a claim of AGREEMENT only where units exist to agree.
+        // The picker lists every source, and narrowed to one no two coders coded, the default
+        // filter read "All units have consensus" under a green tick (the Ferncrest example's
+        // *FG – High Gain B*). `units_in_scope` is the narrowing's count before the filter; at 0
+        // the page says there is nothing to compare, under either filter, with no tick.
+        data.units_in_scope === 0 ? (
+          <div className="text-center py-16">
+            <p className="text-mm-text-muted">{nothingToReconcileSentence(source !== null)}</p>
+          </div>
+        ) : (
+          <div className="text-center py-16">
+            <Check className="w-8 h-8 mx-auto text-emerald-500 mb-2" aria-hidden="true" />
+            <p className="text-mm-text-muted">
+              {disagreementsOnly ? 'All units have consensus — nothing to review.' : 'No coded units to show.'}
+            </p>
+          </div>
+        )
       ) : (
         <>
           <ScrollableTable maxHeight="calc(100vh - 320px)" className="rounded-md border border-mm-surface-border bg-mm-surface">

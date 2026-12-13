@@ -51,6 +51,8 @@ import { useCoderCoverage } from '@/hooks/useCoderCoverage'
 import { useCoderSwitch } from '@/hooks/useCoderSwitch'
 import { useCreateCoder } from '@/hooks/useCreateCoder'
 import type { BreadcrumbSegment } from '@/layouts/ProjectLayout'
+import { compactLeafLabel } from '@/layouts/breadcrumbs'
+import { SECTION_TAG } from '@/lib/section-colors'
 
 interface TopRailProps {
   project: Project | undefined
@@ -247,6 +249,8 @@ export default function TopRail({
 
   const jotCount = scratchpadCount ?? 0
   const jotLabel = jotAccessibleName(scratchpadCount)
+  // #1903 — the compact rail's one crumb; a dataset's Variables view names its dataset.
+  const compactLeaf = compactLeafLabel(breadcrumbs)
 
   // Query project summary for dropdown content (shares cache with OverviewPage)
   const { data: summary } = useQuery({
@@ -258,11 +262,13 @@ export default function TopRail({
 
   const tabs: WorkspaceTab[] = [
     { id: 'overview', label: 'Overview', icon: CircleDot, path: 'overview', accent: 'text-mm-text' },
-    { id: 'conversations', label: 'Conversations', icon: MessageSquare, path: 'conversations', accent: 'text-mm-green-text', count: project?.conversation_count },
-    { id: 'datasets', label: 'Datasets', icon: Table2, path: 'datasets', accent: 'text-mm-orange-text', count: project?.dataset_count },
-    { id: 'documents', label: 'Documents', icon: FileText, path: 'documents', accent: 'text-mm-purple-text', count: project?.document_count },
-    { id: 'observations', label: 'Observations', icon: Video, path: 'observations', accent: 'text-mm-teal-text', count: project?.observation_count },
-    { id: 'analysis', label: 'Analysis', icon: BarChart3, path: 'analysis', accent: 'text-mm-blue-text' },
+    // #1902 (d) — the workspace colours come from `lib/section-colors.ts`, which
+    // the Memos and Notes chips read too, so the two cannot drift apart again.
+    { id: 'conversations', label: 'Conversations', icon: MessageSquare, path: 'conversations', accent: SECTION_TAG.conversations.text, count: project?.conversation_count },
+    { id: 'datasets', label: 'Datasets', icon: Table2, path: 'datasets', accent: SECTION_TAG.datasets.text, count: project?.dataset_count },
+    { id: 'documents', label: 'Documents', icon: FileText, path: 'documents', accent: SECTION_TAG.documents.text, count: project?.document_count },
+    { id: 'observations', label: 'Observations', icon: Video, path: 'observations', accent: SECTION_TAG.observations.text, count: project?.observation_count },
+    { id: 'analysis', label: 'Analysis', icon: BarChart3, path: 'analysis', accent: SECTION_TAG.analysis.text },
   ]
 
   if (isCompact) {
@@ -310,11 +316,11 @@ export default function TopRail({
         </div>
 
         {/* Current item name from last breadcrumb (skip if empty/unresolved) */}
-        {breadcrumbs.length > 1 && breadcrumbs[breadcrumbs.length - 1].label && (
+        {compactLeaf && (
           <>
             <ChevronRight className="w-3 h-3 text-white/20 mx-1 shrink-0" />
-            <span className="text-[hsl(var(--mm-chrome-text))] text-xs truncate min-w-0" title={breadcrumbs[breadcrumbs.length - 1].label}>
-              {breadcrumbs[breadcrumbs.length - 1].label}
+            <span className="text-[hsl(var(--mm-chrome-text))] text-xs truncate min-w-0" title={compactLeaf}>
+              {compactLeaf}
             </span>
           </>
         )}

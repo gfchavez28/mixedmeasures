@@ -44,6 +44,28 @@ describe('each list names its formats from the shared label, never by hand', () 
   })
 })
 
+describe('#1902 (a)(b) — the four empty states take one form', () => {
+  it.each([
+    ['pages/ConversationsListPage.tsx', 'green'],
+    ['pages/DocumentsListPage.tsx', 'purple'],
+    ['pages/DatasetsListPage.tsx', 'orange'],
+    ['pages/ObservationsListPage.tsx', 'teal'],
+  ])('%s: a faint icon, its own section fill, no white on a raw colour', (file, accent) => {
+    const src = source(file)
+    // The icon in the siblings' form (Documents' was section purple, in a 32-px wrapper).
+    expect(src).toMatch(/className="w-8 h-8 mx-auto mb-4 text-mm-text-faint"/)
+    expect(src).not.toMatch(/text-\[32px\]/)
+    // The call to action in its OWN section's fill (Observations' was the default green).
+    expect(src).toMatch(new RegExp(`bg-mm-${accent}-fill`))
+    expect(src).toMatch(/text-mm-on-fill/)
+    for (const other of ['green', 'purple', 'orange', 'teal'].filter(a => a !== accent)) {
+      expect(src, `${file} must not fill with another section's ${other}`).not.toMatch(new RegExp(`bg-mm-${other}-fill`))
+    }
+    // §3c (#1009/#1016): white on a raw palette fill is the shape the fill tokens replace.
+    expect(src).not.toMatch(/text-white/)
+  })
+})
+
 describe('every list answers a drop — none lets it vanish', () => {
   it.each([
     'pages/ConversationsListPage.tsx',

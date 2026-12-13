@@ -33,6 +33,17 @@ const MM_PHASE_PREFIX = 'MM-PHASE: '
 const STARTUP_PHASES = ['migrating', 'migrated']
 
 /**
+ * #1742 (its second half) — must match `MM_FATAL_KIND_PREFIX` and `FATAL_KINDS` in
+ * backend/app/startup_errors.py, pinned by `test_startup_restore_1742.py`. The backend
+ * writes this line right after a fatal line, in the same write, when the shell can offer
+ * a way out: `database_damaged` (the crash dialog offers *Restore the newest backup*) or
+ * `database_not_opened` (the restore, and on an encrypted install the recovery-key
+ * import too). Any other word is ignored, so an older shell and a newer engine agree.
+ */
+const MM_FATAL_KIND_PREFIX = 'MM-FATAL-KIND: '
+const FATAL_KINDS = ['database_damaged', 'database_not_opened']
+
+/**
  * Newline-less output we hold before dropping the head, and how much tail we keep.
  *
  * `push` only splits on `\n`, so a stream that emits bare `\r` (a progress bar)
@@ -77,6 +88,7 @@ function createFatalLineCollector({
   const decoder = new StringDecoder('utf8')
   let pending = ''
   const found = []
+  let kind = null
 
   const take = (line, sink) => {
     const at = line.indexOf(prefix)
@@ -94,12 +106,26 @@ function createFatalLineCollector({
     if (STARTUP_PHASES.includes(phase)) onPhase(phase)
   }
 
+  // #1742: like a phase, only a COMPLETE line carries a kind (the backend always ends it
+  // with a newline, in the same write as its fatal line). The first known kind stands.
+  const kindOf = (line) => {
+    const at = line.indexOf(MM_FATAL_KIND_PREFIX)
+    if (at === -1 || kind !== null) return
+    const word = line.slice(at + MM_FATAL_KIND_PREFIX.length).trim()
+    if (FATAL_KINDS.includes(word)) kind = word
+  }
+
   return {
     push(chunk) {
       pending += decoder.write(chunk)
       const parts = pending.split(/\r?\n/)
       pending = parts.pop() // the tail is incomplete until a newline arrives
       for (const part of parts) {
+        // A kind line is never a message or a phase: read it as a kind only.
+        if (part.includes(MM_FATAL_KIND_PREFIX)) {
+          kindOf(part)
+          continue
+        }
         take(part, found)
         phaseOf(part)
       }
@@ -118,6 +144,10 @@ function createFatalLineCollector({
       const out = found.slice()
       take(pending, out)
       return out
+    },
+    /** #1742: the kind of the fatal failure, when the backend named one; else null. */
+    kind() {
+      return kind
     },
   }
 }
@@ -300,6 +330,8 @@ module.exports = {
   MM_FATAL_PREFIX,
   MM_PHASE_PREFIX,
   STARTUP_PHASES,
+  MM_FATAL_KIND_PREFIX,
+  FATAL_KINDS,
   migrationTimeoutMessage,
   MAX_FATAL_LINES,
   MAX_FATAL_CHARS,

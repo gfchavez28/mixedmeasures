@@ -208,3 +208,31 @@ describe('CrosswalkHeader help popover (Layer 3)', () => {
     expect(dialog.textContent).not.toMatch(/respondent|construct/i)
   })
 })
+
+describe('#1900 — New variable group with nothing to group', () => {
+  it('stays focusable, says why in its name, and does nothing when pressed', () => {
+    const onCreate = vi.fn()
+    render(
+      <CrosswalkHeader
+        {...baseProps}
+        bracketCount={0}
+        onCreateDomain={onCreate}
+        createDomainBlockedReason="unavailable until a dataset has been imported"
+      />,
+    )
+    const btn = screen.getByRole('button', { name: /New variable group — unavailable until a dataset has been imported/ })
+    expect(btn).toHaveAttribute('aria-disabled', 'true')
+    expect(btn).not.toBeDisabled()
+    fireEvent.click(btn)
+    expect(onCreate).not.toHaveBeenCalled()
+  })
+
+  it('acts as before when there is something to group (the positive control)', () => {
+    const onCreate = vi.fn()
+    render(<CrosswalkHeader {...baseProps} bracketCount={0} onCreateDomain={onCreate} />)
+    const btn = screen.getByRole('button', { name: 'New variable group' })
+    expect(btn).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(btn)
+    expect(onCreate).toHaveBeenCalledTimes(1)
+  })
+})

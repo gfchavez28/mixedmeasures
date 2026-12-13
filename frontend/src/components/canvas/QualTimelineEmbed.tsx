@@ -30,6 +30,7 @@ import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { codesApi, categoriesApi, observationsApi } from '@/lib/api'
 import { useCoders, useMachineCoderIds } from '@/hooks/useCoders'
+import { useProjectCoderKinds } from '@/hooks/useCoderCoverage'
 import { timedLayerFor } from '@/lib/timed-analytics'
 import { useListLoad } from '@/hooks/useListLoad'
 import { useBlindMode } from '@/hooks/useBlindMode'
@@ -37,9 +38,11 @@ import { useAuth } from '@/lib/auth-context'
 import BlindScopeNotice from '@/components/qualitative-analysis/BlindScopeNotice'
 import TimedAnalytics from '@/components/qualitative-analysis/TimedAnalytics'
 import {
+  machineTimelineCaption,
   resolveTimelineObservations,
   resolveTimelineCodes,
   resolveTimelineCoderLens,
+  timelineModelNames,
 } from './qual-timeline-params'
 import type { QualComputeParams } from './inline-chart-params'
 
@@ -143,13 +146,24 @@ export default function QualTimelineEmbed({ projectId, params, labelFontSize }: 
   )
 
   const machineCoderIds = useMachineCoderIds()
+  // #1877 — while withholding on the Machine layer the scope is THIS project's models (#1814's
+  // rule, `withheldCoderScope`), from coverage, waited for below so a canvas export never
+  // captures the layer drawn under the viewer's id (empty) first. #1990 — on that layer the
+  // figure also NAMES the models it shows, from the same answer, so it is asked (and waited for)
+  // on every Machine-layer Timeline, blind or not; never on the people's layer.
+  const needsProjectModels = wanted && params.layerScope === 'machine'
+  const projectKinds = useProjectCoderKinds(projectId, { enabled: needsProjectModels })
+  const modelsWaiting = needsProjectModels && !projectKinds.known && !projectKinds.failed
   const lens = useMemo(
     () => resolveTimelineCoderLens(
       params.request.coder_ids ?? null, withholding, user?.id ?? null, rosterMultiCoder,
-      machineCoderIds, timedLayerFor(params.layerScope) ?? 'human',
+      machineCoderIds, timedLayerFor(params.layerScope) ?? 'human', projectKinds.machineIds,
     ),
-    [params.request.coder_ids, withholding, user?.id, rosterMultiCoder, machineCoderIds, params.layerScope],
+    [params.request.coder_ids, withholding, user?.id, rosterMultiCoder, machineCoderIds, params.layerScope, projectKinds.machineIds],
   )
+  const machineCaption = params.layerScope === 'machine'
+    ? machineTimelineCaption(timelineModelNames(lens, projectKinds.machineNames))
+    : null
 
   if (isConsensus) {
     return (
@@ -163,7 +177,9 @@ export default function QualTimelineEmbed({ projectId, params, labelFontSize }: 
   // #964: the roster decides whether this figure is blind-scoped and whether it
   // says so, so it waits for the roster too. A FAILED roster does not wait (it
   // would spin forever and stall a canvas export); it draws under the fail-closed lens.
-  if (referenceLoad.status === 'loading' || rosterStatus === 'loading') {
+  // #1877: the project's models likewise, while they decide the scope; a failed read
+  // stops the wait and draws the fail-closed (empty) layer, as the page does.
+  if (referenceLoad.status === 'loading' || rosterStatus === 'loading' || modelsWaiting) {
     // The exact wording `waitForChartsReady` polls for, alongside the spin class
     // — so a canvas export never rasterizes this state.
     return (
@@ -207,13 +223,25 @@ export default function QualTimelineEmbed({ projectId, params, labelFontSize }: 
           is a writing surface and breaking blindness belongs on the analysis
           surfaces, where it is logged. `BlindScopeNotice` renders nothing when
           `blind` is false. */}
-      <BlindScopeNotice blind={lens.blinded}>
-        {/* #964: narrowed without `blind` means the roster FAILED (a loading
-            roster never reaches here) — "blind mode is on" is not known to be true. */}
-        {blind
-          ? 'Blind mode is on — this timeline shows only your own coding, and coder names are hidden.'
-          : 'The coder list could not be loaded, so this timeline shows only your own coding.'}
-      </BlindScopeNotice>
+      {/* 🔴 #1899 — left out of the Canvas export's image (`keepInCapture`): "your own coding" is
+          the viewer's state, and in a shared file it would mean whoever exported it. The exports
+          say the scope for a reader instead (`canvas-export.ts::blindTimelineCaption`). */}
+      <div data-exclude-export="">
+        <BlindScopeNotice blind={lens.blinded}>
+          {/* #964: narrowed without `blind` means the roster FAILED (a loading
+              roster never reaches here) — "blind mode is on" is not known to be true. */}
+          {blind
+            ? 'Blind mode is on — this timeline shows only your own coding, and coder names are hidden.'
+            : 'The coder list could not be loaded, so this timeline shows only your own coding.'}
+        </BlindScopeNotice>
+      </div>
+      {/* #1990 — whose coding this is, when it is not a person's. True for any reader, but left
+          out of the image like the notice above: every export prints it as the table's caption
+          (`canvas-export.ts::qualTimelineTable`, Word under the image too), so the image does
+          not carry it twice. */}
+      {machineCaption && (
+        <p className="text-xs text-mm-text-muted" data-exclude-export="">{machineCaption}</p>
+      )}
       <TimedAnalytics
         projectId={projectId}
         observations={observations}

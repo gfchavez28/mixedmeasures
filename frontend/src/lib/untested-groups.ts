@@ -71,6 +71,12 @@ export const T_TEST_MORE_THAN_TWO_GROUPS =
   'unavailable while more than two groups can be tested; exclude groups until two remain'
 
 /**
+ * Completes each *Test Type* radio's accessible name while *Use non-parametric test* is on
+ * (#1910 c) — the rank test is chosen by the group count, so none of the three applies.
+ */
+export const NONPARAMETRIC_BLOCKS_TEST_TYPE = 'unavailable while the non-parametric test is on'
+
+/**
  * #1856 — why the comparison panel's *Welch's t-test* is not offered, or `null`.
  *
  * The server refuses a chosen t-test on any row with more than two testable groups

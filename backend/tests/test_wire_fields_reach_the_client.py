@@ -90,6 +90,21 @@ EXEMPT: dict[str, str] = {
     # `missing_column_ids` were exempt here, "not read YET", between session A (2026-11-12c,
     # the server) and session B (2026-11-12e, the editor node that reads them); the stale
     # check removed them with session B's commit, as it did 1.5.9's three.
+    #
+    # #1741: a "Before a restore" backup that kept a DAMAGED database as its file. The
+    # SERVER reads the manifest's flag — `validate_backup` refuses such an archive before
+    # any preview is returned, so no client can receive it True — and `PreRestoreBackupInfo`
+    # is the restore's return value, whose flag rides the wire as
+    # `pre_restore_database_damaged` (read by `RestoreBackupDialog.tsx`).
+    "database_damaged": "read by the server only — the preview refuses it; the restore sends "
+                        "`pre_restore_database_damaged` (#1741)",
+    # #1742: the same archive, when the database could not be OPENED at all ("file is not
+    # a database" — another installation's, or damaged at its start). `validate_backup`
+    # refuses it in its own words before any preview is returned, and a database that will
+    # not open reaches a restore only through the crash dialog's door, which runs in the
+    # engine (`services/startup_restore.py`) and answers the SHELL, never the web client.
+    "database_unopened": "read by the server only — the preview refuses it; only the crash "
+                         "dialog's restore, in the engine, reports it (#1742)",
 }
 
 # Population floors. Well below the 2026-09-04 measurement (270 classes, 745 fields, 461

@@ -26,6 +26,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { stripComments } from '@/lib/strip-comments'
 import { nextGridCoord, rovingStop } from '@/lib/dataset-grid-nav'
+import { FOCUS_RING_TABLE_CELL, SELECTED_TABLE_CELL } from '@/lib/selection'
 import { DataRow } from '@/components/DatasetGridComponents'
 import type { DatasetColumn, DatasetDataRow } from '@/lib/api'
 
@@ -156,22 +157,24 @@ describe('#946 — focus selects', () => {
   })
 
   it('the selected cell carries the selection ring and the unselected ones do not', () => {
-    // ⚠️ Matched on `ring-ring/50`, NOT on `ring-2`. The focus ring is spelled
-    // `focus-visible:ring-2`, so a `ring-2` assertion is true of EVERY cell and
-    // cannot tell selection from focus — it passed on the unselected cell,
-    // which is how it was caught.
+    // ⚠️ Matched on the WHOLE recipe, never on a fragment: the focus ring is
+    // spelled `focus-visible:shadow-[inset…]`, so a bare `shadow-[inset` is true
+    // of EVERY cell and cannot tell selection from focus (the #946 lesson, when
+    // the rings were `ring-2` and `focus-visible:ring-2`).
     renderGrid({ rowId: 70, columnId: 905 })
     const cells = dataCells()
-    expect(cells[0].className).toContain('ring-ring/50')
-    expect(cells[1].className).not.toContain('ring-ring/50')
+    expect(cells[0].className.split(/\s+/)).toContain(SELECTED_TABLE_CELL)
+    expect(cells[1].className.split(/\s+/)).not.toContain(SELECTED_TABLE_CELL)
   })
 
-  it('a cell carries the shared FOCUS ring, which is a different fact', () => {
-    // `lib/selection.ts`: selection is the blue tint recipe, focus is the green
-    // ring, and the two must never be conflated. They co-occur here because
-    // selection follows focus, which is precisely why both must be present.
+  it('a cell carries the table-cell FOCUS ring, which is a different fact (#1992)', () => {
+    // `lib/selection.ts`: selection is blue, focus is green, never conflated.
+    // Both are the INSET table-cell recipes: Chrome paints no outset ring on a
+    // cell of this collapsed-border table, so the shared `FOCUS_RING` drew nothing.
     renderGrid(null)
-    expect(dataCells()[0].className).toContain('focus-visible:ring-2')
+    const classes = dataCells()[0].className.split(/\s+/)
+    for (const cls of FOCUS_RING_TABLE_CELL.split(' ')) expect(classes).toContain(cls)
+    expect(dataCells()[0].className).not.toMatch(/(?<![\w-])(ring-\d|ring-\[|ring-offset)/)
   })
 })
 

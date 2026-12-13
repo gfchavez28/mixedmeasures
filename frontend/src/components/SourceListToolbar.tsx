@@ -48,7 +48,9 @@ const ACCENT: Record<SourceAccent, { title: string; importButton: string }> = {
   },
   purple: {
     title: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/20 dark:text-purple-300 dark:border-purple-800/40',
-    importButton: 'text-white bg-purple-600 hover:bg-purple-700 dark:bg-purple-700 dark:hover:bg-purple-600',
+    // #1902 (b): the purple FILL token like its three siblings (purple joined
+    // the fill model in #1016), so this and the Documents empty state match.
+    importButton: 'text-mm-on-fill bg-mm-purple-fill hover:opacity-90',
   },
   orange: {
     title: 'bg-[hsl(var(--mm-orange)/0.08)] text-mm-orange-text border-[hsl(var(--mm-orange)/0.25)]',

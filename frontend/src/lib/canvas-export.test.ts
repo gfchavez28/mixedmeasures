@@ -33,11 +33,11 @@ vi.mock('@/lib/api', () => ({
 
 import { codeAnalysisApi, metricsApi, codesApi, observationsApi, comparisonsApi } from '@/lib/api'
 import { toPng } from 'html-to-image'
-import { fetchChartTables, captureCanvasChartPngs } from './canvas-export'
+import { fetchChartTables, captureCanvasChartPngs, docxChartTables } from './canvas-export'
 
 /** #1077 (b) — the export lens is REQUIRED; these cases run with no machine coder. */
 const NO_MACHINES: ReadonlySet<number> = new Set()
-const LENS = { blind: false, self: null, machineCoderIds: NO_MACHINES }
+const LENS = { blind: false, self: null, machineCoderIds: NO_MACHINES, selfName: null }
 
 function qualConfig(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -221,7 +221,8 @@ describe('fetchChartTables — qualitative embeds', () => {
     // A blind-scoped figure that exports all-coder numbers puts colleagues'
     // work into a shareable file — the on-screen lens's whole point, undone.
     const tables = await fetchChartTables(
-      themeWithChart(qualConfig({ chart_type: 'timeline', code_ids: [71, 70] })), 3, { blind: true, self: 1, machineCoderIds: NO_MACHINES },
+      themeWithChart(qualConfig({ chart_type: 'timeline', code_ids: [71, 70] })), 3,
+      { blind: true, self: 1, machineCoderIds: NO_MACHINES, selfName: 'Alice' },
     )
 
     const md = tables.get(1)!.md
@@ -229,13 +230,28 @@ describe('fetchChartTables — qualitative embeds', () => {
     expect(md).toContain('| Playground morning | Rapport | 1 |')
     // Silence: colleague-only ⇒ nothing visible.
     expect(md).toContain('| Playground morning | Silence | 0 |')
+    // 🔴 #1899 — the scope, for a reader, in every format: the image no longer carries the
+    // on-screen notice ("your own coding" would mean whoever exported it).
+    const caption = 'Shows only Alice’s coding: colleagues’ coding was hidden when this was exported.'
+    expect(tables.get(1)!.table!.caption).toBe(caption)
+    expect(md).toContain(caption)
+    expect(tables.get(1)!.html).toContain(`<p class="caption">${caption}</p>`)
+    expect(docxChartTables(tables).get(1)!.caption, 'Word is sent it too').toBe(caption)
+  })
+
+  it('#1899 — not blind: no caption (the export holds every coder’s coding)', async () => {
+    const tables = await fetchChartTables(
+      themeWithChart(qualConfig({ chart_type: 'timeline', code_ids: [71, 70] })), 3, LENS,
+    )
+    expect(tables.get(1)!.table!.caption).toBeUndefined()
+    expect(tables.get(1)!.md).not.toMatch(/Shows only/)
   })
 
   it('#1077 (b): a MACHINE coder\'s marks leave the Coders layer and are all the Machine layer has', async () => {
     // Coder 2 is a model here. Rapport: person 1 and model 2 marked the same clip;
     // Silence: only the model did. The export resolves through the shared lens,
     // so it must agree with the rendered embed on both layers.
-    const machine = { blind: false, self: null, machineCoderIds: new Set([2]) }
+    const machine = { blind: false, self: null, machineCoderIds: new Set([2]), selfName: null }
     const human = (await fetchChartTables(
       themeWithChart(qualConfig({ chart_type: 'timeline', code_ids: [71, 70] })), 3, machine,
     )).get(1)!.md
@@ -571,6 +587,32 @@ describe('captureCanvasChartPngs — what counts as "rendered" (#682)', () => {
 
     expect(await captureCanvasChartPngs()).toEqual(new Map())
     expect(toPng).not.toHaveBeenCalled()
+  })
+
+  it('🔴 #1899 — an element marked data-exclude-export is left out of the image (the Timeline’s blind notice)', async () => {
+    mountEmbed('<div data-exclude-export="">Blind mode is on — only your own coding</div><svg><rect /></svg>')
+    await captureCanvasChartPngs()
+    const filter = vi.mocked(toPng).mock.calls[0][1]?.filter
+    expect(filter, 'the capture passes a filter').toBeTypeOf('function')
+    const notice = document.querySelector('[data-exclude-export]') as HTMLElement
+    expect(filter!(notice)).toBe(false)
+    expect(filter!(document.querySelector('svg') as unknown as HTMLElement)).toBe(true)
+  })
+
+  it('🔴 #1899 — the capture runs inside the light-palette hold', async () => {
+    mountEmbed('<svg><rect /></svg>')
+    const held = vi.spyOn(await import('./theme-context'), 'inLightPalette')
+    await captureCanvasChartPngs()
+    expect(held).toHaveBeenCalledTimes(1)
+    held.mockRestore()
+  })
+
+  it('no chart embed on the page: no hold is taken (the theme never flips for nothing)', async () => {
+    document.body.innerHTML = '<p>No charts</p>'
+    const held = vi.spyOn(await import('./theme-context'), 'inLightPalette')
+    expect(await captureCanvasChartPngs()).toEqual(new Map())
+    expect(held).not.toHaveBeenCalled()
+    held.mockRestore()
   })
 })
 

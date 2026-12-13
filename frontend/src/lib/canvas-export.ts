@@ -26,6 +26,9 @@ import {
   type AnalysisCrossTabResponse,
 } from '@/lib/api'
 import { analysisScope, coderIdsField, ratingsViewerField } from './analysis-scope'
+import { captureFontOptions } from './capture-fonts'
+import { expandForCapture, keepInCapture } from './capture-expand'
+import { inLightPalette } from './theme-context'
 import { safeFilename } from './filename'
 import { mdBlock, mdDestination, mdHeading, mdLine, mdLines, mdText, mdWrap } from './markdown-text'
 import {
@@ -38,10 +41,13 @@ import {
   timedLayerFor,
 } from '@/lib/timed-analytics'
 import type { MachineCoderIds } from '@/lib/coding-progress'
+import { projectMachineIds, projectMachineNames } from '@/lib/coding-layers'
 import {
+  machineTimelineCaption,
   resolveTimelineObservations,
   resolveTimelineCodes,
   resolveTimelineCoderLens,
+  timelineModelNames,
 } from '@/components/canvas/qual-timeline-params'
 import {
   detectChartType,
@@ -192,6 +198,21 @@ export interface TimelineExportLens {
    * marks on the Coders layer while the rendered embed (once fixed) did not.
    */
   machineCoderIds: MachineCoderIds
+  /**
+   * #1899 — the viewer's name, REQUIRED: a blind Timeline's export says whose coding it holds
+   * (`blindTimelineCaption`), since its image no longer carries the on-screen "your own coding".
+   */
+  selfName: string | null
+}
+
+/**
+ * #1899 — the line every format prints with a Timeline exported while colleagues' coding was
+ * withheld. Its on-screen notice ("…only your own coding…") is left out of the image: in a shared
+ * file "your" is whoever exported it. ⚠️ "Hidden", not "blind mode was on": the export lens is
+ * `withholding`, which is also true while the coder list could not be read (#964).
+ */
+export function blindTimelineCaption(selfName: string | null): string {
+  return `Shows only ${selfName ? `${selfName}’s` : 'one coder’s'} coding: colleagues’ coding was hidden when this was exported.`
 }
 
 /** #1615 (D281, D96) — a chart that needs the viewer while blind, with no viewer to name. */
@@ -809,7 +830,7 @@ async function qualTimelineTable(
   projectId: number,
   params: QualComputeParams,
   lens: TimelineExportLens,
-): Promise<{ headers: string[]; rows: string[][] } | null> {
+): Promise<ExportTable | null> {
   // Mirrors the embed's first gate: the clip payload has no consensus layer to draw.
   if (params.layerScope === 'consensus') return null
 
@@ -821,12 +842,27 @@ async function qualTimelineTable(
   const codes = resolveTimelineCodes(params.request.code_ids ?? [], codeList.codes ?? [])
   if (observations.length === 0 || codes.length === 0) return null
 
-  // `multiCoder` is irrelevant here (no coder column), so the roster flag is
-  // false; the blind arm is what matters and it ignores it.
-  const { lens: timed } = resolveTimelineCoderLens(
+  // #1877 — withholding on the Machine layer, the scope is THIS project's models (#1814's
+  // rule), so the table holds what the embed draws. The export runs outside React, so it
+  // asks the coverage itself; while blind a failed read fails the export, as a failed
+  // observations list does, rather than writing the layer's table empty. #1990 — on that layer
+  // the caption also NAMES the models, from the same answer, so it is asked blind or not; not
+  // blind, a failed read costs only the names (the caption says "a model").
+  const onMachineLayer = params.layerScope === 'machine'
+  const readCoverage = () => codeAnalysisApi.coderCoverage(projectId).then(r => r.coders)
+  const coverage = !onMachineLayer
+    ? null
+    : lens.blind
+      ? await readCoverage()
+      // Any failure, a rejection or a throw, leaves the table and drops only the names.
+      : await Promise.resolve().then(readCoverage).catch(() => null)
+  const projectMachines = coverage ? projectMachineIds(coverage) : null
+  // `multiCoder` is irrelevant here (no coder column), so the roster flag is false.
+  const coderLens = resolveTimelineCoderLens(
     params.request.coder_ids ?? null, lens.blind, lens.self, false,
-    lens.machineCoderIds, timedLayerFor(params.layerScope) ?? 'human',
+    lens.machineCoderIds, timedLayerFor(params.layerScope) ?? 'human', projectMachines,
   )
+  const { lens: timed, blinded } = coderLens
   const codeIds = codes.map(c => c.id)
 
   const clipsPerObservation = await Promise.all(
@@ -874,6 +910,16 @@ async function qualTimelineTable(
       'Rate', 'Mean bout', 'Median bout', 'Longest bout',
     ],
     rows,
+    // #1899 — the scope, said for a reader, in every format (the image no longer carries it).
+    // #1962: only where the table IS the viewer's own coding — the lens's `blinded`
+    // (`blindNoticeApplies`), the on-screen notice's rule. On the Machine layer a blind table
+    // holds the model's marks, and "Shows only <you>'s coding" above them was false.
+    // #1990: there the caption says whose marks they are — the embed's own line, the same words.
+    ...(blinded
+      ? { caption: blindTimelineCaption(lens.selfName) }
+      : onMachineLayer
+        ? { caption: machineTimelineCaption(timelineModelNames(coderLens, coverage ? projectMachineNames(coverage) : null)) }
+        : {}),
   }
 }
 
@@ -947,6 +993,12 @@ export interface ExportTable {
    * Word prints no note: the image carries its own.
    */
   note?: string
+  /**
+   * #1899 — a line printed with the chart in EVERY format, under its image as well as its table:
+   * what a captured image no longer says (a blind Timeline's scope, `blindTimelineCaption`). A
+   * `note` is printed under a table only — Word sets none under an image, which carries its own.
+   */
+  caption?: string
 }
 
 /**
@@ -964,8 +1016,12 @@ function tableExport(materialId: number, table: ExportTable) {
   // A plain paragraph, not emphasis: the note is generated prose, and an `*` or `_`
   // inside it would unbalance Markdown emphasis. It names groups (user values), so it
   // is escaped as it enters (#1422).
-  const md = mdTable(table.headers, table.rows) + (table.note ? `\n\n${mdBlock(table.note)}` : '')
-  const html = htmlTable(table.headers, table.rows) + (table.note ? `\n<p>${esc(table.note)}</p>` : '')
+  const md = mdTable(table.headers, table.rows)
+    + (table.note ? `\n\n${mdBlock(table.note)}` : '')
+    + (table.caption ? `\n\n${mdBlock(table.caption)}` : '')
+  const html = htmlTable(table.headers, table.rows)
+    + (table.note ? `\n<p>${esc(table.note)}</p>` : '')
+    + (table.caption ? `\n<p class="caption">${esc(table.caption)}</p>` : '')
   return { materialId, md, html, table }
 }
 
@@ -1364,21 +1420,31 @@ async function waitForChartsReady(timeoutMs = 3500): Promise<void> {
  * view must be active; from the Spatial view this returns an empty map and
  * callers fall back to data tables.
  *
- * Known limitation: capture uses a white background, so charts viewed in dark
- * mode (light-on-dark text) export with reduced contrast. Export in light mode
- * for best fidelity.
+ * 🔴 #1899 — captured in the LIGHT palette whatever the app's theme (`theme-context.ts::
+ * inLightPalette`: the app is drawn light for the capture, never saving that choice). On the
+ * white background every format sets an image on, dark mode's pale names, values and grid read
+ * as nothing (decided 2026-12-11g on pictures, the internal design notes; its
+ * theme background was the rejected option — a black block in a white document and in print).
+ * An element marked `data-exclude-export` is left out of the image (`keepInCapture`).
  */
 export async function captureCanvasChartPngs(): Promise<Map<number, string>> {
+  const chartSelector = '[data-type="chart-embed"][data-material-id]'
+  if (document.querySelector(chartSelector) === null) return new Map<number, string>()
+  return inLightPalette(() => captureMountedChartPngs(chartSelector))
+}
+
+async function captureMountedChartPngs(chartSelector: string): Promise<Map<number, string>> {
   const map = new Map<number, string>()
-  const wrappers = Array.from(
-    document.querySelectorAll<HTMLElement>('[data-type="chart-embed"][data-material-id]'),
-  )
+  const wrappers = Array.from(document.querySelectorAll<HTMLElement>(chartSelector))
   if (wrappers.length === 0) return map
 
   await waitForChartsReady()
 
   try {
     const { toPng } = await import('html-to-image')
+    // #1917: the app's own font, read once for every embed, so the Word and HTML images
+    // draw the text the chart laid out — not the system's wider fallback.
+    const fontOptions = await captureFontOptions()
     const results = await Promise.allSettled(
       wrappers.map(async (w) => {
         const mid = Number(w.getAttribute('data-material-id'))
@@ -1395,13 +1461,22 @@ export async function captureCanvasChartPngs(): Promise<Map<number, string>> {
         // spinner from being rasterized, and a spinner contains neither element.
         const root = w.querySelector<HTMLElement>('[data-chart-capture-root]')
         if (!root || !root.querySelector('svg, table')) return null
-        const dataUrl = await toPng(root, {
-          pixelRatio: 2,
-          skipFonts: true,
-          backgroundColor: '#ffffff',
-          cacheBust: true,
-        })
-        return { mid, dataUrl }
+        // #1888: a table that scrolls inside the embed is un-clamped for the capture, as
+        // the page's own PNG export does — or the image holds only what the embed's width
+        // shows (three of nine schools and a scrollbar), and Word adds no table beside it.
+        const restore = expandForCapture(root)
+        try {
+          const dataUrl = await toPng(root, {
+            pixelRatio: 2,
+            ...fontOptions,
+            backgroundColor: '#ffffff',
+            cacheBust: true,
+            filter: keepInCapture,
+          })
+          return { mid, dataUrl }
+        } finally {
+          restore()
+        }
       }),
     )
     for (const r of results) {

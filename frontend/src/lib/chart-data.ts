@@ -24,10 +24,25 @@ type JsonRecord = Record<string, any>
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
-export const GROUP_COMPARISON_COLORS = ['#7c3aed', '#ea580c', '#0891b2', '#be123c']
+/**
+ * The eight colours a chart's groups take (D3, decided 2026-12-08 — see `lib/chart-fills.ts`, which
+ * also says what a ninth group is drawn with). The first four are the four this list held until
+ * then, so a chart of up to four groups looks as it did; the rest (green, pink, blue, gold) were
+ * searched, not picked: every order kept that clears the dataviz validator's adjacent gates (OKLab
+ * ΔE under simulated deutan/protan ≥ 8, unsimulated ≥ 15) and ≥ 3:1 on the light chart surface.
+ * `group-palette.test.ts` re-runs those checks — a change to this list must pass them.
+ */
+export const GROUP_COMPARISON_COLORS = ['#7c3aed', '#ea580c', '#0891b2', '#be123c', '#16a34a', '#ec4899', '#1d4ed8', '#a16207']
 
-/** WCAG AA-safe (≥4.5:1 against white) darker variants of GROUP_COMPARISON_COLORS for text rendering. */
-export const GROUP_TEXT_COLORS = ['#6d28d9', '#c2410c', '#0e7490', '#9f1239']
+/** WCAG AA-safe (≥4.5:1 on the light chart surface) darker shades of GROUP_COMPARISON_COLORS, for a group's NAME. */
+export const GROUP_TEXT_COLORS = ['#6d28d9', '#c2410c', '#0e7490', '#9f1239', '#00872e', '#d32d84', '#1d4ed8', '#a16207']
+
+/**
+ * The same names on the DARK chart surface (≥4.5:1 there): lighter shades of the same hues. The light
+ * shades were used in both themes, so on a dark chart the crimson name measured 2.00:1 and the violet
+ * 2.26:1 (seen building D3's pictures, 2026-12-08).
+ */
+export const GROUP_TEXT_COLORS_DARK = ['#a46cff', '#ee5b14', '#1997b8', '#f45167', '#16a34a', '#f04c9c', '#4c86ff', '#be7d31']
 
 /** Canonical category color palette used for charts, domains, and code categories. */
 export const CATEGORY_COLORS = [
@@ -62,6 +77,15 @@ export const CHART_COLORS = {
 /** Type for chart color palettes (light or dark). */
 export type ChartColorPalette = Record<keyof typeof CHART_COLORS, string>
 
+/**
+ * Whether a chart draws on the dark surface, from the palette `useChartColors()` returned (it hands
+ * back `CHART_COLORS_DARK` itself in the dark theme). Read this way rather than through `useTheme`,
+ * which throws outside a ThemeProvider — and chart tests stub `useChartColors` alone.
+ */
+export function chartIsDark(colors: ChartColorPalette): boolean {
+  return colors === CHART_COLORS_DARK
+}
+
 /** Dark-mode chart theme colors — same keys as CHART_COLORS. */
 export const CHART_COLORS_DARK: ChartColorPalette = {
   grid: '#374151',
@@ -82,6 +106,17 @@ export type VariableNMode = 'off' | 'differing' | 'all'
 export type DataWidthMode = 'auto' | '75%' | '50%' | '25%'
 
 export type DataLabelPosition = 'outside' | 'inside' | 'none'
+
+/**
+ * The *Patterns* option (decided 2026-12-08): off · patterns with colour · black and white.
+ * `lib/chart-fills.ts` says what each draws; `toPatternMode` reads a stored value.
+ */
+export type PatternMode = 'off' | 'color' | 'bw'
+
+/** A stored value as a mode: anything unknown (an older chart, a hand-edited file) is `off`. */
+export function toPatternMode(value: unknown): PatternMode {
+  return value === 'color' || value === 'bw' ? value : 'off'
+}
 
 export interface ChartFormatting {
   labelFontSize: number
@@ -109,6 +144,12 @@ export interface ChartFormatting {
    * config, so a saved histogram keeps the bins the researcher chose.
    */
   binWidth: number | null
+  /**
+   * The *Patterns* option, beside *Color palette*: `off` (the default — patterns only past the
+   * palette), `color` (a pattern for every group over its colour) or `bw` (ink on paper). Saved
+   * with the chart in `formatting`, so a Canvas embed draws what was chosen.
+   */
+  patterns: PatternMode
 }
 
 export const DEFAULT_FORMATTING: ChartFormatting = {
@@ -128,6 +169,7 @@ export const DEFAULT_FORMATTING: ChartFormatting = {
   xAxisMin: null,
   xAxisMax: null,
   binWidth: null,
+  patterns: 'off',
 }
 
 /**
@@ -143,11 +185,40 @@ export function computeYAxisWidth(
   return Math.round(containerWidth * (1 - dataRatio))
 }
 
+/** #1924 — the most of a horizontal chart's own width its name column may take. */
+export const NAME_COLUMN_MAX_SHARE = 0.4
+
+/**
+ * #1924 — a horizontal bar chart's NAME column: the longest name's estimate held between the chart's
+ * floor and cap, as before, and never wider than `NAME_COLUMN_MAX_SHARE` of the chart's own width —
+ * so on a narrow chart a long name wraps onto its second line (every such chart sizes its rows by
+ * `wrapLabel`) before it takes the plot. The column was the name's width whatever the chart's: at a
+ * 640-px window *"Student Assessments: Math_Anxiety"* took about 230 of a 368-px stacked bar, its
+ * plot about 95 px, and no share fitted a segment (*"0 of 5 values shown"*). Over the share the
+ * column goes below the floor too: the plot is what the chart is for. An unknown width (before the
+ * first measure, or jsdom's 0) keeps the name's width.
+ */
+export function nameColumnWidth(
+  longestChars: number,
+  containerWidth: number | undefined,
+  bounds: { min: number; max: number },
+): number {
+  const natural = Math.min(bounds.max, Math.max(bounds.min, longestChars * 7))
+  if (!containerWidth || containerWidth <= 0) return natural
+  return Math.min(natural, Math.round(containerWidth * NAME_COLUMN_MAX_SHARE))
+}
+
 /**
  * Split a label into multiple lines for SVG rendering, wrapping at word boundaries.
  * Returns array of line strings. If the label fits in maxChars, returns [label].
+ *
+ * #1924: THREE lines by default. Every caller that takes the default is a horizontal chart's name
+ * column (the vertical and line charts pass their own limit), and since that column is held to a
+ * share of a narrow chart (`nameColumnWidth`), a dataset-qualified name needs a third line: at a
+ * 640-px window *"Student Assessments: Math_Anxiety"* cut at two read "Student / Assessments:…" —
+ * the variable's own name gone. Each such chart sizes its rows by the lines this returns.
  */
-export function wrapLabel(label: string, maxChars: number, maxLines = 2): string[] {
+export function wrapLabel(label: string, maxChars: number, maxLines = 3): string[] {
   if (!label || label.length <= maxChars) return [label || '']
   const words = label.split(/\s+/)
   const lines: string[] = []
@@ -185,6 +256,8 @@ export const COLOR_PALETTES: Record<string, string[]> = {
 export function mergeFormatting(partial?: Partial<ChartFormatting>): ChartFormatting {
   if (!partial) return DEFAULT_FORMATTING
   const merged = { ...DEFAULT_FORMATTING, ...partial }
+  // A saved chart's `formatting` is stored JSON: an unknown *Patterns* value draws as Off.
+  merged.patterns = toPatternMode(merged.patterns)
   // Auto-derive dataLabelFontSize from axisFontSize unless caller explicitly set it
   if (partial.dataLabelFontSize == null && partial.axisFontSize != null) {
     merged.dataLabelFontSize = partial.axisFontSize
@@ -286,26 +359,25 @@ export function resolveChartColors(
 }
 
 /**
- * Frequency-bar color resolution (#417). A numeric column's frequency bars are
- * distinguished by their axis position, not by hue — a different rainbow color
- * per numeric value implies a categorical meaning that isn't there. When the
- * labels are all numeric AND the user hasn't picked a specific palette
- * ('default') or any custom colors, every bar gets a single color. Explicit
- * palette / custom-color choices and any non-numeric (categorical) labelling
- * fall through to the normal per-label palette mapping.
+ * The colours of ONE variable's frequency bars — one bar per answer, ungrouped (D3's second half,
+ * decided 2026-12-08). Every bar is already named on its axis, so a colour per answer encodes
+ * nothing (#1911's *also seen*): under the default palette every bar takes ONE colour, and an
+ * answer the researcher gave a colour of its own keeps it (so one answer can be picked out).
+ * A chosen palette (Likert, Warm, …) still colours answer by answer. It was one colour only for
+ * all-numeric answers (#417), and then only until any answer had a custom colour.
+ *
+ * ⚠️ Not for a STACKED bar: its answers are segments of one bar, told apart only by colour
+ * (`shapeStackedBars` keeps a colour per answer).
  */
 export function resolveFrequencyBarColors(
   responseLabels: string[],
   paletteName: string,
   customColors: Record<string, string>,
 ): Record<string, string> {
-  const allNumeric =
-    responseLabels.length > 0 &&
-    responseLabels.every(l => l.trim() !== '' && Number.isFinite(Number(l)))
-  if (allNumeric && paletteName === 'default' && Object.keys(customColors).length === 0) {
+  if (paletteName === 'default') {
     const single = resolveColorPalette('default')[0]
     const result: Record<string, string> = {}
-    for (const label of responseLabels) result[label] = single
+    for (const label of responseLabels) result[label] = customColors[label] ?? single
     return result
   }
   return resolveChartColors(responseLabels, paletteName, customColors)
@@ -325,13 +397,20 @@ export function resolveGroupColors(
   return colors
 }
 
-/** Resolve WCAG AA-safe text colors for group values (darker variants for text readability). */
+/**
+ * Resolve WCAG AA-safe text colors for group values (shades of the group colours a name can be read
+ * in) — the dark shades on a dark chart. ⚠️ For a chosen palette this returns its own FILL colours,
+ * some pale on a light chart and some dark on a dark one, so no chart draws a name from it: names
+ * go through `chart-fills.ts::groupNameColors`, which gives a chosen palette's names the text
+ * colour (#1918).
+ */
 export function resolveGroupTextColors(
   groupValues: string[],
   paletteName: string,
+  dark = false,
 ): Record<string, string> {
   const source = paletteName === 'default'
-    ? GROUP_TEXT_COLORS
+    ? (dark ? GROUP_TEXT_COLORS_DARK : GROUP_TEXT_COLORS)
     : resolveColorPalette(paletteName)
   const colors: Record<string, string> = {}
   groupValues.forEach((gv, i) => {
@@ -579,6 +658,8 @@ export interface VisibleOptions {
   barSize: boolean
   heatmapColor: boolean
   colorPalette: boolean
+  /** The *Patterns* option — where groups or stacked answers are told apart by colour alone. */
+  patterns: boolean
   responseColors: boolean
   pointSize: boolean
   dataWidth: boolean
@@ -694,6 +775,11 @@ export function getVisibleOptions(
     barSize: (chartType === 'horizontal_bar' || chartType === 'stacked_bar' || isVerticalBar) && !isCrossTab && !isHistogram,
     heatmapColor: chartType === 'heatmap' || isCrossTab,
     colorPalette: chartType !== 'heatmap' && chartType !== 'table' && chartType !== 'frequency_table' && !isCrossTab && chartType !== null,
+    // The *Patterns* option (2026-12-08): where a LEGEND keys groups or stacked answers by colour.
+    // A chart of one colour, or one whose bars are each named on the axis (an ungrouped frequency
+    // bar, D3), has nothing for a pattern to tell apart — *Monochrome* prints it in greys.
+    patterns: chartType !== 'heatmap' && chartType !== 'table' && chartType !== 'frequency_table' && !isCrossTab && chartType !== null
+      && (state.grouped || chartType === 'stacked_bar'),
     // #1757 AQ-7: only where bars are coloured BY RESPONSE — a stacked bar, and an
     // ungrouped frequency bar. A heatmap colours by value (*Heatmap color*), and a
     // grouped frequency bar colours by group.
@@ -898,7 +984,10 @@ export interface HeatmapRow {
   label: string
   fullLabel?: string
   metricLabel?: string
+  /** The group name's colour (`chart-fills.ts::groupNameColors`). */
   groupColor?: string
+  /** The dot beside the name (`groupDotColors`); the name's colour when absent. */
+  groupDotColor?: string
   metricId: number
   cells: (HeatmapCell | null)[]
   totalN: number
@@ -1353,7 +1442,7 @@ function heatmapCells(
  */
 export function shapeHeatmapRows(
   metrics: MetricDefinitionResponse[],
-  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string>; groupDotColors?: Record<string, string> },
   labelMap?: Map<number, string>,
 ): HeatmapData {
   const isGrouped = isGroupedMetrics(metrics)
@@ -1404,6 +1493,7 @@ export function shapeHeatmapRows(
   const organization = options?.groupOrganization || 'variable-first'
 
   const gtc = options?.groupTextColors
+  const gdc = options?.groupDotColors
 
   const buildRow = (m: MetricDefinitionResponse, r: typeof m.results[0], isLast: boolean) => {
     const fl = metricDisplayLabel(m)
@@ -1423,6 +1513,7 @@ export function shapeHeatmapRows(
       fullLabel,
       metricLabel: dl,
       groupColor: gtc?.[r.group_value!],
+      groupDotColor: gdc?.[r.group_value!],
       metricId: m.id,
       cells: heatmapCells(r, columnLabels, metricLabels, counts, percentages),
       totalN: r.valid_n,
@@ -1879,7 +1970,10 @@ export interface StackedBarRow {
   label: string
   fullLabel?: string
   metricLabel?: string
+  /** The group name's colour (`chart-fills.ts::groupNameColors`). */
   groupColor?: string
+  /** The dot beside the name (`groupDotColors`); the name's colour when absent. */
+  groupDotColor?: string
   metricId: number
   /** #1412 — `percentage: null` on every segment of an `undefinedStatistic` row. */
   segments: { label: string; count: number; percentage: number | null }[]
@@ -1927,7 +2021,7 @@ function stackedSegments(
 export function shapeStackedBars(
   metrics: MetricDefinitionResponse[],
   paletteName?: string,
-  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; customColors?: Record<string, string>; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string> },
+  options?: { hiddenLabels?: string[]; categoryOrder?: CategoryOrder; customColors?: Record<string, string>; hiddenGroupValues?: string[]; groupOrganization?: GroupOrganization; sortOrder?: SortOrder; groupTextColors?: Record<string, string>; groupDotColors?: Record<string, string> },
   labelMap?: Map<number, string>,
 ): StackedBarData {
   const isGrouped = isGroupedMetrics(metrics)
@@ -1980,6 +2074,7 @@ export function shapeStackedBars(
   const rows: StackedBarRow[] = []
   const organization = options?.groupOrganization || 'variable-first'
   const sgtc = options?.groupTextColors
+  const sgdc = options?.groupDotColors
 
   const buildRow = (m: MetricDefinitionResponse, r: typeof m.results[0], isLast: boolean) => {
     const fl = metricDisplayLabel(m)
@@ -1998,6 +2093,7 @@ export function shapeStackedBars(
       fullLabel,
       metricLabel: dl,
       groupColor: sgtc?.[r.group_value!],
+      groupDotColor: sgdc?.[r.group_value!],
       metricId: m.id,
       ...stackedSegments(r, responseLabels, counts, percentages),
       totalN: r.valid_n,
@@ -2212,6 +2308,7 @@ export interface DivergingBarRow {
   fullLabel?: string
   metricLabel?: string
   groupColor?: string
+  groupDotColor?: string
   metricId: number
   totalN: number
   groupLabel?: string
@@ -2323,6 +2420,7 @@ export function shapeDivergingStackedBars(
       fullLabel: row.fullLabel,
       metricLabel: row.metricLabel,
       groupColor: row.groupColor,
+      groupDotColor: row.groupDotColor,
       metricId: row.metricId,
       totalN: row.totalN,
       groupLabel: row.groupLabel,
@@ -2351,9 +2449,66 @@ export function shapeDivergingStackedBars(
   }
 }
 
-// ── Line chart data ─────────────────────────────────────────────────────────
+/**
+ * The response labels a selection's results carry — each result's `scale_order`, else its count keys —
+ * plus the values the chart excludes, so they stay listed. The Analysis page's Exclude Values and Hide
+ * from Chart lists read them, and a diverging chart's automatic centre is read from them, on the page
+ * and on a Canvas (#1925): one reading, or the two draw different middles.
+ */
+export function responseLabelsOf(
+  metrics: readonly MetricDefinitionResponse[],
+  excludeValues: readonly string[],
+): string[] {
+  const labels = new Set<string>()
+  for (const m of metrics) {
+    for (const r of m.results) {
+      if (r.result_data?.scale_order) {
+        (r.result_data.scale_order as string[]).forEach(k => labels.add(k))
+      } else if (r.result_data?.counts) {
+        Object.keys(r.result_data.counts).forEach(k => labels.add(k))
+      }
+    }
+  }
+  for (const v of excludeValues) labels.add(v)
+  return Array.from(labels)
+}
 
-export const LINE_DASH_PATTERNS = [undefined, '5 3', '2 4', '8 3 2 3'] as const
+/** Whether the selection's results carry more than one `scale_order` (#1925: page and Canvas alike). */
+export function metricsHaveMixedScales(metrics: readonly MetricDefinitionResponse[]): boolean {
+  const scaleOrders: string[] = []
+  for (const m of metrics) {
+    for (const r of m.results) {
+      if (r.result_data?.scale_order) scaleOrders.push(JSON.stringify(r.result_data.scale_order))
+    }
+  }
+  if (scaleOrders.length <= 1) return false
+  return new Set(scaleOrders).size > 1
+}
+
+/**
+ * #1925 — a stacked bar's DIVERGING figure, or `null` when the chart is not diverging: ONE decision for
+ * the Analysis page and a Canvas embed. A Canvas never read the saved `diverging` / `diverging_center`,
+ * so a diverging chart placed there drew as an ordinary 100 % stacked bar — on the Canvas and in every
+ * image exported from it — under the same title. The centre is the one the researcher chose, else the
+ * automatic one (`detectDivergingCenter` over `responseLabelsOf`).
+ */
+export function divergingFigure(
+  stackedData: StackedBarData,
+  options: {
+    diverging: boolean
+    center: string | null
+    auto: DivergingCenterResult
+    hasMixedScales: boolean
+  },
+): DivergingStackedBarData | null {
+  if (!options.diverging) return null
+  const centerLabel = options.center || options.auto.centerLabel
+  const centerMode = options.center ? 'center' as const : options.auto.mode
+  return shapeDivergingStackedBars(stackedData, centerLabel, centerMode, options.hasMixedScales)
+}
+
+// ── Line chart data ─────────────────────────────────────────────────────────
+// A group's dash and marker: `lib/chart-fills.ts::lineStyle` (D3, 2026-12-08).
 
 export interface LineChartPoint {
   label: string
@@ -2624,6 +2779,48 @@ export function computeLogDomain(values: number[]): [number, number] | null {
   // Round max up to nearest power of 10
   const maxLog = Math.pow(10, Math.ceil(Math.log10(maxVal)))
   return [minLog, Math.max(maxLog, minLog * 10)]
+}
+
+/** A round step for about `parts` intervals over `span`: 1, 2, 2.5 or 5 × 10^k. */
+function niceStep(span: number, parts: number): number {
+  const raw = span / parts
+  const magnitude = Math.pow(10, Math.floor(Math.log10(raw)))
+  const fraction = raw / magnitude
+  const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10
+  return nice * magnitude
+}
+
+/**
+ * #1914 — a bar chart's value axis when a value is below zero and the researcher set no minimum.
+ * The bar charts fix their axis at `[0, max]` (`GroupedScalarBarChart` always, `HorizontalBarChart`
+ * with intervals); a negative mean is outside it, so recharts widened the axis to the value itself
+ * and counted its ticks from there — the *Score Gain* means by school ticked at −3.0909, 1.9091,
+ * 6.9091, 11.9091. Here both ends are multiples of one round step, and the ticks are given, so they
+ * read round and one of them is 0.
+ *
+ * `max` is the chart's own top (padded, or the researcher's *Max*, which is kept as set). `null`:
+ * nothing is below zero, or the researcher set a minimum — the chart keeps its own rule.
+ */
+export function axisBelowZero(
+  values: readonly (number | null | undefined)[],
+  max: number | undefined,
+  explicit: { min?: number | null; max?: number | null },
+  parts = 4,
+): { domain: [number, number]; ticks: number[] } | null {
+  if (explicit.min != null) return null
+  const finite = values.filter((v): v is number => v != null && Number.isFinite(v))
+  if (finite.length === 0) return null
+  const lo = Math.min(...finite)
+  if (!(lo < 0)) return null
+  const hi = Math.max(0, max ?? Math.max(...finite))
+  const step = niceStep(hi - lo, parts)
+  const bottom = Math.floor(lo / step) * step
+  const top = explicit.max != null ? explicit.max : Math.ceil(hi / step) * step
+  const ticks: number[] = []
+  for (let i = 0; bottom + i * step <= top + step * 1e-9; i++) {
+    ticks.push(Number((bottom + i * step).toPrecision(12)))
+  }
+  return { domain: [bottom, top], ticks }
 }
 
 // ── Shared formatting utilities ──────────────────────────────────────────────

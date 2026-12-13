@@ -124,14 +124,16 @@ export default function CodebookToolbar({
         {/* Center: Search */}
         <div className="relative flex-1 min-w-[140px] max-w-sm">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-mm-text-faint" />
+          {/* #1891 — the box shows its own text (`searchText`); the URL's `search`, which
+              renders a transition later, is the applied filter the badge counts. */}
           <input
             type="text"
-            value={cb.search}
+            value={cb.searchText}
             onChange={e => cb.setSearch(e.target.value)}
             placeholder="Filter codes…"
             className="w-full pl-7 pr-7 py-1.5 text-xs rounded-md border border-mm-border-subtle bg-mm-bg text-mm-text placeholder:text-mm-text-faint focus:outline-none focus:ring-1 focus:ring-mm-blue/50"
           />
-          {cb.search && (
+          {cb.searchText && (
             <button
               onClick={() => cb.setSearch('')}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-mm-text-faint hover:text-mm-text-secondary"
@@ -384,9 +386,13 @@ export default function CodebookToolbar({
                 <span className="text-mm-text-faint mt-3.5">{'\u2013'}</span>
                 <div className="flex-1">
                   <label className="text-mm-text-faint text-[10px] mb-0.5 block">Max</label>
+                  {/* The same upper bound as Min and both sliders (#1909 c: with no `max`, Chrome
+                      exposed this box as valuemin 0, valuemax 0 while it held 9). `sliderMax`
+                      includes `cb.maxSeg`, so a typed value is never above it; empty stays ∞. */}
                   <input
                     type="number"
                     min={0}
+                    max={sliderMax}
                     value={cb.maxSeg ?? ''}
                     onChange={e => {
                       const v = e.target.value

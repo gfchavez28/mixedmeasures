@@ -79,6 +79,12 @@ vi.mock('@/lib/api', async () => {
   }
 })
 
+// #1892 — the Cross-Analysis view is reached here only to test the tab that opens it;
+// its panel fetches through five text-analysis endpoints this harness does not serve.
+vi.mock('@/components/CrossAnalysisPanel', () => ({
+  default: () => <div>Cross-analysis panel</div>,
+}))
+
 vi.mock('@/layouts/ProjectLayout', () => ({
   useProjectLayout: () => ({ projectId: 1, openCodebook: vi.fn(), setBreadcrumbLabel: vi.fn() }),
 }))
@@ -762,6 +768,59 @@ describe('#1755 — By Text pages the column on screen', () => {
   })
 })
 
+// 🔴 #1965 — driven 2026-12-13 (the pre-cut `/ux-audit`, P1, on the example): a strip opened on
+// R0002 stayed open on R0004's page and a click there rated R0002. A move to another column or
+// record closes it; each case opens the strip first (the positive control).
+describe('#1965 — an open rating strip closes when the text it rates leaves the screen', () => {
+  const rated = (id: number, extra: Partial<TextCodingResponse> = {}) => text(id, `Answer ${id}.`, {
+    applied_code_ids: [7],
+    applied_code_details: [{ code_id: 7, user_id: 1, attribution: null, is_universal: false,
+                             magnitude: 0, magnitude_conflict: null }],
+    ...extra,
+  })
+
+  it('By Text: *Next column* closes it, so a digit there rates nothing', async () => {
+    twoColumns()
+    list.mockImplementation((_pid: number, params: { column_ids: string }) => Promise.resolve(
+      params.column_ids === '11'
+        ? page([text(201, 'A Q8 answer.', { column_id: 11, column_name: 'Q8' })])
+        : page([rated(102)]),
+    ))
+    renderView()
+    fireEvent.click(await findRow(102))
+    fireEvent.keyDown(document.body, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    fireEvent.click(screen.getByRole('button', { name: 'Next column' }))
+    await findRow(201)
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    fireEvent.keyDown(document.body, { key: '3' })
+    await new Promise(r => setTimeout(r, 50))
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('By Record: *Next record* closes it', async () => {
+    twoColumns('by_record')
+    list.mockResolvedValue(page([
+      rated(102, { dataset_row_id: 1, row_identifier: 'R1' }),
+      text(103, 'Record 1, Q8.', { dataset_row_id: 1, row_identifier: 'R1', column_id: 11, column_name: 'Q8' }),
+      text(104, 'Record 2, Q7.', { dataset_row_id: 2, row_identifier: 'R2' }),
+      text(105, 'Record 2, Q8.', { dataset_row_id: 2, row_identifier: 'R2', column_id: 11, column_name: 'Q8' }),
+    ], { total_texts: 4, total_rows: 2, has_more: false }))
+    // ByRecordPanel scrolls the selected card into view; jsdom has no such method.
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    renderView()
+    expect(await screen.findByText('1 of 2')).toBeInTheDocument()
+    const card = (await screen.findAllByRole('option')).find(o => o.textContent?.includes('Answer 102.'))
+    expect(card, 'record 1’s rated answer is on screen').toBeTruthy()
+    fireEvent.click(card!)
+    fireEvent.keyDown(document.body, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
+    expect(await screen.findByText('2 of 2')).toBeInTheDocument()
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+  })
+})
+
 describe('#1755 — By Record pages by record', () => {
   // Three records, two questions each. Page 1 ends INSIDE record 2.
   const r = (id: number, row: number, column: 10 | 11, extra: Partial<TextCodingResponse> = {}) =>
@@ -1027,5 +1086,291 @@ describe('#1766 — a selection holds only the texts the new list shows', () => 
     expect(await screen.findByText('All 1 response loaded')).toBeInTheDocument()
     expect(document.getElementById('text-102')).toHaveAttribute('aria-selected', 'true')
     expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^Deselected/), expect.anything())
+  })
+})
+
+/**
+ * #1921 — Code Text had no way back to the Data view it was opened from: the Data
+ * view's *Code Text* is one click in, and this page offered no link, tab or "back
+ * to". The header now links to the Data view of the dataset whose column is on
+ * screen, named for it, and follows *Next column* across datasets.
+ */
+describe('#1921 — the way back to the data', () => {
+  function renderWithDataRoute() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={['/projects/1/datasets/text-coding']}>
+            <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+              <Routes>
+                <Route path="/projects/:projectId/datasets/text-coding" element={<TextCodingView />} />
+                <Route path="/projects/:projectId/datasets/:datasetId" element={<p>Data view of dataset {'{id}'}</p>} />
+              </Routes>
+            </VirtuosoMockContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('🔴 names the dataset and opens its Data view', async () => {
+    renderWithDataRoute()
+    const back = await screen.findByRole('link', { name: 'Back to Survey data' })
+    expect(back).toHaveAttribute('href', '/projects/1/datasets/1')
+    expect(back).toHaveTextContent('Survey data')
+    fireEvent.click(back)
+    expect(await screen.findByText('Data view of dataset {id}')).toBeInTheDocument()
+  })
+
+  it('🔴 follows the column on screen into another dataset', async () => {
+    columns.mockResolvedValue({ columns: [
+      { column_id: 10, dataset_id: 1, dataset_name: 'Survey', column_name: 'Q7', column_text: 'Anything else?',
+        column_type: 'open_text', sequence_order: 0, total_rows: 2, non_empty_rows: 2, coded_rows: 1 },
+      { column_id: 20, dataset_id: 2, dataset_name: 'Follow-up wave', column_name: 'F2', column_text: 'Since then?',
+        column_type: 'open_text', sequence_order: 0, total_rows: 2, non_empty_rows: 2, coded_rows: 0 },
+    ] })
+    getConfig.mockResolvedValue({
+      view_mode: 'by_text', focal_column_ids: [10, 20], dataset_filter_ids: null, random_seed: null,
+      context_visibility: {}, hide_empty: true, starred_value_ids: [],
+      treat_as_empty: [], treat_as_empty_is_default: true,
+    })
+    renderWithDataRoute()
+    expect(await screen.findByRole('link', { name: 'Back to Survey data' })).toHaveAttribute('href', '/projects/1/datasets/1')
+    fireEvent.click(screen.getByRole('button', { name: 'Next column' }))
+    const back = await screen.findByRole('link', { name: 'Back to Follow-up wave data' })
+    expect(back).toHaveAttribute('href', '/projects/1/datasets/2')
+  })
+
+  it('says nothing before the column list answers', async () => {
+    let answer: (v: unknown) => void = () => {}
+    columns.mockReturnValue(new Promise(r => { answer = r }))
+    renderWithDataRoute()
+    await screen.findByRole('tab', { name: 'Coding' })
+    expect(screen.queryByRole('link', { name: /^Back to/ })).toBeNull()
+    answer({ columns: [{
+      column_id: 10, dataset_id: 1, dataset_name: 'Survey', column_name: 'Q7', column_text: 'Anything else?',
+      column_type: 'open_text', sequence_order: 0, total_rows: 2, non_empty_rows: 2, coded_rows: 1,
+    }] })
+    expect(await screen.findByRole('link', { name: 'Back to Survey data' })).toBeInTheDocument()
+  })
+})
+
+/**
+ * #1892 — the toolbar's *Main view* and *View mode* tablists ignored the arrow keys and made
+ * every tab its own Tab stop (the 12-06e `/ux-audit`, CONFIRMED live; name-sweep run 20 read
+ * no `tabindex` on any of the four tabs). Both are the house `SegmentedControl` now.
+ *
+ * Keys are pressed ON the focused tab — where a real keydown lands — so they also bubble to the
+ * page's window listeners, which must not act on them too.
+ */
+describe('#1892 — Text Coding\'s two tablists follow the arrow keys', () => {
+  const tab = (name: string) => screen.getByRole('tab', { name })
+  const r = (id: number, row: number, column: 10 | 11) =>
+    text(id, `Record ${row}, ${column === 10 ? 'Q7' : 'Q8'}.`, {
+      dataset_row_id: row, row_identifier: `R${row}`, column_id: column,
+      column_name: column === 10 ? 'Q7' : 'Q8',
+    })
+  const both = (row: number) => [r(row * 10, row, 10), r(row * 10 + 1, row, 11)]
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  it('each list is ONE Tab stop, on its selected tab', async () => {
+    renderView()
+    await findRow(101)
+    expect(screen.getByRole('tablist', { name: 'Main view' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'View mode' })).toBeInTheDocument()
+    expect(tab('Coding')).toHaveAttribute('tabindex', '0')
+    expect(tab('Cross-Analysis')).toHaveAttribute('tabindex', '-1')
+    expect(tab('By Text')).toHaveAttribute('tabindex', '0')
+    expect(tab('By Record')).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('both lists size their tabs to their labels — at equal width the toolbar wraps a line more at 640 px (#880)', async () => {
+    // Technique only: jsdom computes no layout. The measurement is in `tabWidth`'s docblock.
+    renderView()
+    await findRow(101)
+    for (const name of ['Main view', 'View mode']) {
+      expect(screen.getByRole('tablist', { name }).style.gridTemplateColumns, name).toBe('repeat(2, auto)')
+    }
+  })
+
+  it('Main view: ArrowRight opens Cross-Analysis with focus on its tab, and the tab names the panel shown', async () => {
+    renderView()
+    await findRow(101)
+    expect(tab('Coding')).toHaveAttribute('aria-controls', 'cv-panel-coding')
+    expect(screen.getByRole('tabpanel', { name: 'Coding' })).toHaveAttribute('id', 'cv-panel-coding')
+
+    act(() => tab('Coding').focus())
+    fireEvent.keyDown(tab('Coding'), { key: 'ArrowRight' })
+    await waitFor(() => expect(document.activeElement).toBe(tab('Cross-Analysis')))
+    expect(tab('Cross-Analysis')).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('Cross-analysis panel')).toBeInTheDocument()
+    // The tab → panel relation points only at what is mounted (#1892's dangling id).
+    expect(tab('Cross-Analysis')).toHaveAttribute('aria-controls', 'cv-panel-analysis')
+    expect(tab('Coding')).not.toHaveAttribute('aria-controls')
+    expect(screen.getByRole('tabpanel', { name: 'Cross-Analysis' })).toHaveAttribute('id', 'cv-panel-analysis')
+    // View mode belongs to the Coding view, and goes with it.
+    expect(screen.queryByRole('tablist', { name: 'View mode' })).toBeNull()
+
+    fireEvent.keyDown(tab('Cross-Analysis'), { key: 'Home' })
+    await waitFor(() => expect(document.activeElement).toBe(tab('Coding')))
+    expect(await screen.findByRole('tabpanel', { name: 'Coding' })).toBeInTheDocument()
+  })
+
+  it('View mode: ArrowRight to By Record finds the selected text\'s record, as a click does', async () => {
+    twoColumns()
+    list.mockImplementation((_pid: number, params: { offset?: number; group_by_record?: boolean }) => {
+      if (!params.group_by_record) {
+        return Promise.resolve(page([r(10, 1, 10), r(20, 2, 10), r(40, 4, 10)]))
+      }
+      return Promise.resolve((params.offset ?? 0) === 0
+        ? page([...both(1), ...both(2), r(30, 3, 10)], { total_texts: 8, total_rows: 4, has_more: true })
+        : page([r(31, 3, 11), ...both(4)], { total_texts: 8, total_rows: 4 }))
+    })
+    renderView()
+    fireEvent.click(await findRow(40))                                   // R4, on page 2 of By Record
+    act(() => tab('By Text').focus())
+    fireEvent.keyDown(tab('By Text'), { key: 'ArrowRight' })
+    await waitFor(() => expect(document.activeElement).toBe(tab('By Record')))
+    expect(tab('By Record')).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('4 of 4')).toBeInTheDocument()
+    expect(screen.getByText('Record 4, Q8.')).toBeInTheDocument()
+
+    // ArrowLeft goes back to By Text, focus with it.
+    fireEvent.keyDown(tab('By Record'), { key: 'ArrowLeft' })
+    await waitFor(() => expect(document.activeElement).toBe(tab('By Text')))
+    expect(tab('By Text')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('a click still switches each list (positive control)', async () => {
+    renderView()
+    await findRow(101)
+    fireEvent.click(tab('Cross-Analysis'))
+    expect(await screen.findByText('Cross-analysis panel')).toBeInTheDocument()
+    fireEvent.click(tab('Coding'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'By Record' }))
+    expect(tab('By Record')).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+/**
+ * #1945 — By Text's and By Record's arrow keys stand down for a key aimed at ANOTHER control.
+ *
+ * Both views keep a private `window` listener beside the shared hook, and neither asked where
+ * focus was: measured on a scratch install (2026-12-12c), ArrowDown on the focused *By Text* tab,
+ * on the Codebook slide-out's Close button and on the coder menu's button each moved the
+ * selection, so the next chord coded an answer the researcher had not picked; By Record's
+ * listener cancelled an ArrowDown aimed at its tab. Both now take the hook's vertical gates
+ * (#784, #789): `defaultPrevented`, then `focusIsOnAnotherControl`. The positive controls are
+ * the two entries #789 measured — focus on `<body>` and on the list itself — which must still
+ * move the selection, or the guard passes by breaking the feature.
+ *
+ * `fireEvent` returns false when the event was cancelled: a key stood down for is not.
+ */
+describe('#1945 — the views\' arrow keys leave a key aimed at another control alone', () => {
+  const tab = (name: string) => screen.getByRole('tab', { name })
+  const selectedRows = () => [...document.querySelectorAll('[aria-selected="true"]')]
+    .map(el => el.id)
+    .filter(id => id.startsWith('text-'))
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  describe('By Text', () => {
+    it('ArrowDown on the focused View mode tab selects nothing and is not cancelled', async () => {
+      renderView()
+      await findRow(101)
+      act(() => tab('By Text').focus())
+      expect(fireEvent.keyDown(tab('By Text'), { key: 'ArrowDown' })).toBe(true)
+      expect(selectedRows()).toEqual([])
+    })
+
+    it('ArrowDown on a toolbar button selects nothing', async () => {
+      renderView()
+      await findRow(101)
+      const button = screen.getByRole('button', { name: 'Codebook' })
+      act(() => button.focus())
+      expect(fireEvent.keyDown(button, { key: 'ArrowDown' })).toBe(true)
+      expect(selectedRows()).toEqual([])
+    })
+
+    it('a key something else already claimed is left alone', async () => {
+      renderView()
+      await findRow(101)
+      // `<body>` is not a control, so only the `defaultPrevented` gate can stand this down.
+      const claim = (e: KeyboardEvent) => e.preventDefault()
+      document.body.addEventListener('keydown', claim)
+      try {
+        fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+        expect(selectedRows()).toEqual([])
+      } finally {
+        document.body.removeEventListener('keydown', claim)
+      }
+    })
+
+    it('positive control: with nothing focused, ArrowDown selects the first answer (first arrival)', async () => {
+      renderView()
+      await findRow(101)
+      expect(fireEvent.keyDown(document.body, { key: 'ArrowDown' })).toBe(false)
+      await waitFor(() => expect(selectedRows()).toEqual(['text-101']))
+    })
+
+    it('positive control: from the focused grid, ArrowDown moves to the next answer', async () => {
+      renderView()
+      fireEvent.click(await findRow(101))
+      await waitFor(() => expect(selectedRows()).toEqual(['text-101']))
+      const grid = screen.getByRole('grid')
+      act(() => grid.focus())
+      expect(fireEvent.keyDown(grid, { key: 'ArrowDown' })).toBe(false)
+      await waitFor(() => expect(selectedRows()).toEqual(['text-102']))
+    })
+  })
+
+  describe('By Record', () => {
+    const r = (id: number, row: number, column: 10 | 11) =>
+      text(id, `Record ${row}, ${column === 10 ? 'Q7' : 'Q8'}.`, {
+        dataset_row_id: row, row_identifier: `R${row}`, column_id: column,
+        column_name: column === 10 ? 'Q7' : 'Q8',
+      })
+    const selectedCards = () => screen.queryAllByRole('option', { selected: true }).map(o => o.textContent)
+    beforeEach(() => {
+      twoColumns('by_record')
+      list.mockResolvedValue(page([r(10, 1, 10), r(11, 1, 11), r(20, 2, 10), r(21, 2, 11)]))
+    })
+
+    async function firstCardSelected() {
+      renderView()
+      await screen.findByText('Record 1, Q8.')
+      // With nothing focused, ArrowDown picks the record's first answer (the positive control).
+      fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+      await waitFor(() => expect(selectedCards()).toEqual([expect.stringContaining('Record 1, Q7.')]))
+    }
+
+    it('ArrowDown on the focused View mode tab leaves the selection where it was, uncancelled', async () => {
+      await firstCardSelected()
+      act(() => tab('By Record').focus())
+      expect(fireEvent.keyDown(tab('By Record'), { key: 'ArrowDown' })).toBe(true)
+      expect(selectedCards()).toEqual([expect.stringContaining('Record 1, Q7.')])
+    })
+
+    it('a key something else already claimed is left alone', async () => {
+      await firstCardSelected()
+      const claim = (e: KeyboardEvent) => e.preventDefault()
+      document.body.addEventListener('keydown', claim)
+      try {
+        fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+        expect(selectedCards()).toEqual([expect.stringContaining('Record 1, Q7.')])
+      } finally {
+        document.body.removeEventListener('keydown', claim)
+      }
+    })
+
+    it('positive control: with nothing focused, ArrowDown moves to the record\'s next answer', async () => {
+      await firstCardSelected()
+      fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+      await waitFor(() => expect(selectedCards()).toEqual([expect.stringContaining('Record 1, Q8.')]))
+    })
   })
 })

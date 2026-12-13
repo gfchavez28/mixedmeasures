@@ -26,8 +26,17 @@ const {
   createStartupDeadline,
   splashHtmlFor,
   MIGRATION_TIMEOUT_MS,
+  checkKeyOpensDatabase,
+  runStartupRestoreStep,
 } = require('./backend-process')
-const { resolveKey, saveRecoveryKeyToFile } = require('./key-manager')
+const { resolveKey, saveRecoveryKeyToFile, importRecoveryKey } = require('./key-manager')
+const {
+  runRecoveryKeyImport,
+  readRecoveryKeyFile,
+  importKeyFromFile,
+  confirmOtherInstallationOptions,
+} = require('./key-import')
+const { runStartupRestore } = require('./startup-restore')
 const { clampZoomFactor } = require('./zoom')
 const {
   createFatalLineCollector,
@@ -80,6 +89,8 @@ let crashReported = false
 // True while the crash dialog is up. Closing the splash for it can leave no window, and
 // 'window-all-closed' would then quit during the dialog's await on the clipboard — taking
 // the dialog down after the first "Copy details", the very behaviour this replaced.
+// #1742: also while the recovery-key import's dialogs are up, for the same reason — the
+// splash it shows during the key check closes with no other window open.
 let crashDialogShowing = false
 let mainWindow = null
 let splashWindow = null
@@ -90,6 +101,14 @@ let updater = null
 let startupDeadline = null
 let splashHtml = null
 let splashPhase = 'starting'
+// #1742 (its second half): what the engine is started WITH — set once the key is resolved,
+// and read again when the crash dialog's restore (or its import) starts it a second time,
+// with no restart of the app. `encryptionKeyHex` changes only by that import.
+let launch = null
+// Which start of the engine is the live one. Each start's exit handlers and its startup
+// catch report only for their own generation, so nothing the replaced engine was still
+// saying can reach the dialog of the one that followed it.
+let engineGeneration = 0
 
 function applyAppMenu() {
   // The app is a single-purpose tool; the default Electron menu (Reload /
@@ -151,14 +170,88 @@ function resolveEncryptionKey() {
   return result.keyHex
 }
 
-function startBackend(port, encryptionKeyHex, loopbackToken) {
-  const exe = resolveBackendExe({
+/** What `resolveEncryptionKeyOrImport` returns when the researcher chose Quit in the import. */
+const QUIT_FROM_IMPORT = Symbol('quit from the recovery-key import')
+
+/**
+ * #1742 — resolve the key, and when the stored one is lost or damaged (`resolveKey` marks
+ * the error `recoveryKeyImport`), offer the recovery-key import BEFORE the engine starts:
+ * the imported key is simply the key it starts with, so no restart (#1120 review F6).
+ *
+ * Returns the key hex, or null (plaintext), or QUIT_FROM_IMPORT. Throws what
+ * `resolveEncryptionKey` throws when no import is offered — startup()'s catch reports it.
+ * After a stored import it resolves AGAIN, reading the key back through the keyring as
+ * every later launch will; if that still fails, the import is offered again rather than
+ * a crash dialog whose text names a button it does not have.
+ */
+async function resolveEncryptionKeyOrImport(port) {
+  for (;;) {
+    try {
+      return resolveEncryptionKey()
+    } catch (err) {
+      if (!err || err.recoveryKeyImport !== true) throw err
+      const outcome = await offerRecoveryKeyImport(err, port)
+      if (outcome.quit) return QUIT_FROM_IMPORT
+      console.log(`key import: stored${outcome.setAside ? `; the key file before it is kept at ${outcome.setAside}` : ''}`)
+    }
+  }
+}
+
+/**
+ * The import's dialogs, wired (`key-import.js` holds the flow and its words). The check runs
+ * the engine in its own short process with the candidate key (`checkKeyOpensDatabase`), with
+ * the splash up meanwhile; nothing is stored until it opens the database and the researcher
+ * confirms.
+ */
+async function offerRecoveryKeyImport(err, port) {
+  crashDialogShowing = true
+  try {
+    return await runRecoveryKeyImport({ error: err, dialog, clipboard, ...keyImportDeps(port) })
+  } finally {
+    crashDialogShowing = false
+  }
+}
+
+/**
+ * What the recovery-key import needs from the app — the key error's import above, and the
+ * crash dialog's for a database another installation made (#1742's second half): the file
+ * read, the engine's check with the candidate key, the store, and the splash meanwhile.
+ */
+function keyImportDeps(port) {
+  const userData = app.getPath('userData')
+  return {
+    readKeyFile: (filePath) => readRecoveryKeyFile(filePath, fs),
+    checkKey: (keyHex) => checkKeyOpensDatabase({
+      spawn,
+      exe: engineExePath(),
+      env: buildSpawnEnv({ port, userData, baseEnv: process.env, encryptionKeyHex: keyHex }),
+      log: (msg) => console.log(msg),
+    }),
+    storeKey: (keyHex) => importRecoveryKey(keyHex, {
+      safeStorage,
+      keyFilePath: path.join(userData, KEY_FILE_NAME),
+      fs,
+    }),
+    defaultDir: downloadsDir(),
+    onChecking: () => createSplash(),
+    onChecked: () => closeSplash(),
+    log: (msg) => console.log(msg),
+  }
+}
+
+/** The engine's executable — one answer for the server and the key check. */
+function engineExePath() {
+  return resolveBackendExe({
     isPackaged: app.isPackaged,
     platform: process.platform,
     resourcesPath: process.resourcesPath,
     projectRoot: path.join(__dirname, '..'),
     override: process.env.MM_BACKEND_EXE,
   })
+}
+
+function startBackend(port, encryptionKeyHex, loopbackToken, generation) {
+  const exe = engineExePath()
   const env = buildSpawnEnv({
     port,
     userData: app.getPath('userData'),
@@ -198,8 +291,12 @@ function startBackend(port, encryptionKeyHex, loopbackToken) {
   // on that being prompt), REPORT on 'close' — with a short fallback timer, because a
   // stdio handle held open elsewhere would otherwise mean no dialog at all, which is
   // worse than an occasionally-generic one.
-  const report = (code, signal) => reportCrash({ code, signal })
+  // #1742: only the LIVE start reports — after the crash dialog's restore starts the
+  // engine again, nothing this one still says can reach the next one's dialog.
+  const live = () => generation === engineGeneration
+  const report = (code, signal) => { if (live()) reportCrash({ code, signal }) }
   child.on('exit', (code, signal) => {
+    if (!live()) return
     backendExited = true
     if (!isQuitting) setTimeout(() => report(code, signal), STDIO_DRAIN_GRACE_MS)
   })
@@ -218,6 +315,7 @@ function startBackend(port, encryptionKeyHex, loopbackToken) {
       console.error(`backend: ${(err && err.message) || err}`)
       return
     }
+    if (!live()) return
     backendExited = true
     // It never ran, so there is nothing to stop — and `stopBackend` on a child with
     // no pid would run `taskkill /pid undefined` on the way out.
@@ -244,6 +342,14 @@ function reportCrash({ code = null, signal = null, error = null }) {
     fatalLines: fatalCollector ? fatalCollector.lines() : [],
     startupError: error,
   })
+  // #1742: a startup refused because the database will not read offers the newest
+  // backup (and, for another installation's database, the recovery-key import). Only
+  // while starting — no window yet — and only when the engine named the kind.
+  const kind = fatalCollector ? fatalCollector.kind() : null
+  if (kind && launch && !mainWindow) {
+    offerStartupRestore(text, kind)
+    return
+  }
   // "Copy details" exists because the guidance names a PATH the researcher is being
   // asked to act on, and a native message box is not selectable — without this the
   // only way to report it onward is to retype it from a screenshot. The dialog stays up
@@ -255,6 +361,81 @@ function reportCrash({ code = null, signal = null, error = null }) {
       crashDialogShowing = false
       app.quit()
     })
+}
+
+/**
+ * #1742 (its second half) — the crash dialog with *Restore the newest backup* (and, for a
+ * database another installation made, *Import recovery key*): `startup-restore.js` holds
+ * the flow and its words. Each engine step runs in a short process of its own, with this
+ * launch's key, the splash saying what it is doing. A restore — or an import — ends in the
+ * engine starting again as usual; a Quit quits, as the plain crash dialog's does.
+ */
+function offerStartupRestore(text, kind) {
+  const env = buildSpawnEnv({
+    port: launch.port,
+    userData: app.getPath('userData'),
+    baseEnv: process.env,
+    encryptionKeyHex: launch.encryptionKeyHex,
+  })
+  const log = (msg) => console.log(msg)
+  const step = (name, backup, unusable) => runStartupRestoreStep({
+    spawn, exe: engineExePath(), env, step: name, backup, log, unusable,
+  })
+  crashDialogShowing = true
+  runStartupRestore({
+    text,
+    kind,
+    // An import needs a key in use (an encrypted install) and a keyring to store one in.
+    importOffered: launch.encryptionKeyHex !== null && safeStorage.isEncryptionAvailable(),
+    dialog,
+    clipboard,
+    findCandidate: (unusable) => step('find', undefined, unusable), // #1958: skip what run refused
+    restoreBackup: (filename) => step('run', filename),
+    importKey: () => importKeyFromFile({
+      dialog, ...keyImportDeps(launch.port), confirm: confirmOtherInstallationOptions(),
+    }),
+    onWorking: (phase) => showWorkingSplash(phase),
+    onDone: () => closeSplash(),
+    log,
+  }).then((outcome) => {
+    crashDialogShowing = false
+    if (outcome.restored || outcome.imported) {
+      if (outcome.imported) {
+        launch.encryptionKeyHex = outcome.imported.keyHex
+        console.log(`key import: stored${outcome.imported.setAside ? `; the key file before it is kept at ${outcome.imported.setAside}` : ''}`)
+      } else {
+        console.log(`restore: restored ${outcome.restored.backup && outcome.restored.backup.filename}; the data before it is kept as ${outcome.restored.pre_restore_backup}`)
+      }
+      restartEngine()
+      return
+    }
+    app.quit()
+  }, (err) => {
+    console.error(`crash dialog: ${(err && err.message) || err}`)
+    crashDialogShowing = false
+    app.quit()
+  })
+}
+
+/** The splash while a restore step runs, saying which ('finding' or 'restoring'). */
+function showWorkingSplash(phase) {
+  splashPhase = phase
+  if (splashWindow && !splashWindow.isDestroyed()) loadSplash()
+  else createSplash()
+}
+
+/**
+ * Start the engine again after the crash dialog's restore or import — the same start as
+ * the first (`startEngine`), with the reporting reset: the dialog that led here was that
+ * failure's one report, and the next start's failure, if any, gets its own.
+ */
+function restartEngine() {
+  crashReported = false
+  fatalCollector = null
+  backend = null
+  backendExited = false
+  splashPhase = 'starting'
+  startEngine()
 }
 
 function createSplash() {
@@ -498,19 +679,49 @@ async function startup() {
       if (`${item.getInitiatorOrigin()}/` !== appOrigin) return
       item.setSaveDialogOptions({ title: `Save “${item.getFilename()}”` })
     })
-    const encryptionKeyHex = resolveEncryptionKey()
+    const encryptionKeyHex = await resolveEncryptionKeyOrImport(port)
+    if (encryptionKeyHex === QUIT_FROM_IMPORT) {
+      // The researcher read the error and chose Quit in the import's own dialog, which is
+      // this failure's report (#724's one dialog): latch it, so nothing reports it again.
+      crashReported = true
+      app.quit()
+      return
+    }
+    launch = { port, encryptionKeyHex, loopbackToken }
+  } catch (err) {
+    reportCrash({ error: err })
+    return
+  }
+  await startEngine()
+}
+
+/**
+ * Start the engine, wait for it, and open the window — the first start, and the one after
+ * the crash dialog's restore or import (#1742), from `launch`. Its own generation: a
+ * failure that belongs to an earlier start is not reported here.
+ */
+async function startEngine() {
+  const generation = ++engineGeneration
+  const { port, encryptionKeyHex, loopbackToken } = launch
+  try {
     startupDeadline = createStartupDeadline()
-    backend = startBackend(port, encryptionKeyHex, loopbackToken)
+    backend = startBackend(port, encryptionKeyHex, loopbackToken, generation)
     createSplash()
     // #1743: the token lets the probe check the PROOF only our engine can give; it is never sent.
     await waitForHealth(port, { token: loopbackToken, isExited: () => backendExited, deadline: startupDeadline })
+    if (generation !== engineGeneration) return
     await createMainWindow(port)
     updater = setupUpdater()
   } catch (err) {
+    if (generation !== engineGeneration) return
     // #724: route through the ONE reporter. When the backend died on its way up it has
     // usually already told us why (MM-FATAL), and `waitForHealth` only ever reports the
     // symptom — "Backend process exited before it became healthy". Ranking lives in
     // crashDialogText, so the cause wins over the symptom no matter which arrives first.
+    // #1742: and when the engine EXITED, its own 'close' (or the fallback timer 250 ms
+    // after 'exit') reports — with the fatal line and its kind in hand, which a report
+    // from here could beat to the dialog and so lose the restore it offers.
+    if (err && err.exited) return
     if (err && err.phase === 'migrating') {
       // #1362: an update that outlasted its own deadline. Stop it BEFORE the dialog, so
       // what the dialog says (it was undone) is already true while it is on screen.

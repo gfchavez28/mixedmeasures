@@ -4,10 +4,13 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DndContext, useDroppable, type DragEndEvent } from '@dnd-kit/core'
 import { canvasApi, excerptsApi, materialsApi, memosApi, retryUnanswered, type CanvasListItem, type CanvasDetail, type CanvasTheme, type CanvasSnapshot, type PendingItem } from '@/lib/api'
 import { useListLoad } from '@/hooks/useListLoad'
+import { useDialogFromSelectItem } from '@/hooks/useDialogFromSelectItem'
 import { LoadState } from '@/components/LoadStatus'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { useHistory } from '@/hooks/useHistory'
-import { themeDeleteConfirmText, themeDeleteEntry, type ThemeDeleteHolds } from '@/lib/canvas-theme-delete-entry'
+import {
+  sectionNoun, themeDeleteConfirmText, themeDeleteConfirmTitle, themeDeleteEntry, type ThemeDeleteHolds,
+} from '@/lib/canvas-theme-delete-entry'
 import { useBlindMode } from '@/hooks/useBlindMode'
 import { useCoders, useMachineCoderIds } from '@/hooks/useCoders'
 import { useAuth } from '@/lib/auth-context'
@@ -58,8 +61,15 @@ import InlineEditableText from '@/components/InlineEditableText'
 import ThemeContextMenu from '@/components/canvas/ThemeContextMenu'
 import { extractMaterialSummary, extractAllMaterialSummaries, computeNestingDepth } from '@/components/canvas/canvas-utils'
 import type { InsertNodeHandle } from '@/components/canvas/ThemeEditor'
+import {
+  DROP_TARGET_NOT_READY_MESSAGE, dropTarget, insertPendingItem, liveFocusedEditor, type FocusedEditor,
+} from '@/components/canvas/focused-editor'
+import { useCanvasDragSensors } from '@/components/canvas/canvas-drag-sensors'
 import WritingCanvas from '@/components/canvas/WritingCanvas'
-import { RESTORE_HISTORY_NOTICE, restoreSnapshotSafely, type WritingSaves } from '@/components/canvas/writing-saves'
+import {
+  RESTORE_HISTORY_NOTICE, restoreSnapshotSafely, UnsavedSectionsError, unsavedSectionsNotice, type WritingSaves,
+} from '@/components/canvas/writing-saves'
+import { saveFailureMessage } from '@/lib/api/error-utils'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import JointDisplayBuilder from '@/components/canvas/joint-display/JointDisplayBuilder'
 import DisplayDialogHost from '@/components/canvas/joint-display/DisplayDialogHost'
@@ -343,7 +353,9 @@ export default function CanvasView() {
   const canvasId = canvasIdParam ? Number(canvasIdParam) : null
 
   const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null)
-  const [deleteThemeTarget, setDeleteThemeTarget] = useState<{ id: number; name: string; holds: ThemeDeleteHolds } | null>(null)
+  const [deleteThemeTarget, setDeleteThemeTarget] = useState<{
+    id: number; name: string; sectionType: 'theme' | 'prose'; holds: ThemeDeleteHolds
+  } | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const [newCanvasDialogOpen, setNewCanvasDialogOpen] = useState(false)
   /**
@@ -361,12 +373,19 @@ export default function CanvasView() {
   const history = useHistory()
 
   // Focus tracking for material insertion
-  const focusedEditorRef = useRef<{ themeId: number | null; insertNode: InsertNodeHandle | null } | null>(null)
+  const focusedEditorRef = useRef<FocusedEditor | null>(null)
   const themeInsertNodeRefs = useRef(new Map<number, { current: InsertNodeHandle | null }>())
+  // 🔴 #1908 — every insert asks for the remembered editor through this: after Writing → Spatial →
+  // Writing it was a destroyed editor's handle, which inserts nothing and says nothing.
+  const liveEditor = useCallback(
+    () => liveFocusedEditor(focusedEditorRef.current, themeInsertNodeRefs.current), [],
+  )
   /** #1815 — the mounted Writing view's saves, settled and closed before a snapshot restore. */
   const writingSavesRef = useRef<WritingSaves | null>(null)
   /** #1815 — the Writing view's key: a restore's rebuild advances it once the canvas is re-read. */
   const [writingGeneration, setWritingGeneration] = useState(0)
+  /** #1982 — the body's drag context (the *Unsorted* inbox → an outline theme), as the sections' one. */
+  const dragSensors = useCanvasDragSensors()
 
   // Materials drawer state
   /** #963 — where focus lands when the materials pane goes `inert` on close. */
@@ -589,6 +608,20 @@ export default function CanvasView() {
       setRestoreTarget(null)
       toast.success('Snapshot restored')
     },
+    onError: (err) => {
+      // 🔴 #1884 — stopped before anything was sent: a section's change could not be saved, and
+      // the restore would have discarded its editor. The confirm closes, so the text is reachable.
+      if (err instanceof UnsavedSectionsError) {
+        const names = err.themeIds
+          .map(id => canvas?.themes.find(t => t.id === id)?.name)
+          .filter((n): n is string => !!n)
+        const notice = unsavedSectionsNotice(names)
+        setRestoreTarget(null)
+        toast.error(notice.title, { description: notice.description })
+        return
+      }
+      toast.error(saveFailureMessage(err))
+    },
   })
 
   const deleteSnapshotMut = useMutation({
@@ -647,16 +680,24 @@ export default function CanvasView() {
 
   // ── Handlers ───────────────────────────────────────────────────────────
 
+  // #1994: *New canvas…* is an item of the picker, so the dialog opens only
+  // once the picker has closed and handed focus back to its trigger.
+  const openNewCanvasDialog = useCallback(() => {
+    setNewCanvasName('')
+    setNewCanvasDialogOpen(true)
+  }, [])
+  const newCanvasFromPicker = useDialogFromSelectItem(openNewCanvasDialog)
+  const requestNewCanvasFromPicker = newCanvasFromPicker.request
+
   const handleCanvasSelect = useCallback((value: string) => {
     if (value === '__new__') {
-      setNewCanvasName('')
-      setNewCanvasDialogOpen(true)
+      requestNewCanvasFromPicker()
     } else if (value === '__toggle_archived__') {
       setShowArchived(prev => !prev)
     } else {
       setSearchParams({ canvas: value })
     }
-  }, [setSearchParams])
+  }, [setSearchParams, requestNewCanvasFromPicker])
 
   const handleCreateCanvasSubmit = useCallback(() => {
     const name = newCanvasName.trim()
@@ -678,8 +719,8 @@ export default function CanvasView() {
   // marks off the Coders layer exactly as the rendered embed does.
   const machineCoderIds = useMachineCoderIds()
   const timelineLens = useMemo(
-    () => ({ blind: withholding, self: user?.id ?? null, machineCoderIds }),
-    [withholding, user?.id, machineCoderIds],
+    () => ({ blind: withholding, self: user?.id ?? null, machineCoderIds, selfName: user?.username ?? null }),
+    [withholding, user?.id, machineCoderIds, user?.username],
   )
   // A joint display's export names each meta-inference's author (D170) — by the roster's name,
   // as the Compact view does; the report itself withholds a colleague's while blind.
@@ -770,7 +811,7 @@ export default function CanvasView() {
     let createdThemeId: number | null = null
     history.execute({
       type: 'canvas_theme_create',
-      description: `Create theme "${data.name}"`,
+      description: `Create ${sectionNoun(data.section_type)} "${data.name}"`,
       redo: async () => {
         const theme = await canvasApi.createTheme(projectId, canvasId!, data)
         createdThemeId = theme.id
@@ -795,6 +836,7 @@ export default function CanvasView() {
     history.execute(themeDeleteEntry({
       themeId,
       name: theme.name,
+      sectionType: theme.section_type,
       api: {
         deleteTheme: id => canvasApi.deleteTheme(projectId, cid, id),
         restoreTheme: record => canvasApi.restoreTheme(projectId, cid, record),
@@ -816,7 +858,7 @@ export default function CanvasView() {
     if (holds.materials === 0 && holds.callouts === 0 && holds.children === 0) {
       executeThemeDelete(themeId)
     } else {
-      setDeleteThemeTarget({ id: themeId, name: theme.name, holds })
+      setDeleteThemeTarget({ id: themeId, name: theme.name, sectionType: theme.section_type, holds })
     }
   }, [canvas?.themes, executeThemeDelete])
 
@@ -837,7 +879,7 @@ export default function CanvasView() {
   // ── Material insertion handlers (insert Tiptap nodes via focusedEditorRef) ──
 
   const handleInsertExcerpt = useCallback(async (excerptId: number) => {
-    const ref = focusedEditorRef.current
+    const ref = liveEditor()
     if (!ref?.insertNode) { toast.info(themes.length > 0 ? 'Click into a theme editor first' : 'Create a theme first'); return }
     if (ref.themeId === null) { toast.info('Switch to a theme to embed materials'); return }
     setInsertingId(excerptId)
@@ -847,10 +889,10 @@ export default function CanvasView() {
       invalidateCanvas()
     } catch { toast.error('Failed to load excerpt') }
     finally { setInsertingId(null) }
-  }, [projectId, themes.length, invalidateCanvas])
+  }, [liveEditor, projectId, themes.length, invalidateCanvas])
 
   const handleInsertMaterial = useCallback(async (materialId: number) => {
-    const ref = focusedEditorRef.current
+    const ref = liveEditor()
     if (!ref?.insertNode) { toast.info(themes.length > 0 ? 'Click into a theme editor first' : 'Create a theme first'); return }
     if (ref.themeId === null) { toast.info('Switch to a theme to embed materials'); return }
     setInsertingId(materialId)
@@ -868,10 +910,10 @@ export default function CanvasView() {
       invalidateCanvas()
     } catch { toast.error('Failed to load chart data') }
     finally { setInsertingId(null) }
-  }, [projectId, themes.length, queryClient, invalidateCanvas])
+  }, [liveEditor, projectId, themes.length, queryClient, invalidateCanvas])
 
   const handleInsertMemo = useCallback(async (memoId: number) => {
-    const ref = focusedEditorRef.current
+    const ref = liveEditor()
     if (!ref?.insertNode) { toast.info(themes.length > 0 ? 'Click into a theme editor first' : 'Create a theme first'); return }
     if (ref.themeId === null) { toast.info('Switch to a theme to embed materials'); return }
     setInsertingId(memoId)
@@ -886,24 +928,24 @@ export default function CanvasView() {
       invalidateCanvas()
     } catch { toast.error('Failed to load memo') }
     finally { setInsertingId(null) }
-  }, [projectId, themes.length, invalidateCanvas])
+  }, [liveEditor, projectId, themes.length, invalidateCanvas])
 
   // ── Joint display (ROADMAP row 56): the builder, then the focused theme's insert ──
 
   const [jointBuilderOpen, setJointBuilderOpen] = useState(false)
   const openJointDisplayBuilder = useCallback(() => {
-    const ref = focusedEditorRef.current
+    const ref = liveEditor()
     if (!ref?.insertNode) { toast.info(themes.length > 0 ? 'Click into a theme editor first' : 'Create a theme first'); return }
     if (ref.themeId === null) { toast.info('Switch to a theme to embed materials'); return }
     setJointBuilderOpen(true)
-  }, [themes.length])
+  }, [liveEditor, themes.length])
   const handleInsertJointDisplay = useCallback((display: JointDisplayModel) => {
-    const ref = focusedEditorRef.current
+    const ref = liveEditor()
     if (!ref?.insertNode) { toast.info('Click into a theme editor first'); return }
     // `displayKey` keys the display's export table (no Material id); a uuid, as a row key is.
     ref.insertNode.insertJointDisplay({ displayKey: newRowKey(), display })
     invalidateCanvas()
-  }, [invalidateCanvas])
+  }, [liveEditor, invalidateCanvas])
 
   // ── Pending item handlers ─────────────────────────────────────────
 
@@ -912,25 +954,19 @@ export default function CanvasView() {
     canvasApi.removePendingItem(projectId, canvasId, itemId).then(invalidateCanvas)
   }, [projectId, canvasId, invalidateCanvas])
 
+  // 🔴 #1908 — the item leaves the inbox only once it went in, into an editor still on the page.
   const handleInsertPendingItem = useCallback(async (item: PendingItem) => {
-    const ref = focusedEditorRef.current
-    if (!ref?.insertNode) { toast.info(themes.length > 0 ? 'Click into a theme editor first' : 'Create a theme first'); return }
-    if (ref.themeId === null) { toast.info('Switch to a theme to embed materials'); return }
-    try {
-      if (item.item_type === 'excerpt') {
-        const e = await excerptsApi.get(projectId, item.source_id)
-        ref.insertNode.insertExcerpt(excerptEmbedAttrs(e))
-      } else if (item.item_type === 'material') {
-        const materials = await materialsApi.listAllMaterials(projectId)
-        const m = materials?.find(x => x.id === item.source_id)
-        if (m) ref.insertNode.insertChart({ materialId: m.id, config: JSON.stringify(m.config), title: m.custom_name ?? m.auto_name })
-      } else if (item.item_type === 'memo') {
-        const m = await memosApi.get(projectId, item.source_id)
-        ref.insertNode.insertMemo({ memoId: m.id, numericId: m.numeric_id, title: m.title ?? '', preview: (m.content ?? '').slice(0, 200) })
-      }
-      if (canvasId) canvasApi.removePendingItem(projectId, canvasId, item.id).then(invalidateCanvas)
-    } catch { toast.error('Failed to embed material') }
-  }, [projectId, canvasId, themes.length, invalidateCanvas])
+    await insertPendingItem(item, {
+      target: liveEditor,
+      hasThemes: themes.length > 0,
+      getExcerpt: id => excerptsApi.get(projectId, id),
+      listMaterials: () => materialsApi.listAllMaterials(projectId),
+      getMemo: id => memosApi.get(projectId, id),
+      removeItem: itemId => { if (canvasId) canvasApi.removePendingItem(projectId, canvasId, itemId).then(invalidateCanvas) },
+      info: message => toast.info(message),
+      error: message => toast.error(message),
+    })
+  }, [liveEditor, projectId, canvasId, themes.length, invalidateCanvas])
 
   // ── Relationship handlers (undoable) ──────────────────────────────
 
@@ -1032,37 +1068,27 @@ export default function CanvasView() {
     const themeId = over.data.current?.themeId as number | undefined
 
     if (pendingItemId && itemType && sourceId && themeId) {
-      // Look up the target theme's insertNodeRef
-      const targetRef = themeInsertNodeRefs.current.get(themeId)
-      if (!targetRef?.current) {
-        toast.info('Theme editor not ready')
-        return
-      }
-      try {
-        if (itemType === 'excerpt') {
-          const e = await excerptsApi.get(projectId, sourceId)
-          // #738: this hand-rolled the embed attrs and was FOUR of five wrong —
-          // raw `excerpt_text` (a clip's label is routinely empty, so the embed
-          // rendered blank), a conversation-only `sourceContext` (empty for
-          // documents AND clips), an unconditional `conversationId`, and no
-          // `observationId` at all, so a dragged clip's deep link could never
-          // resolve. `excerptEmbedAttrs` is the single source the other two
-          // insert paths already used; this third gesture (drag onto a theme)
-          // arrived after the docstring said there were only two.
-          targetRef.current.insertExcerpt(excerptEmbedAttrs(e))
-        } else if (itemType === 'material') {
-          const materials = await materialsApi.listAllMaterials(projectId)
-          const m = materials?.find(x => x.id === sourceId)
-          if (m) targetRef.current.insertChart({ materialId: m.id, config: JSON.stringify(m.config), title: m.custom_name ?? m.auto_name })
-        } else if (itemType === 'memo') {
-          const m = await memosApi.get(projectId, sourceId)
-          targetRef.current.insertMemo({ memoId: m.id, numericId: m.numeric_id, title: m.title ?? '', preview: (m.content ?? '').slice(0, 200) })
-        }
-        canvasApi.removePendingItem(projectId, canvasId, pendingItemId).then(invalidateCanvas)
-        setAnnouncement('Material inserted into theme')
-      } catch {
-        toast.error('Failed to embed material')
-      }
+      // #2004: a drop onto an outline theme goes through the click's insert (`insertPendingItem`),
+      // aimed at the dropped-on theme's editor — one rule for both doors. It looked the Material up
+      // itself, inserted nothing when the chart had been deleted, and still removed the item and
+      // announced an insert; now that chart STAYS in Unsorted and is said (#1908's sentence), and
+      // the item leaves the inbox, and the drop is announced, only once something went in.
+      // (#738's lesson holds through it: the excerpt's attrs come from `excerptEmbedAttrs` there.)
+      const inserted = await insertPendingItem(
+        { id: pendingItemId, item_type: itemType, source_id: sourceId },
+        {
+          target: () => dropTarget(themeId, themeInsertNodeRefs.current),
+          hasThemes: true,
+          noTargetMessage: DROP_TARGET_NOT_READY_MESSAGE,
+          getExcerpt: id => excerptsApi.get(projectId, id),
+          listMaterials: () => materialsApi.listAllMaterials(projectId),
+          getMemo: id => memosApi.get(projectId, id),
+          removeItem: itemId => { canvasApi.removePendingItem(projectId, canvasId, itemId).then(invalidateCanvas) },
+          info: message => toast.info(message),
+          error: message => toast.error(message),
+        },
+      )
+      if (inserted) setAnnouncement('Material inserted into theme')
       return
     }
 
@@ -1244,13 +1270,14 @@ export default function CanvasView() {
             dropdown open gesture. */}
         <Select value={canvasId ? String(canvasId) : ''} onValueChange={handleCanvasSelect}>
           <SelectTrigger
+            ref={newCanvasFromPicker.triggerRef}
             className="w-48 h-8 text-sm min-w-0 [&>span]:truncate [&>span]:min-w-0"
             aria-label="Select canvas"
             title={canvas?.name}
           >
             <SelectValue placeholder="Select canvas..." />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent onCloseAutoFocus={newCanvasFromPicker.onCloseAutoFocus}>
             {activeCanvases.map((c: CanvasListItem) => (
               <SelectItem key={c.id} value={String(c.id)}>
                 {c.name}
@@ -1651,7 +1678,9 @@ export default function CanvasView() {
       </div>
 
       {/* Canvas body */}
-      <DndContext onDragEnd={handleDragEnd}>
+      {/* #1982: the *Unsorted* inbox registers with THIS context, so it takes the Canvas's drag
+          setup — without sensors dnd-kit's defaults turned an item's click into a drag. */}
+      <DndContext sensors={dragSensors} onDragEnd={handleDragEnd}>
       <div className="flex flex-1 overflow-hidden">
         {/* Outline sidebar */}
         {outlineOpen && view === 'writing' && canvas && themes.length >= 3 && (
@@ -1875,7 +1904,8 @@ export default function CanvasView() {
       <AlertDialog open={deleteThemeTarget !== null} onOpenChange={(open) => { if (!open) setDeleteThemeTarget(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete section?</AlertDialogTitle>
+            {/* #1897 — named by its kind: a theme was asked "Delete section?" over a body about its nested themes. */}
+            <AlertDialogTitle>{deleteThemeTarget && themeDeleteConfirmTitle(deleteThemeTarget.sectionType)}</AlertDialogTitle>
             <AlertDialogDescription>
               {/* #1301 D269 — the materials stay in the project, and Ctrl+Z undoes the delete. */}
               {deleteThemeTarget && themeDeleteConfirmText(deleteThemeTarget.name, deleteThemeTarget.holds)}

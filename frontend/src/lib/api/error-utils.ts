@@ -84,6 +84,21 @@ export function isServerRefusal(err: unknown): boolean {
 }
 
 /**
+ * Did the server answer that the record is not there? (#1906)
+ *
+ * Every read of one project, source or dataset goes through the ownership gate
+ * (`routers/helpers.py::_get_project_or_404`) and then looks the record up inside
+ * that project, so a 404 means one thing to the reader: this address names nothing
+ * the researcher has. The page then says so (`components/NotFoundState.tsx`) rather
+ * than offering a Retry that cannot change the answer.
+ *
+ * ⚠️ Duck-typed on `status`, like the readers above.
+ */
+export function isNotFoundAnswer(err: unknown): boolean {
+  return (err as { status?: unknown } | null)?.status === 404
+}
+
+/**
  * Did the CLIENT stop waiting? (#957)
  *
  * `client.ts` bounds every request with `AbortSignal.timeout`, which rejects

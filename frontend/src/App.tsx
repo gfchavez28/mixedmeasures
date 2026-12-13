@@ -6,6 +6,7 @@ import { ThemedToaster } from '@/components/ThemedToaster'
 import { ZoomProvider } from '@/lib/zoom-context'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { variableViewPath } from '@/lib/dataset-routes'
+import LegacyRedirect from '@/components/LegacyRedirect'
 import Dashboard from '@/pages/Dashboard'
 import ProjectLayout from '@/layouts/ProjectLayout'
 import OverviewPage from '@/pages/OverviewPage'
@@ -54,26 +55,6 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>
-}
-
-/**
- * Redirect a retired project-scoped path to its replacement.
- *
- * Builds an ABSOLUTE path from `useParams` rather than a relative `<Navigate>`,
- * which is #636: a relative `to` resolves against the ROUTE, not the URL, and
- * both `"x"` and `"../x"` miss every route and fall through to the catch-all.
- *
- * ⚠️ **`location.search` is CARRIED, and that is load-bearing (2026-08-23).**
- * Without it this helper silently drops query parameters — and the Variables
- * view is deep-linked as `?column=N` from five surfaces, so a bookmark or a
- * pasted link would have landed on the right page with nothing selected and no
- * error. The two pre-existing callers pass no parameters, so carrying them is
- * a no-op there; dropping them was never a decision anyone took.
- */
-function LegacyRedirect({ to }: { to: string }) {
-  const { projectId } = useParams()
-  const { search } = useLocation()
-  return <Navigate to={`/projects/${projectId}/${to}${search}`} replace />
 }
 
 /**
@@ -151,12 +132,11 @@ function AppRoutes() {
         <Route path="analysis/quantitative" element={<AnalysisView />} />
         <Route path="analysis/canvas" element={<CanvasView />} />
         <Route path="analysis/canvas/compare" element={<CanvasCompareView />} />
-        {/* Relative `to` resolves against the ROUTE, not the URL: a bare "canvas"
-            appends (→ .../analysis/integrated/canvas) and "../canvas" ascends one
-            whole route (→ /projects/:id/canvas). Both miss and fall through to the
-            `*` catch-all. Three segments is the working form — same shape as the
-            `starred` redirect below. #636 */}
-        <Route path="analysis/integrated" element={<Navigate to="../analysis/canvas" replace />} />
+        {/* #1898 — through `LegacyRedirect`, which builds an absolute path (#636:
+            a relative `to` resolves against the ROUTE) and carries the query, so an
+            old `…/analysis/integrated?canvas=3` bookmark opens that canvas. The
+            literal `<Navigate>` it replaced dropped `?canvas=`. */}
+        <Route path="analysis/integrated" element={<LegacyRedirect to="analysis/canvas" />} />
         <Route path="analysis/codebook" element={<CodebookView />} />
         {/* #35 variant B — the rating sweep. Grouped under `analysis` for the
             same reason the codebook is: it is CROSS-SOURCE and code-level, so
@@ -168,7 +148,8 @@ function AppRoutes() {
             them. Entry point: the TopRail Analysis menu. */}
         <Route path="coding-import" element={<CodingImport />} />
         <Route path="participants" element={<ParticipantsPage />} />
-        <Route path="starred" element={<Navigate to="../analysis/qualitative?tab=quoteboard" replace />} />
+        {/* #1898 — the Quote Board tab, keeping whatever else the old address held. */}
+        <Route path="starred" element={<LegacyRedirect to="analysis/qualitative" params={{ tab: 'quoteboard' }} />} />
         <Route path="memos-notes" element={<MemosNotesPage />} />
       </Route>
 
@@ -178,7 +159,10 @@ function AppRoutes() {
       <Route path="/projects/:projectId/equivalence" element={<ProtectedRoute><LegacyRedirect to="datasets/variable-groups" /></ProtectedRoute>} />
       <Route path="/projects/:projectId/domains" element={<ProtectedRoute><LegacyRedirect to="datasets/variable-groups" /></ProtectedRoute>} />
       <Route path="/projects/:projectId/qualitative-analysis" element={<ProtectedRoute><LegacyRedirect to="analysis/qualitative" /></ProtectedRoute>} />
-      <Route path="/projects/:projectId/analysis" element={<ProtectedRoute><LegacyRedirect to="analysis/quantitative" /></ProtectedRoute>} />
+      {/* #1898 — no `/projects/:projectId/analysis` redirect here. One sat on this
+          line and never fired: the nested `analysis` route above (the Analysis Hub)
+          has the same path and wins, so an old bookmark from when `/analysis` was
+          the quantitative page opens the Hub, one click from Quantitative. */}
       <Route path="/projects/:projectId/charts" element={<ProtectedRoute><LegacyRedirect to="analysis/quantitative" /></ProtectedRoute>} />
 
       <Route path="*" element={<Navigate to="/" replace />} />

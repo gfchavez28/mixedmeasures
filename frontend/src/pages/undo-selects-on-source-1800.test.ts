@@ -51,8 +51,13 @@ const outsideTheHook = (block: string) => {
   return out
 }
 
-/** A write to the open page: a selection that is not a removal, a filter or search, an announcement. */
-const OPEN_PAGE_WRITE = /setSelected(?:Segments|Clips)\((?!\s*prev\b)|\bset(?:AnnounceText|SearchText|TextFilter|QuotedFilter|SpeakerFilter)\(/
+/**
+ * A write to the open page: a selection that is not a removal, a filter or search, an announcement.
+ * 🔴 #1885 (b) — the exemption is an updater that only REMOVES (`prev => prev.filter(…)`). It was
+ * any updater starting `prev`, so `setSelectedClips(prev => [created.id])` beside a correct hook
+ * call passed the scan and every page test (the 12-06c audit's mutant M4b).
+ */
+const OPEN_PAGE_WRITE = /setSelected(?:Segments|Clips)\((?!\s*prev\s*=>\s*prev\.filter\()|\bset(?:AnnounceText|SearchText|TextFilter|QuotedFilter|SpeakerFilter)\(/
 
 const offenders = (src: string) => blocksOf(src).filter(b => OPEN_PAGE_WRITE.test(outsideTheHook(b)))
 
@@ -83,6 +88,11 @@ describe('#1800 — undo entries write to the open page only through the hook', 
     expect(offenders("history.execute({ redo: async () => { setAnnounceText('Clip split.') } })")).toHaveLength(1)
     expect(offenders("history.execute({ redo: async () => { setSearchText('') } })")).toHaveLength(1)
     expect(offenders('history.execute({ undo: async () => { setSelectedClips(prev => prev.filter(id => id !== clipId)) } })')).toHaveLength(0)
+    // #1885 (b) — an updater that ADDS is a write, whatever its parameter is called (M4b's shape).
+    expect(offenders('history.execute({ redo: async () => { selectOnSource(5, [], () => {}); setSelectedClips(prev => [created.id]) } })')).toHaveLength(1)
+    expect(offenders('history.execute({ redo: async () => { setSelectedClips(prev => [...prev, created.id]) } })')).toHaveLength(1)
+    expect(offenders('history.execute({ redo: async () => { setSelectedSegments(prev => prev.concat(7)) } })')).toHaveLength(1)
+    expect(offenders('history.execute({ redo: async () => { setSelectedSegments((prev) => [7]) } })')).toHaveLength(1)
     expect(offenders("history.execute({ redo: async () => { selectOnSource(5, ids, () => setAnnounceText('Clip split.')) } })")).toHaveLength(0)
     expect(blocksOf("history.execute({ description: 'a (b' })")).toHaveLength(1)
   })

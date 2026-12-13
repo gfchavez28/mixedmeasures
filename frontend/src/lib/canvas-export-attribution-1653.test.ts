@@ -30,7 +30,7 @@ import {
   ATTRIBUTION_GONE_TEXT, SERVER_VOCABULARY, attributionIneligibleText, attributionUnusableNote,
 } from './joint-display-vocabulary'
 
-const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: 7, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 const NAMES = (id: number) => (id === 7 ? 'Me' : null)
 const CANVAS = { id: 1, name: 'Report' } as never
 

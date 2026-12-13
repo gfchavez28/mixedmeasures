@@ -201,6 +201,38 @@ export function withheldCoderScope(
 }
 
 /**
+ * #1814 / #1877 — the ids of the MODELS that coded this project, from its coverage
+ * (`codeAnalysisApi.coderCoverage`), ascending: `withheldCoderScope`'s third argument. One
+ * derivation for `useProjectCoderKinds` (the pages) and the Canvas export, which runs outside
+ * React and asks the coverage itself. Archived models count (their codings stay on the layer).
+ */
+export function projectMachineIds(
+  coverage: readonly { user_id: number; coder_type?: string }[],
+): number[] {
+  return coverage.filter(isMachineCoder).map(c => c.user_id).sort((a, b) => a - b)
+}
+
+/**
+ * #1990 — the same models' NAMES, by id, from the same coverage: what a Machine-layer Timeline's
+ * caption says it shows. Coverage names an archived model, which the roster does not; a model's
+ * name is not a colleague's, so blind mode does not withhold it (#1877).
+ */
+export function projectMachineNames(
+  coverage: readonly { user_id: number; username: string; coder_type?: string }[],
+): ReadonlyMap<number, string> {
+  return new Map(coverage.filter(isMachineCoder).map(c => [c.user_id, c.username] as const))
+}
+
+/**
+ * #1990 — the layer, in a saved figure's automatic name: nothing on the people's layer, else
+ * ` · Machine layer` / ` · Consensus layer` (`LAYER_SCOPE_META`'s label). Before it a Machine-layer
+ * figure and its people's twin were both "5 codes" in the Materials drawer and on the Canvas.
+ */
+export function layerNameSuffix(scope: LayerScope): string {
+  return scope === 'human' ? '' : ` · ${LAYER_SCOPE_META[scope].label} layer`
+}
+
+/**
  * #1814 — whether a blind-scope NOTICE ("only your own coding") is true on this layer, for a
  * surface whose read FOLLOWS the layer: only the people's layer is narrowed to the viewer. Under
  * Consensus the aggregate shows (DEC-H) and under Machine the model's coding shows, so the

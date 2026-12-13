@@ -44,6 +44,22 @@ export function restoreLostSentences(lost: ThemeRestoreLost): string[] {
   return out
 }
 
+/**
+ * #1897 — what the Canvas calls an item of each kind: a `theme`, or a prose `section` (the
+ * words its own header buttons use, *Delete theme …* / *Delete section …*). The delete confirm
+ * was titled "Delete section?" for a theme too, over a body about its nested themes; the
+ * history said "Delete theme" and "Create theme" for a section. A new section's kind is the
+ * server's default when the request names none (`schemas/canvas.py`: `"theme"`).
+ */
+export function sectionNoun(sectionType: 'theme' | 'prose' | undefined): 'theme' | 'section' {
+  return sectionType === 'prose' ? 'section' : 'theme'
+}
+
+/** #1897 — the delete confirm's title, by the item's kind. */
+export function themeDeleteConfirmTitle(sectionType: 'theme' | 'prose'): string {
+  return `Delete ${sectionNoun(sectionType)}?`
+}
+
 /** What a section holds that makes its delete ask first (`CanvasView`'s confirm). */
 export interface ThemeDeleteHolds {
   /** Excerpt, chart and memo embeds — each is a project material, so it stays in the project. */
@@ -91,6 +107,8 @@ export function themeDeleteConfirmText(name: string, holds: ThemeDeleteHolds): s
 export function themeDeleteEntry(opts: {
   themeId: number
   name: string
+  /** #1897 — its kind, so the history names a prose section "section". */
+  sectionType: 'theme' | 'prose'
   api: ThemeDeleteEntryApi
   /** Clear page state that named the deleted theme (its focus). */
   onDeleted: (themeId: number) => void
@@ -102,7 +120,7 @@ export function themeDeleteEntry(opts: {
   let record: ThemeRestoreRecord | null = null
   return {
     type: 'canvas_theme_delete',
-    description: `Delete theme "${name}"`,
+    description: `Delete ${sectionNoun(opts.sectionType)} "${name}"`,
     redo: async () => {
       const res = await api.deleteTheme(currentId)
       record = res.restore

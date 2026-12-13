@@ -318,6 +318,20 @@ def load(db: Session, project_uuid: str | None) -> Tombstones:
     return out
 
 
+def load_every_project(db: Session) -> dict[str, Tombstones]:
+    """#1936 — this installation's whole record, by project identity: the restore
+    preview asks it of every participant a backup holds (`withdrawn_participant`, the
+    one predicate). A project deleted since keeps its record (D8), so a backup that
+    still holds that project is checked too."""
+    out: dict[str, Tombstones] = {}
+    for puuid, etype, euuid, ihash in db.query(
+        RemovalTombstone.project_uuid, RemovalTombstone.entity_type,
+        RemovalTombstone.entity_uuid, RemovalTombstone.identifier_hash,
+    ):
+        out.setdefault(puuid, Tombstones()).add(etype, euuid, ihash)
+    return out
+
+
 def from_file(items: list[dict] | None) -> Tombstones:
     """A file's `tombstones` list. An unknown entity type is ignored, never trusted."""
     out = Tombstones()

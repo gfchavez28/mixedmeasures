@@ -23,7 +23,7 @@ import { comparisonsApi } from '@/lib/api'
 import { fetchChartTables } from './canvas-export'
 
 const NO_MACHINES: ReadonlySet<number> = new Set()
-const LENS = { blind: true, self: 7, machineCoderIds: NO_MACHINES }
+const LENS = { blind: true, self: 7, machineCoderIds: NO_MACHINES, selfName: null }
 const COMPARISON = {
   column_ids: [1], domain_ids: [], compare_by: 9, rc_view: 'comparisons',
   test_type: 'auto', nonparametric: false,

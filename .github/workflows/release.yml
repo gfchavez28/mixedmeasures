@@ -338,6 +338,31 @@ jobs:
           fi
           MM_PREFLIGHT=1 "$BIN"
 
+      # 2a-bis) The FROZEN engine's two recovery modes, on ALL THREE legs (#1935). The
+      #     recovery-key import stores a key only after the engine prints `MM-KEY-CHECK:
+      #     opens` (MM_KEY_CHECK=1), and the crash dialog's "Restore the newest backup" is
+      #     the engine's MM_STARTUP_RESTORE=find|run (#1742) — the two ways in on the day a
+      #     researcher has no other. Both were tested from source only; a module PyInstaller
+      #     did not collect, or a line the frozen Windows interpreter cannot print (#873),
+      #     would break them in the artifact alone — #858's shape again. The script builds a
+      #     throwaway ENCRYPTED install with the source app (this runner's Python holds the
+      #     build lock from the freeze step), then has the frozen engine check the right key,
+      #     a wrong one (writing nothing), find the backup, restore it, and read the result.
+      #     Windows runs it too: unlike the boot smoke below it starts no server. Proved
+      #     against a Linux freeze on 2026-12-10; a leg's first run is the 1.9.0 rc's, and a
+      #     change to this step is a pipeline change (RELEASING §3b). The script and the
+      #     wrong engines it must refuse: backend/tests/test_frozen_modes_check_1935.py.
+      - name: Smoke — the frozen engine's key check and startup restore (#1935)
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.eb_target }}" = "win" ]; then
+            BIN="./dist/mm-backend/mm-backend.exe"
+          else
+            BIN="./dist/mm-backend/mm-backend"
+          fi
+          python scripts/check_frozen_modes.py "$BIN"
+
       # 2b) Smoke the FROZEN backend on this OS — the one macOS-functional check we can
       #     do without a real Mac. Boots the onedir binary against a throwaway temp DB
       #     (so it runs Alembic migrations + app startup exactly like a first launch) and
@@ -635,7 +660,7 @@ jobs:
       #       above reads the built .app, not the zip. electron-builder 26.15.4 changed the tool
       #       that makes it (Info-ZIP `zip -y` → 7-Zip 24.09 with `-snl`); upstream's regression
       #       test checks symlinks on an unsigned x64 app and nothing else. Squirrel.Mac (Electron
-      #       44.9.3 and 44.11.2 vendor it at fffea30e plus #54844's ShipIt patch, the same patch tree;
+      #       44.9.3, 44.11.2 and 44.12.1 vendor it at fffea30e plus #54844's ShipIt patch, the same patch tree;
       #       44.5.1 had 8d808803, and
       #       neither change touches the two files named here) runs `/usr/bin/ditto -xk` with only DITTOABORT=1 in
       #       its environment (SQRLZipArchiver.m), then accepts the bundle only if

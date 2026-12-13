@@ -86,9 +86,9 @@ describe('getGroupValues', () => {
   })
 })
 
-// #417: numeric frequency bars should be one color (position carries the
-// meaning), not a rainbow; categorical labels and explicit palette/custom
-// choices keep per-label colors.
+// One variable's frequency bars (D3's second half, decided 2026-12-08): under the default palette
+// every bar takes ONE colour — each is named on its axis, so a colour per answer encodes nothing.
+// It was one colour for all-numeric answers only (#417), and then only with no custom colour set.
 describe('resolveFrequencyBarColors', () => {
   const single = resolveColorPalette('default')[0]
 
@@ -99,25 +99,22 @@ describe('resolveFrequencyBarColors', () => {
     expect(colors['60']).toBe(single)
   })
 
-  it('keeps per-label rainbow colors for categorical (non-numeric) labels', () => {
+  it('renders named (categorical) answers in a single color too under the default palette', () => {
     const colors = resolveFrequencyBarColors(['Yes', 'No', 'Maybe'], 'default', {})
-    expect(new Set(Object.values(colors)).size).toBe(3)
+    expect(Object.values(colors)).toEqual([single, single, single])
+    const mixed = resolveFrequencyBarColors(['10', '20', 'N/A'], 'default', {})
+    expect(Object.values(mixed)).toEqual([single, single, single])
   })
 
-  it('honors an explicit non-default palette even for numeric labels', () => {
+  it('honors an explicit non-default palette, answer by answer', () => {
     const colors = resolveFrequencyBarColors(['10', '20', '30'], 'warm', {})
-    // warm palette is multi-color → distinct per label, not collapsed to one.
-    expect(new Set(Object.values(colors)).size).toBeGreaterThan(1)
+    expect(Object.values(colors)).toEqual(resolveColorPalette('warm').slice(0, 3))
   })
 
-  it('honors custom colors instead of collapsing to one', () => {
-    const colors = resolveFrequencyBarColors(['10', '20'], 'default', { '10': '#abcdef' })
-    expect(colors['10']).toBe('#abcdef')
-  })
-
-  it('treats a label set with any non-numeric member as categorical', () => {
-    const colors = resolveFrequencyBarColors(['10', '20', 'N/A'], 'default', {})
-    expect(new Set(Object.values(colors)).size).toBe(3)
+  it('lets one answer keep a custom color while the rest stay one color', () => {
+    // Before D3 a single custom colour sent every OTHER bar back to a colour of its own.
+    const colors = resolveFrequencyBarColors(['10', '20', '30'], 'default', { '10': '#abcdef' })
+    expect(colors).toEqual({ '10': '#abcdef', '20': single, '30': single })
   })
 })
 
@@ -512,6 +509,7 @@ describe('#522 — getVisibleOptions declares the FULL histogram row', () => {
       barSize: false,          // the bar width IS the bin width
       heatmapColor: false,
       colorPalette: true,
+      patterns: false,         // one colour, bins named on the axis — nothing for a pattern to tell apart
       responseColors: false,
       pointSize: false,
       dataWidth: false,

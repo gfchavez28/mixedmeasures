@@ -514,7 +514,11 @@ export default function ClipTimeline({
             </p>
           </PopoverContent>
         </Popover>
-        <span className="ml-auto tabular-nums">
+        {/* #1956 (a) — `relative`: below `md` the hints below are `sr-only`, i.e. absolutely
+            positioned, and with no positioned ancestor they sat at their place in `main`'s scrolled
+            content, below the window, lengthening the DOCUMENT (+20 px at 640×360, docked *M*;
+            +16 with the rating strip open). Contained here, they take no room anywhere. */}
+        <span className="relative ml-auto tabular-nums">
           {/* #880 — the key hints collapse below `md`, the "all keys" BUTTON does not.
             * MEASURED at 640×360: this row wraps to 72 px there, and dropping the
             * hints takes it to 28 px — 44 px handed back to the clip list, which

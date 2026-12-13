@@ -1,11 +1,17 @@
-import { useState, useMemo, useCallback, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useState, useMemo, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router'
 import { useTreeKeyboardNav, useTreeAriaPositions } from '@/hooks/useTreeKeyboardNav'
 import { Search, Check, ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
 import { Input } from '@/components/ui/input'
+import SegmentedControl, { type SegmentedOption } from '@/components/ui/segmented-control'
 import type { Code, CodeCategory, CodeFrequencyItem } from '@/lib/api'
 import type { QualCodeMode, QualTab } from '@/lib/qual-analysis-types'
 import { getCodeColor } from '@/lib/utils'
+
+const CODE_MODE_OPTIONS: SegmentedOption<QualCodeMode>[] = [
+  { value: 'codes', label: 'Codes' },
+  { value: 'categories', label: 'Categories' },
+]
 
 interface CodePickerProps {
   mode: QualCodeMode
@@ -220,14 +226,6 @@ export default function CodePicker({
   const handleTreeKeyDown = useTreeKeyboardNav({ treeRef, onSetExpanded: handleSetExpanded })
   useTreeAriaPositions(treeRef)
 
-  // Mode toggle keyboard nav
-  const handleModeKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault()
-      onModeChange(mode === 'codes' ? 'categories' : 'codes')
-    }
-  }, [mode, onModeChange])
-
   const renderCheckbox = (checked: boolean, indeterminate?: boolean) => (
     <span className={`w-4 h-4 rounded border flex items-center justify-center flex-shrink-0 ${
       checked || indeterminate ? 'bg-mm-blue-fill border-mm-blue-fill' : 'border-mm-border-medium'
@@ -377,30 +375,19 @@ export default function CodePicker({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Mode toggle */}
+      {/* Mode toggle — #1883: the house tablist, so an arrow key moves focus with the
+          mode. The hand-built one changed the mode and left focus on a tab that was
+          now `tabIndex=-1` and unselected (Chrome's tree, name-sweep run 20). The
+          `flex` wrapper blockifies the primitive's inline grid (no line-box gap). */}
       <div className="px-3 pb-2 flex-shrink-0">
-        <div
-          className="flex rounded-md border bg-mm-bg p-0.5 mb-2"
-          role="tablist"
-          aria-label="Code view mode"
-          onKeyDown={handleModeKeyDown}
-        >
-          {(['codes', 'categories'] as const).map(m => (
-            <button
-              key={m}
-              role="tab"
-              aria-selected={mode === m}
-              tabIndex={mode === m ? 0 : -1}
-              className={`flex-1 text-xs py-1 rounded-sm transition-colors ${
-                mode === m
-                  ? 'bg-mm-surface shadow-xs font-medium text-mm-text'
-                  : 'text-mm-text-muted hover:text-mm-text-secondary'
-              }`}
-              onClick={() => onModeChange(m)}
-            >
-              {m === 'codes' ? 'Codes' : 'Categories'}
-            </button>
-          ))}
+        <div className="flex mb-2">
+          <SegmentedControl<QualCodeMode>
+            options={CODE_MODE_OPTIONS}
+            value={mode}
+            onChange={onModeChange}
+            ariaLabel="Code view mode"
+            idPrefix="code-picker-mode"
+          />
         </div>
         <div className="relative">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-mm-text-faint" />

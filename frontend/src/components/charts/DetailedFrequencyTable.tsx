@@ -4,10 +4,11 @@ import {
   isGroupedMetrics,
   getGroupValues,
   sortGroupValues,
-  resolveGroupColors,
   mergeFormatting,
   type FrequencyTableMetric,
 } from '@/lib/chart-data'
+import { resolveGroupFills } from '@/lib/chart-fills'
+import { FillSwatch } from './ChartPatterns'
 import type { MetricDefinitionResponse } from '@/lib/api'
 import type { CategoryOrder, ChartFormatting, SortOrder } from '@/lib/chart-data'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
@@ -149,8 +150,9 @@ export default function DetailedFrequencyTable({
     () => sortGroupValues(allGroupValues.filter(gv => !hiddenGroupValues.includes(gv)), sortOrder, metrics),
     [allGroupValues, hiddenGroupValues, sortOrder, metrics],
   )
-  const groupColors = useMemo(
-    () => isGrouped ? resolveGroupColors(visibleGroupValues, fmt.colorPalette) : {},
+  // The same fill the group's bars take (D3, 2026-12-08): its colour, and its pattern past the palette.
+  const groupFills = useMemo(
+    () => isGrouped ? resolveGroupFills(visibleGroupValues, fmt.colorPalette) : {},
     [isGrouped, visibleGroupValues, fmt.colorPalette],
   )
 
@@ -190,10 +192,7 @@ export default function DetailedFrequencyTable({
       {groupedSections.map(({ groupValue, tables }) => (
         <div key={groupValue}>
           <div className="flex items-center gap-2 mb-2 pb-1 border-b border-mm-border-subtle">
-            <span
-              className="w-3 h-3 rounded-sm flex-shrink-0"
-              style={{ backgroundColor: groupColors[groupValue] || '#6b7280' }}
-            />
+            <FillSwatch fill={groupFills[groupValue] ?? { color: '#6b7280', pattern: null }} size={12} />
             <span className="text-sm font-semibold text-mm-text">{groupValue}</span>
           </div>
           <div className="space-y-4">

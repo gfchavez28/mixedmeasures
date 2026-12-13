@@ -27,7 +27,7 @@ import { metricsApi } from '@/lib/api'
 import { fetchChartTables, docxChartTables } from './canvas-export'
 import { shapeSummaryStats, shapeHistogramBars, describeHistogramBasis } from './chart-data'
 
-const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number> }
+const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 
 const metric = (id: number, type: string, results: unknown[]) =>
   ({ id, name: `Q${id}`, input_source_label: `score${id}`, metric_type: type, input_source_id: id, input_source_type: 'dataset_column', grouping_column_id: 9, results }) as unknown as MetricDefinitionResponse

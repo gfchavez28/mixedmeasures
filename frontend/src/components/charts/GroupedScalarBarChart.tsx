@@ -14,15 +14,25 @@ import {
   DISPLAY_PRECISION,
   mergeFormatting,
   computeYAxisWidth,
+  nameColumnWidth,
+  axisBelowZero,
   wrapLabel,
-  resolveGroupColors,
-  resolveGroupTextColors,
   computeLogDomain,
+  chartIsDark,
 } from '@/lib/chart-data'
+import { groupNameColors, outlineProps, resolveGroupFills, swatchSize, type SeriesFill } from '@/lib/chart-fills'
+import { groupedBandHeight, horizontalLabelMargin, X_AXIS_HEIGHT, type BarLabelLayout } from '@/lib/bar-label-layout'
+import { BarLabelLayer } from './BarLabelLayer'
+import { ReferenceLabelLayer } from './ReferenceLabelLayer'
+import { referenceLabelRowsHeight } from '@/lib/reference-label-layout'
+import { HiddenValuesNote } from './HiddenValuesNote'
+import { useSectionLabelLayouts } from './useSectionLabelLayouts'
+import { FillSwatch, PaintSwatch } from './ChartPatterns'
+import { GroupLegend } from './GroupLegend'
+import { usePatternPaint } from './usePatternPaint'
 import { ciCaveat, ciQualifier } from '@/lib/ci-label'
 import { useChartColors } from '@/lib/theme-context'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
-import type { LabelProps } from 'recharts'
 import type { GroupedScalarSection, ChartFormatting, VariableNMode, SortOrder } from '@/lib/chart-data'
 import type { RechartsTooltipProps, RechartsPayloadEntry, ChartDataRow } from '@/lib/chart-types'
 import { ChartFigure } from './ChartFigure'
@@ -46,10 +56,7 @@ function GroupedTooltip({ active, payload, label }: RechartsTooltipProps) {
       <div className="font-medium mb-1 text-mm-text">{label}</div>
       {payload.map((entry: RechartsPayloadEntry) => (
         <div key={entry.name} className="flex items-center gap-1.5">
-          <span
-            className="w-2 h-2 rounded-sm flex-shrink-0"
-            style={{ backgroundColor: entry.fill }}
-          />
+          <PaintSwatch paint={entry.fill} />
           <span className="text-mm-text-secondary">{entry.name}:</span>
           <span className="font-medium">
             {/* #1363: `Number(null)` is 0 — an undefined group printed "0.0" here. */}
@@ -85,7 +92,7 @@ function GroupedTooltip({ active, payload, label }: RechartsTooltipProps) {
 function SingleGroupedScalarChart({
   section,
   groupValues,
-  groupColors,
+  groupFills,
   groupTextColors,
   showVariableN,
   chartN,
@@ -93,10 +100,11 @@ function SingleGroupedScalarChart({
   fmt,
   suffix,
   axisTransform = 'linear',
+  onLayout,
 }: {
   section: GroupedScalarSection
   groupValues: string[]
-  groupColors: Record<string, string>
+  groupFills: Record<string, SeriesFill>
   groupTextColors: Record<string, string>
   showVariableN: VariableNMode
   chartN?: number
@@ -104,9 +112,14 @@ function SingleGroupedScalarChart({
   fmt: ChartFormatting
   suffix: string
   axisTransform?: 'linear' | 'log'
+  /** What this section's value labels showed — the figure says it once, under every section. */
+  onLayout?: (layout: BarLabelLayout) => void
 }) {
   const isLog = axisTransform === 'log'
   const colors = useChartColors()
+  // Each section is its own <svg>, so each carries the patterns its bars use.
+  const fillList = useMemo(() => groupValues.map(gv => groupFills[gv]), [groupValues, groupFills])
+  const pat = usePatternPaint(fillList)
   const chartData = useMemo(() => {
     if (section.groups.length === 0) return []
 
@@ -147,8 +160,8 @@ function SingleGroupedScalarChart({
 
   const yAxisWidth = useMemo(() => {
     if (overrideWidth != null) return overrideWidth
-    return Math.min(350, Math.max(120, section.metricName.length * 7))
-  }, [section.metricName, overrideWidth])
+    return nameColumnWidth(section.metricName.length, containerWidth, { min: 120, max: 350 }) // #1924
+  }, [section.metricName, overrideWidth, containerWidth])
 
   const maxCharsPerLine = useMemo(() => {
     const charWidth = fmt.labelFontSize * 0.6
@@ -173,10 +186,40 @@ function SingleGroupedScalarChart({
     }
     return max > 0 ? Math.ceil(max * 1.05) : undefined
   }, [section, showCI, fmt.xAxisMax, isLog, logDomain])
+  // #1914: a mean below zero gets round ends and round ticks through 0 (not the value's own)
+  const belowZero = useMemo(() => (isLog ? null : axisBelowZero(
+    section.groups.flatMap(g => [g.value, showCI ? g.ciLower : null]),
+    xDomainMax,
+    { min: fmt.xAxisMin, max: fmt.xAxisMax },
+  )), [isLog, section, showCI, xDomainMax, fmt.xAxisMin, fmt.xAxisMax])
+
+  // ── The value labels, laid out by `BarLabelLayer` (Phase 3 step 3, 2026-12-08c) ──
+  // Each label starts past its bar's CI whisker — the old renderer put it 4 px past the bar's
+  // end, and the whisker ran on through it (Phase 0's comparison grouped bar).
+  const labelMode = fmt.dataLabels === 'none' ? 'none' : fmt.dataLabels === 'inside' ? 'inside' : 'outside'
+  const formatValue = (v: number) => `${v.toFixed(DISPLAY_PRECISION)}${suffix}`
+  const series = useMemo(
+    () => groupValues.map(gv => [(chartData[0]?.[gv] as number | null | undefined) ?? null]),
+    [groupValues, chartData],
+  )
+  const whiskers = useMemo(() => groupValues.map(gv => {
+    const g = section.groups.find(gr => gr.groupValue === gv)
+    return [g?.value != null && g.ciLower != null && g.ciUpper != null ? [g.ciLower, g.ciUpper] as const : null]
+  }), [groupValues, section])
+  // Room on the right for the widest label outside (never less than the 70 px it always had).
+  const rightMargin = labelMode === 'none' ? 40 : labelMode === 'inside' ? 70 : horizontalLabelMargin(
+    series.flatMap(s => (s[0] == null ? [] : [{ value: formatValue(s[0]) }])), fmt.dataLabelFontSize, 500, 70,
+  )
 
   const barSize = Math.max(12, fmt.barSize - 4)
-  const rowHeight = Math.max(barSize * groupValues.length + 16, wrapLabel(section.metricName, maxCharsPerLine).length * (fmt.labelFontSize + 4) + 8)
-  const chartHeight = Math.max(80, rowHeight)
+  const rowHeight = Math.max(groupedBandHeight(groupValues.length, barSize), wrapLabel(section.metricName, maxCharsPerLine).length * (fmt.labelFontSize + 4) + 8)
+  // The plot is the chart less its 2 + 2 px margins and its x axis — the band is the plot here
+  // (one category), so without the axis recharts squeezed every bar (`groupedBandHeight`).
+  // #1931: a reference line's value stands above the plot in a row of its own (`ReferenceLabelLayer`)
+  // — recharts drew it above the line's end into the 2-px margin, outside the chart. Each section
+  // grows by the row; its plot keeps its height.
+  const topMargin = fmt.referenceLine != null ? Math.max(2, Math.ceil(referenceLabelRowsHeight(fmt.dataLabelFontSize, 1))) : 2
+  const chartHeight = Math.max(80, rowHeight + 4 + X_AXIS_HEIGHT) + (topMargin - 2)
 
   // Show per-group n in header
   const groupNs = groupValues.map(gv => {
@@ -225,15 +268,17 @@ function SingleGroupedScalarChart({
         <BarChart
           layout="vertical"
           data={chartData}
-          margin={{ top: 2, right: fmt.dataLabels === 'none' ? 40 : 70, bottom: 2, left: 0 }}
+          margin={{ top: topMargin, right: rightMargin, bottom: 2, left: 0 }}
         >
+          {pat.defs}
           <CartesianGrid stroke={colors.grid} horizontal={false} />
           <XAxis
             type="number"
             tick={{ fontSize: fmt.axisFontSize - 1, fill: colors.text }}
             axisLine={{ stroke: colors.axis }}
             tickLine={{ stroke: colors.axis }}
-            domain={xDomainMax != null || xDomainMin != null ? [xDomainMin ?? 0, xDomainMax ?? 'auto'] : undefined}
+            domain={belowZero ? belowZero.domain : xDomainMax != null || xDomainMin != null ? [xDomainMin ?? 0, xDomainMax ?? 'auto'] : undefined}
+            ticks={belowZero?.ticks}
             tickFormatter={suffix ? (v: number) => `${v}${suffix}` : undefined}
             {...(isLog && logDomain ? { scale: 'log', allowDataOverflow: true } : {})}
           />
@@ -278,54 +323,38 @@ function SingleGroupedScalarChart({
               stroke={colors.reference}
               strokeDasharray="4 3"
               strokeWidth={1.5}
-              label={{ value: String(fmt.referenceLine), fontSize: fmt.dataLabelFontSize, fill: colors.textMuted, position: 'top' }}
             />
           )}
           {groupValues.map(gv => (
             <Bar
               key={gv}
               dataKey={gv}
-              fill={groupColors[gv]}
+              fill={pat.paint(groupFills[gv])}
+              {...outlineProps(groupFills[gv])}
               radius={[0, 2, 2, 0]}
               barSize={barSize}
-              label={fmt.dataLabels === 'none' ? false : (props: LabelProps) => {
-                const { x, y, width, height, value } = props as unknown as { x: number; y: number; width: number; height: number; value: number }
-                if (value == null) return null
-                const barEnd = x + width
-                const cy = y + height / 2
-
-                if (fmt.dataLabels === 'inside') {
-                  if (width <= 40) return null
-                  return (
-                    <text
-                      x={barEnd - 6}
-                      y={cy + 4}
-                      textAnchor="end"
-                      fill="#fff"
-                      style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                      aria-hidden="true"
-                    >
-                      {value.toFixed(DISPLAY_PRECISION)}{suffix}
-                    </text>
-                  )
-                }
-
-                return (
-                  <text
-                    x={barEnd + 4}
-                    y={cy + 4}
-                    fill={colors.text}
-                    style={{ fontSize: fmt.dataLabelFontSize, fontWeight: 500 }}
-                    aria-hidden="true"
-                  >
-                    {value.toFixed(DISPLAY_PRECISION)}{suffix}
-                  </text>
-                )
-              }}
             >
               {showCI && <ErrorBar dataKey={`_error_${gv}`} direction="x" width={3} stroke={colors.reference} strokeWidth={1.5} />}
             </Bar>
           ))}
+          {/* Every value label of the section at once, past its whisker (Phase 3 step 3). */}
+          <BarLabelLayer
+            bars="horizontal"
+            categories={chartData.map(d => String(d.label))}
+            series={series}
+            barSize={barSize}
+            mode={labelMode}
+            fontSize={fmt.dataLabelFontSize}
+            fontWeight={500}
+            color={colors.text}
+            insideFill={s => groupFills[groupValues[s]]}
+            format={formatValue}
+            whiskers={showCI ? whiskers : undefined}
+            onLayout={onLayout}
+          />
+          {fmt.referenceLine != null && (
+            <ReferenceLabelLayer lines={[{ x: fmt.referenceLine, text: String(fmt.referenceLine) }]} fontSize={fmt.dataLabelFontSize} fill={colors.textMuted} />
+          )}
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -346,41 +375,42 @@ export default function GroupedScalarBarChart({
   const fmt = mergeFormatting(fmtProp)
   const suffix = metricType === 'mean' || metricType === 'domain_aggregate' ? '' : '%'
 
-  const groupColors = useMemo(
-    () => resolveGroupColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
+  // D3 (2026-12-08): each group's colour, and its pattern once the colours run out — or, under
+  // the *Patterns* option, from the first group (with colour) or in ink (black and white).
+  const chartColors = useChartColors()
+  const isDark = chartIsDark(chartColors)
+  const groupFills = useMemo(
+    () => resolveGroupFills(groupValues, fmt.colorPalette, fmt.patterns, isDark),
+    [groupValues, fmt.colorPalette, fmt.patterns, isDark],
   )
-
   const groupTextColors = useMemo(
-    () => resolveGroupTextColors(groupValues, fmt.colorPalette),
-    [groupValues, fmt.colorPalette],
+    () => groupNameColors(groupValues, fmt.colorPalette, fmt.patterns, isDark, chartColors.text),
+    [groupValues, fmt.colorPalette, fmt.patterns, isDark, chartColors.text],
   )
 
   // Variable ordering is handled upstream by orderedMetrics
   const orderedSections = sections
 
+  // Each section is its own chart with its own label layer; the figure says once, under all of
+  // them, how many values it shows (D1's line — in the app and in every export).
+  const labels = useSectionLabelLayouts(orderedSections.map(s => String(s.metricId)))
+
   if (orderedSections.length === 0) return null
 
   return (
     <ChartFigure label={`Grouped bar charts by ${groupValues.join(', ')}`}>
-      {/* Shared group legend */}
-      <div className="flex items-center gap-3 px-1 mb-3">
-        {groupValues.map(gv => (
-          <div key={gv} className="flex items-center gap-1.5 text-xs">
-            <span
-              className="w-3 h-3 rounded-sm flex-shrink-0"
-              style={{ backgroundColor: groupColors[gv] }}
-            />
-            <span style={{ color: groupTextColors[gv] }}>{gv}</span>
-          </div>
-        ))}
-      </div>
+      {/* Shared group legend — it wraps (#1889 (d)) */}
+      <GroupLegend
+        align="start"
+        className="px-1 mb-3 text-xs"
+        items={groupValues.map(gv => ({ key: gv, swatch: <FillSwatch fill={groupFills[gv]} size={swatchSize(fmt.patterns, 12)} />, label: gv, textColor: groupTextColors[gv] }))}
+      />
       {orderedSections.map(section => (
         <SingleGroupedScalarChart
           key={section.metricId}
           section={section}
           groupValues={groupValues}
-          groupColors={groupColors}
+          groupFills={groupFills}
           groupTextColors={groupTextColors}
           showVariableN={showVariableN}
           chartN={chartN}
@@ -388,8 +418,10 @@ export default function GroupedScalarBarChart({
           fmt={fmt}
           suffix={suffix}
           axisTransform={axisTransform}
+          onLayout={labels.reporters[String(section.metricId)]}
         />
       ))}
+      <HiddenValuesNote shown={labels.shown} total={labels.total} />
     </ChartFigure>
   )
 }

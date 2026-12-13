@@ -416,7 +416,9 @@ Being honest about scope:
   per-install key held in your OS keychain (macOS Keychain / Windows DPAPI /
   Linux Secret Service) — a copied or synced database file is unreadable without
   it. If no OS keychain is available, the app says so plainly and runs
-  unencrypted rather than storing a key insecurely. Two honest limits: only the
+  unencrypted rather than storing a key insecurely. If the keychain loses the key — a reset
+  keychain, say — the recovery key saved from **Settings → Data protection** opens the data
+  again, on the same installation. Two honest limits: only the
   database is encrypted — the documents and recordings you import are kept
   beside it as ordinary files, and inside a `.mmbackup` archive too, and the
   safety copy the app saves before a merge or an overwrite is an unencrypted
@@ -518,7 +520,10 @@ documents + media) with a validate-and-preview restore flow. *Settings → Backu
 & Data → Backup history* lists the `.mmbackup` archives, and any one can be
 restored, downloaded or deleted from there — restoring from that list is not held
 to the upload limit, because nothing is copied or uploaded; a backup file picked
-with *Restore from a file* is limited to 500 MB. In the desktop app a backup opens
+with *Restore from a file* is limited to 500 MB. If the desktop app cannot start because its
+data is damaged, the startup message offers *Restore the newest backup…*, which restores the
+newest backup that passes its check once you confirm, and keeps your current data as a backup
+beside it. In the desktop app a backup opens
 only in the installation that made it, so use `.mmproject` to move projects to
 another computer. Automatic backups exclude **video** recordings so a
 multi-gigabyte project doesn't multiply across the backup rotation — downloaded

@@ -28,7 +28,13 @@ describe('#1301 — CanvasView’s theme delete', () => {
   it('asks in D269’s words, counting a callout apart, on the shared destructive button', () => {
     // The sentence itself: `lib/canvas-theme-delete-confirm-1301.test.ts`.
     const dialog = src.match(/<AlertDialog open=\{deleteThemeTarget !== null\}[\s\S]*?<\/AlertDialog>/)?.[0] ?? ''
-    expect(dialog, 'found the delete confirmation').toContain('Delete section?')
+    expect(dialog, 'found the delete confirmation').toContain('<AlertDialogTitle>')
+    // #1897 — titled by the item's kind, never one word for both.
+    expect(dialog).toContain('themeDeleteConfirmTitle(deleteThemeTarget.sectionType)')
+    expect(dialog, 'one title for every item (#1897)').not.toContain('Delete section?')
+    expect(src, 'the target carries its kind').toContain('sectionType: theme.section_type, holds')
+    const create = src.match(/const handleCreateTheme = useCallback\(([\s\S]*?)\n {2}\}, \[/)?.[1] ?? ''
+    expect(create, 'the create entry names the kind (#1897)').toContain('Create ${sectionNoun(data.section_type)}')
     expect(dialog).toContain('themeDeleteConfirmText(deleteThemeTarget.name, deleteThemeTarget.holds)')
     expect(dialog, 'the old words said the materials would be permanently deleted').not.toMatch(/permanent/i)
     expect(dialog).toContain('variant="destructive"')

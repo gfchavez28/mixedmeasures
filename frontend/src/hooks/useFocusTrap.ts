@@ -22,6 +22,14 @@ export function useFocusTrap(
     previousFocusRef.current = document.activeElement as HTMLElement | null
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // A key something else already handled is not ours (#1041's rule, which
+      // this listener predates). A Radix dialog, popover or menu opened INSIDE
+      // the trapped panel answers Escape on `document` in the CAPTURE phase and
+      // marks it handled before dismissing; without this check the same press
+      // also closed the panel behind it (measured: Escape in the rating-scale
+      // dialog opened from the Codebook slide-out closed the slide-out too,
+      // 2026-12-11e, and so did its own delete-category dialog).
+      if (e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()

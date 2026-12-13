@@ -11,7 +11,7 @@ import {
   type DatasetColumn,
   type RecodeDefinitionSummary,
 } from '@/lib/api'
-import { COLUMN_TYPES, TYPE_BADGE_CLASSES, variableDeleteEndpoint } from '@/lib/dataset-constants'
+import { COLUMN_TYPES, TYPE_BADGE_CLASSES, variableDeleteEndpoint, variableRulesRefusal } from '@/lib/dataset-constants'
 import { columnDisplayLabel } from '@/lib/dataset-column-label'
 import { variableViewPath } from '@/lib/dataset-routes'
 
@@ -396,8 +396,12 @@ export function ColumnEditorPopover({
           </select>
           {isManaged && (
             <p className="mt-1.5 text-[11px] text-mm-text-faint">
-              Maintained by the tool — its values are recomputed from your coding,
-              so its type is part of what it is.
+              {/* #1894 — the participant table's ID column is managed too, and is
+                  not recomputed from anyone's coding. Same predicate as the
+                  Variables view's note (`variableRulesRefusal`). */}
+              {variableRulesRefusal(column) === 'managed_identifier'
+                ? 'Maintained by the tool — it holds each participant’s ID, kept in step with the Participants page, so its type is part of what it is.'
+                : 'Maintained by the tool — its values are recomputed from your coding, so its type is part of what it is.'}
             </p>
           )}
 

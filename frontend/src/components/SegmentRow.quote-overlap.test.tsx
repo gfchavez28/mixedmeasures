@@ -186,6 +186,38 @@ describe('#1324 — the overlap is visible and nameable', () => {
     expect(new Set(items).size).toBe(2)
   })
 
+  it('#1904 — words selected in the turn: the menu says “Quote Selected Text” (it read “Save Excerpt”), and Quote returns without them', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onSaveExcerpt = vi.fn()
+    const row = (textSelection: { start: number; end: number } | null) => (
+      <QueryClientProvider client={qc}>
+        <SegmentRow
+          segment={makeSegment(TURN, [])}
+          isSelected
+          isUncoded={false}
+          onClick={vi.fn()}
+          conversationId={7}
+          codes={[]}
+          codesStatus="ready"
+          positionInSet={1}
+          setSize={1}
+          onToggleQuote={vi.fn()}
+          onSaveExcerpt={onSaveExcerpt}
+          textSelection={textSelection}
+        />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(row({ start: 3, end: 9 }))
+    fireEvent.contextMenu(screen.getByRole('option'))
+    expect(screen.queryByRole('menuitem', { name: 'Save Excerpt' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Quote' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Quote Selected Text' }))
+    expect(onSaveExcerpt).toHaveBeenCalledWith(1, 3, 9)
+    rerender(row(null))
+    fireEvent.contextMenu(screen.getByRole('option'))
+    expect(screen.getByRole('menuitem', { name: 'Quote' })).toBeInTheDocument()
+  })
+
   it('both of the menu\'s quote lists name the quotes in passage order, outer first (D25)', () => {
     // The server's order (by id) is inner-first here, so a list that is not sorted
     // reads differently from one that is. The prototype sorted only the Remove list.

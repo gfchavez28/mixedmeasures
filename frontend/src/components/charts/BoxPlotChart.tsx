@@ -3,6 +3,9 @@ import type { GroupStat } from '@/lib/api'
 import { useChartColors } from '@/lib/theme-context'
 import { mergeFormatting, resolveColorPalette, type ChartFormatting } from '@/lib/chart-data'
 import { describeBoxBasis } from '@/lib/box-plot-basis'
+import { estimateTextWidth } from '@/lib/chart-text-layout'
+import { slantedTickDepth, slantedTickReach, type TickLine } from '@/lib/chart-bar-geometry'
+import { useDrawWidth } from './useDrawWidth'
 
 /**
  * A box plot for the quantitative Comparisons panel (#522b).
@@ -42,7 +45,7 @@ export interface BoxPlotChartProps {
 }
 
 const PAD = { top: 16, right: 16, bottom: 52, left: 56 }
-/** Extra bottom room when group names have to be angled to fit. */
+/** The bottom room when group names have to be angled to fit — the plot's height is set by it; the drawing grows past it when the names reach further (#1928, `angledNameRoom`). */
 const ROTATED_PAD_BOTTOM = 96
 /**
  * Rough advance width per character at a given font size. SVG has no cheap
@@ -51,6 +54,40 @@ const ROTATED_PAD_BOTTOM = 96
  */
 const CHAR_W = 0.58
 const BOX_MAX_WIDTH = 64
+/** An angled name: anchored at its END this far below the plot, and turned this far. */
+const NAME_DROP = 14
+const NAME_ANGLE = -35
+/** Room kept between an angled name and the drawing's edge. */
+const EDGE_PAD = 2
+/**
+ * The drawing's natural width. A narrower container lays the chart out in its own width, so the
+ * text is drawn at the size it is set (#1932, `useDrawWidth`); a wider one keeps this drawing.
+ */
+const WIDTH = 640
+
+/**
+ * #1928: the room the angled names take — how far below the plot the deepest reaches, and the
+ * left padding that keeps the FIRST whole (it runs down and to the left of its box).
+ *
+ * The padding was a constant 96 below and 56 left, never measured against the names, so every
+ * long name lost its first letters at the drawing's bottom edge (*"ong School Name 3"*), and the
+ * first also at its left (43.5 px at 618) — on screen and in every export, which captures the
+ * drawing. The vertical bars' slanted names were kept whole by the same two measures in Phase 2
+ * (`slantedTickDepth` / `slantedTickReach`, measured against drawn names within half a pixel).
+ *
+ * The left: the first name's tick is `left + band / 2` in, where `band = (width − left − right) / n`;
+ * solving `left + band / 2 ≥ reach + EDGE_PAD` for `left` — at the width the chart is DRAWN in.
+ */
+function angledNameRoom(names: readonly string[], fontSize: number, width: number): { below: number; left: number } {
+  const lines = (text: string): TickLine[] => [{ text, fontSize, baseline: 0 }]
+  let deepest = 0
+  for (const name of names) deepest = Math.max(deepest, slantedTickDepth(lines(name), NAME_ANGLE, estimateTextWidth))
+  const reach = names.length > 0 ? slantedTickReach(lines(names[0]), NAME_ANGLE, estimateTextWidth) : 0
+  const n = Math.max(1, names.length)
+  const span = width - PAD.right
+  const left = (reach + EDGE_PAD - span / (2 * n)) / (1 - 1 / (2 * n))
+  return { below: Math.ceil(NAME_DROP + deepest + EDGE_PAD), left: Math.max(PAD.left, Math.ceil(left)) }
+}
 
 function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (!(hi > lo)) return [lo]
@@ -72,6 +109,7 @@ export default function BoxPlotChart({
   const colors = useChartColors()
   const formatting = mergeFormatting(fmtProp)
   const fill = resolveColorPalette(formatting.colorPalette)[0] ?? '#3b82f6'
+  const { ref: figureRef, width } = useDrawWidth(WIDTH)
 
   // Only groups the server gave a box for. An empty group has none, by design —
   // the same reason `mean` is null there (#689): there is nobody to summarise.
@@ -104,17 +142,20 @@ export default function BoxPlotChart({
     )
   }
 
-  const width = 640
-  const plotW = width - PAD.left - PAD.right
-  const band = plotW / drawable.length
   // #522b — measured live at 9 groups: "Maple RidgeRoosevelt Washington" ran
   // together as one string. Angle the names when they cannot fit their band,
   // and fold n into the same line so there is only one thing to angle.
   const labelFor = (g: GroupStat) => `${g.group} (n=${g.n})`
   const widest = Math.max(...drawable.map(g => labelFor(g).length))
-  const rotate = widest * formatting.labelFontSize * CHAR_W > band * 0.95
-  const padBottom = rotate ? ROTATED_PAD_BOTTOM : PAD.bottom
-  const plotH = height - PAD.top - padBottom
+  const rotate = widest * formatting.labelFontSize * CHAR_W > ((width - PAD.left - PAD.right) / drawable.length) * 0.95
+  // #1928: angled names get the room they reach — the plot keeps the height it always had, and
+  // the drawing grows below it (never shrinks) when the names reach further than 96 px.
+  const room = rotate ? angledNameRoom(drawable.map(labelFor), formatting.labelFontSize, width) : null
+  const padLeft = room ? room.left : PAD.left
+  const plotW = width - padLeft - PAD.right
+  const band = plotW / drawable.length
+  const plotH = height - PAD.top - (rotate ? ROTATED_PAD_BOTTOM : PAD.bottom)
+  const drawnHeight = PAD.top + plotH + Math.max(rotate ? ROTATED_PAD_BOTTOM : PAD.bottom, room?.below ?? 0)
   const boxW = Math.min(BOX_MAX_WIDTH, band * 0.55)
   const y = (v: number) => PAD.top + plotH - ((v - domain.lo) / (domain.hi - domain.lo)) * plotH
   const ticks = niceTicks(domain.lo, domain.hi)
@@ -122,27 +163,27 @@ export default function BoxPlotChart({
   const omitted = drawable.reduce((s, g) => s + (g.box!.outliers_omitted ?? 0), 0)
 
   return (
-    <figure className="w-full">
+    <figure ref={figureRef} className="w-full">
       <svg
         aria-hidden="true"
-        viewBox={`0 0 ${width} ${height}`}
+        viewBox={`0 0 ${width} ${drawnHeight}`}
         className="w-full"
-        style={{ maxHeight: height }}
+        style={{ maxHeight: drawnHeight }}
       >
         {ticks.map(t => (
           <g key={t}>
-            <line x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} stroke={colors.grid} />
+            <line x1={padLeft} x2={width - PAD.right} y1={y(t)} y2={y(t)} stroke={colors.grid} />
             <text
-              x={PAD.left - 8} y={y(t)} textAnchor="end" dominantBaseline="middle"
+              x={padLeft - 8} y={y(t)} textAnchor="end" dominantBaseline="middle"
               fontSize={formatting.axisFontSize} fill={colors.text}
             >{fmtNum(t)}</text>
           </g>
         ))}
-        <line x1={PAD.left} x2={PAD.left} y1={PAD.top} y2={PAD.top + plotH} stroke={colors.axis} />
+        <line x1={padLeft} x2={padLeft} y1={PAD.top} y2={PAD.top + plotH} stroke={colors.axis} />
 
         {drawable.map((g, i) => {
           const b = g.box!
-          const cx = PAD.left + band * i + band / 2
+          const cx = padLeft + band * i + band / 2
           const q1 = b.q1, q3 = b.q3, med = b.median
           const wl = b.whisker_low, wh = b.whisker_high
           if (q1 == null || q3 == null || med == null) return null
@@ -173,8 +214,8 @@ export default function BoxPlotChart({
               ))}
               {rotate ? (
                 <text
-                  x={cx} y={PAD.top + plotH + 14}
-                  textAnchor="end" transform={`rotate(-35 ${cx} ${PAD.top + plotH + 14})`}
+                  x={cx} y={PAD.top + plotH + NAME_DROP}
+                  textAnchor="end" transform={`rotate(${NAME_ANGLE} ${cx} ${PAD.top + plotH + NAME_DROP})`}
                   fontSize={formatting.labelFontSize} fill={colors.text}
                 >{labelFor(g)}</text>
               ) : (

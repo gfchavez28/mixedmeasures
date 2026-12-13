@@ -240,6 +240,7 @@ def build_reconciliation(
             "codes": [],
             "units": [],
             "total": 0,
+            "units_in_scope": 0,
             "has_more": False,
         }
 
@@ -253,6 +254,13 @@ def build_reconciliation(
         u for u, src in unit_source.items()
         if src in multi_sources and (want_src is None or src == want_src)
     ]
+    # 🔴 #1950 — how many units the narrowing holds BEFORE the review filter. With *Needs
+    # review* on, an empty page meant two different things: every unit here agrees, or no two
+    # coders coded this source at all (the picker lists every source, and narrowing to one
+    # nobody double-coded gave an empty page). The grid said "All units have consensus" under
+    # a green tick for both. This count is what tells them apart; `total` cannot — it is
+    # counted AFTER the filter.
+    units_in_scope = len(unit_keys)
 
     # #35 — the declared instruments, and the equivalence map that says which
     # raw code is its group's canonical: a rating rides the grid ONLY under the
@@ -550,5 +558,6 @@ def build_reconciliation(
         "codes": codes_legend,
         "units": units,
         "total": total,
+        "units_in_scope": units_in_scope,
         "has_more": has_more,
     }

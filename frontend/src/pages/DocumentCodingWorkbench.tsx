@@ -38,12 +38,16 @@ import {
   type DocumentDetailResponse,
   type DocumentSegmentResponse,
   retryUnanswered,
+  isNotFoundAnswer,
 } from '@/lib/api'
+import { parseRouteId } from '@/lib/route-id'
+import { NotFoundState } from '@/components/NotFoundState'
 import { useHistory } from '@/hooks/useHistory'
 import { useTextEditSave } from '@/hooks/useTextEditSave'
 import { TextEditQuotesDialog } from '@/components/TextEditQuotesDialog'
 import type { TextEditDoor } from '@/lib/text-edit-quotes'
 import { excerptRestorePayload } from '@/lib/excerpt-shape'
+import { mergeSelectedLabel, ROW_MENU } from '@/lib/row-menu-vocabulary'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import FloatingCreateCode, { type FloatingCoords } from '@/components/FloatingCreateCode'
 import FloatingCreateNote from '@/components/FloatingCreateNote'
@@ -169,7 +173,14 @@ function segmentMatchesSearch(s: { text: string }, textFilter: string): boolean 
 export default function DocumentCodingWorkbench() {
   const { projectId, setBreadcrumbLabel, openCodebook } = useProjectLayout()
   const { documentId: documentIdStr } = useParams()
-  const documentId = Number(documentIdStr)
+  // #1906 — one strict reader (`Number('1e1')` is 10). An address that names no
+  // document is 0, which every `documentId > 0` query below reads as "do not ask".
+  // ⚠️ Never `NaN`: the selection's source check below (`selectionSourceId !==
+  // documentId`, adjusted while rendering) is never equal for NaN, so `/docs/abc`
+  // re-rendered until React stopped it ("Too many re-renders") — the not-a-document
+  // message this page carried before could not be reached.
+  const parsedDocumentId = parseRouteId(documentIdStr)
+  const documentId = parsedDocumentId ?? 0
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   // Coder roster lens (Track J · J1) — attribution badges + visibility filter, multi-coder only.
@@ -216,7 +227,7 @@ export default function DocumentCodingWorkbench() {
   const documentQuery = useQuery({
     queryKey: ['document', projectId, documentId],
     queryFn: () => documentsApi.getDetail(projectId, documentId),
-    enabled: !isNaN(documentId),
+    enabled: documentId > 0,
   })
   const { data: document } = documentQuery
   /** #1727 — the page used to read only `data`, so a document that could not
@@ -304,10 +315,17 @@ export default function DocumentCodingWorkbench() {
   const [selectedSegments, setSelectedSegments] = useState<number[]>([])
   // #1766 review — a selection belongs to ONE document; the route is not keyed,
   // so moving to another kept the old paragraph selected and a chord coded it.
+  // #35 magnitude — which application awaits a rating (the strip below the list; more where
+  // `ratingCode` is derived). Declared here so the source change below can close it.
+  const [ratingTarget, setRatingTarget] = useState<{ segmentId: number; code: Code } | null>(null)
   const [selectionSourceId, setSelectionSourceId] = useState(documentId)
   if (selectionSourceId !== documentId) {
     setSelectionSourceId(documentId)
     setSelectedSegments([])
+    // 🔴 #1965 — an open strip belongs to the document it opened on: kept across a move, a click
+    // rated the old document's passage from this page and its undo wrote "unrated" over the
+    // stored rating (the "previous" read from THIS page's cache).
+    setRatingTarget(null)
   }
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(documentId, setSelectedSegments)
@@ -652,11 +670,11 @@ export default function DocumentCodingWorkbench() {
   }, [])
 
   // ── #35 magnitude: rate at apply (variant A) — the DOCUMENT strip (#868 b) ──
-  // Which application is awaiting a rating. Set after a single-segment APPLY of a
-  // code that declares a scale; the strip below the list is the surface. Mirrors
-  // `CodingWorkbench` against THIS page's cache shape: the document detail's
-  // `segments[].codes[]`, one entry per (code, coder), each carrying `magnitude`.
-  const [ratingTarget, setRatingTarget] = useState<{ segmentId: number; code: Code } | null>(null)
+  // Which application is awaiting a rating (`ratingTarget`, declared beside the source-change
+  // reset that closes it, #1965). Set after a single-segment APPLY of a code that declares a
+  // scale; the strip below the list is the surface. Mirrors `CodingWorkbench` against THIS
+  // page's cache shape: the document detail's `segments[].codes[]`, one entry per (code,
+  // coder), each carrying `magnitude`.
   // #1112: the strip shows the LIVE code, so a scale saved while it is open
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
@@ -1088,7 +1106,7 @@ export default function DocumentCodingWorkbench() {
   const { data: docNotes = [] } = useQuery({
     queryKey: ['document-notes', projectId, documentId],
     queryFn: () => documentsApi.listNotes(projectId, documentId),
-    enabled: !isNaN(documentId),
+    enabled: documentId > 0,
   })
 
   const [noteInput, setNoteInput] = useState('')
@@ -1499,14 +1517,15 @@ export default function DocumentCodingWorkbench() {
 
   // The disabled case first: with no numeric id the query never runs, and its
   // status would read `loading` forever (list-load-state.md §1).
-  if (isNaN(documentId)) {
-    return (
-      <div className="p-8">
-        <div role="alert" className="p-4 rounded-lg text-sm text-center text-mm-text">
-          This address does not name a document.
-        </div>
-      </div>
-    )
+  if (parsedDocumentId === null) {
+    return <NotFoundState kind="document" reason="address" projectId={projectId} />
+  }
+
+  // #1906 — a 404 is an answer a Retry cannot change, so none is offered. A Retry
+  // pressed after another failure that then answers 404 unmounts its notice, which
+  // lands the button's focus on `mainLanding`.
+  if (isNotFoundAnswer(documentQuery.error)) {
+    return <NotFoundState kind="document" reason="missing" projectId={projectId} />
   }
 
   if (!document) {
@@ -1514,7 +1533,7 @@ export default function DocumentCodingWorkbench() {
       <LoadState
         load={documentLoad}
         loadingLabel="Loading document…"
-        failedTitle="The document could not be loaded. It may have been deleted."
+        failedTitle="The document could not be loaded."
         landingRef={mainLanding}
       />
     )
@@ -2646,9 +2665,9 @@ export function DocumentSegmentRow({
       </ContextMenuTrigger>
 
       <ContextMenuContent>
-        {/* ── Primary coding actions ── */}
+        {/* ── Primary coding actions ── (#1904: the shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order) */}
         <ContextMenuSub>
-          <ContextMenuSubTrigger>Apply Code</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger>{ROW_MENU.applyCode}</ContextMenuSubTrigger>
           <ContextMenuSubContent className="max-h-64 overflow-y-auto w-52">
             {onContextCreateCode && (
               <>
@@ -2684,7 +2703,7 @@ export function DocumentSegmentRow({
         </ContextMenuSub>
         {onContextCreateNote && (
           <ContextMenuItem onClick={() => onContextCreateNote(segment.id, lastCoordsRef.current)}>
-            Add Note
+            {ROW_MENU.addNote}
           </ContextMenuItem>
         )}
         {/* #868 (e/f) — the pointer route to re-rating. One item per code THIS
@@ -2702,12 +2721,12 @@ export function DocumentSegmentRow({
             the shape-agnostic flag, so a part-quoted segment offered Unquote
             here and pressing it created a quote. */}
         <ContextMenuItem onClick={() => onToggleQuote(segment.id)}>
-          {isWholeQuoted ? 'Unquote' : 'Quote'}
+          {isWholeQuoted ? ROW_MENU.unquote : ROW_MENU.quote}
         </ContextMenuItem>
         <ContextMenuSeparator />
         {/* ── Structural operations ── */}
         <ContextMenuItem onClick={onDoubleClick}>
-          Edit Text (F2)
+          {ROW_MENU.editText}
         </ContextMenuItem>
         {onSplitAtSelection && (
           <ContextMenuItem onClick={onSplitAtSelection}>
@@ -2716,7 +2735,8 @@ export function DocumentSegmentRow({
         )}
         {canMerge && (
           <ContextMenuItem onClick={onMergeSegments}>
-            Merge {selectedCount} Segments
+            {/* #1904 — was *Merge 2 Segments*; the conversation's words. */}
+            {mergeSelectedLabel(selectedCount, 'segments')}
           </ContextMenuItem>
         )}
         {!!segment.is_merge_result && (
@@ -2736,7 +2756,7 @@ export function DocumentSegmentRow({
             navigator.clipboard.writeText(segment.text)
           }}
         >
-          Copy Text
+          {ROW_MENU.copyText}
         </ContextMenuItem>
         <ContextMenuItem
           onClick={() => {
@@ -2744,7 +2764,7 @@ export function DocumentSegmentRow({
             navigator.clipboard.writeText(quote)
           }}
         >
-          Copy as Quote
+          {ROW_MENU.copyAsQuote}
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

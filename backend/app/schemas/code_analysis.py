@@ -859,6 +859,10 @@ class ReconciliationResponse(BaseModel):
     codes: list[ReconciliationCodeInfo] = []
     units: list[ReconciliationUnit] = []
     total: int = 0
+    # #1950 — the units the source narrowing holds before the *Needs review* filter (the
+    # *All units* count). REQUIRED: a default 0 would let a builder that forgot it make the
+    # grid say "no two coders have coded this source" about one they have.
+    units_in_scope: int
     has_more: bool = False
 
 

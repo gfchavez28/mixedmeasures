@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useFocusTrap } from '@/hooks/useFocusTrap'
 import { useNavigate } from 'react-router'
-import { X, ArrowUpRight } from 'lucide-react'
+import { X, ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import MemosPanelContent from '@/components/MemosPanelContent'
 
@@ -110,28 +110,29 @@ export default function MemosSlideOut({ projectId, onClose, defaultEntityType, d
         projectId={projectId}
         defaultEntityType={defaultEntityType}
         defaultEntityId={defaultEntityId}
+        // #1902 (e) — the Codebook slide-out's form: close at the right of the
+        // header, *Open full page* in the footer below.
         headerExtra={
-          <div className="flex items-center gap-1">
-            <button
-              onClick={handleGoToPage}
-              className="text-[11px] text-mm-text-muted hover:text-mm-blue-text transition-colors flex items-center gap-0.5 mr-1"
-              title="Go to Memos & Notes page"
-            >
-              <ArrowUpRight className="h-3 w-3" />
-              <span>Full page</span>
-            </button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-mm-text-muted hover:text-mm-text"
-              onClick={onClose}
-              aria-label="Close memos panel"
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={onClose}
+            aria-label="Close memos panel"
+          >
+            <X className="h-4 w-4" />
+          </Button>
         }
       />
+      <div className="px-3 py-2 border-t border-mm-border-subtle flex-shrink-0 text-center mt-auto">
+        <button
+          className="text-xs text-mm-text-muted hover:text-mm-text underline inline-flex items-center gap-1"
+          onClick={handleGoToPage}
+        >
+          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+          Open full page
+        </button>
+      </div>
     </div>
   )
 }

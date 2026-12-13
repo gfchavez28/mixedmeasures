@@ -238,6 +238,14 @@ export default function DatasetsListPage() {
   }
 
   return (
+    // #1902 (c) — DECIDED 2026-12-11d to differ from the sibling list pages
+    // (`max-w-4xl`, one toolbar row), on pictures: this list is a six-column
+    // TABLE where theirs are card grids, and it carries two more tabs (Variable
+    // Groups, Code Text) and two more tools. MEASURED at 1350 px: the tabs are
+    // 532 px and search + sort 334 px more, so no arrangement fits one row at
+    // either width — folding the two table buttons into a menu still took two
+    // rows, and *Add participant table* stays visible on purpose (row 45, above).
+    // Not drift: do not "align" it.
     <div className="max-w-5xl mx-auto px-3.5 py-3.5">
       <SourceListToolbar
         title="All Datasets"
@@ -353,7 +361,8 @@ export default function DatasetsListPage() {
             <>
               <h2 className="text-lg font-semibold text-mm-text mb-2">No datasets yet</h2>
               <p className="text-sm text-mm-text-muted mb-6">
-                Import a dataset to add quantitative data, drag and drop files here — {DATASET_FORMAT_LABEL} — or start a blank table and type it in.
+                {/* #1902 (c): the comma splice mended, in the siblings' form. */}
+                Import a dataset to add quantitative data, or drag and drop files here — {DATASET_FORMAT_LABEL}. You can also start a blank table and type it in.
               </p>
               {/* Row 47 — TWO ways to start now. A capability not listed where
                   its sibling is is, for discovery, absent. */}

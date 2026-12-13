@@ -113,6 +113,11 @@ def has_scale(code: Any) -> bool:
 def _finite(value: Any, field: str) -> float:
     try:
         out = float(value)
+    except OverflowError:
+        # #1880: a whole number too large for a float (a codebook file's JSON reads one at
+        # any size) is past any bound — the bound's refusal, never a bare 500.
+        raise MagnitudeError(
+            f"{field} must be between −{MAX_MAGNITUDE_BOUND:g} and {MAX_MAGNITUDE_BOUND:g}")
     except (TypeError, ValueError):
         raise MagnitudeError(f"{field} must be a number")
     if not math.isfinite(out):
@@ -282,7 +287,11 @@ def finite_rating(value: Any) -> float | None:
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value):
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:  # #1880: a whole number too large for a float, as JSON reads one
+        return None
+    if not finite:
         return None
     return float(value)
 

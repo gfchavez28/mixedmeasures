@@ -17,6 +17,30 @@ export const QUAL_GROUP_COLORS = [
   '#ec4899', '#06b6d4', '#f97316', '#14b8a6', '#6366f1',
 ]
 
+/**
+ * #1913 (1) — the colour of each code drawn as a SEGMENT of the stacked bar, where a code is told
+ * apart from the next by its colour alone (the legend keys it). A code's own colour, else its
+ * category's, as everywhere; a code with NEITHER takes a colour of the qualitative series palette
+ * (`QUAL_GROUP_COLORS`, which the same chart's other orientation gives its sources), in CODE ORDER
+ * (by id) among the uncoloured codes drawn — so it keeps its colour when the sort changes. Before,
+ * every such code drew the one fallback grey (`getCodeColor`'s), so a project whose codes have no
+ * colour — the bundled example's 32 — drew 32 segments and 32 legend swatches alike.
+ *
+ * ⚠️ Past the palette's ten the colours come round again (no patterns on this chart yet). Only this
+ * chart: elsewhere a code is named beside its colour (a chip, an axis), and `getCodeColor` stays.
+ */
+export function stackedCodeColors(
+  codes: readonly { id: number; name: string; color: string | null; category_color?: string | null }[],
+): Record<string, string> {
+  const uncoloured = codes.filter(c => !c.color && !c.category_color).map(c => c.id).sort((a, b) => a - b)
+  const colors: Record<string, string> = {}
+  for (const c of codes) {
+    const k = uncoloured.indexOf(c.id)
+    colors[c.name] = k < 0 ? getCodeColor(c) : QUAL_GROUP_COLORS[k % QUAL_GROUP_COLORS.length]
+  }
+  return colors
+}
+
 // ── Cell value computation ──────────────────────────────────────────────────
 
 export function computeCellValue(
@@ -664,8 +688,7 @@ export function shapeQualStackedBarData(
   if (orientation === 'sources-rows') {
     // Each source is a bar, segments colored by code
     const segmentLabels = codes.map(c => c.name)
-    const colors: Record<string, string> = {}
-    for (const c of codes) colors[c.name] = getCodeColor(c)
+    const colors = stackedCodeColors(codes)
 
     const rows: QualStackedBarRow[] = sortedSources.map(src => {
       const segments: Record<string, number> = {}

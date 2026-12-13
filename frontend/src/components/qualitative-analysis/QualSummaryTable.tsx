@@ -166,7 +166,7 @@ export default function QualSummaryTable({
           CONTAINING BLOCK of what it scrolls, or a cell's `sr-only` reason (#1526 D79 — an
           absolute span) escapes it. Measured at 640×360: without it the window scrolled
           sideways to 1,324 px over a 625-px viewport. */}
-      <div className="relative overflow-x-auto border rounded-lg">
+      <div data-scrollable-table="" className="relative overflow-x-auto border rounded-lg">
         {mode === 'codes' ? (
           <table className="w-full text-xs" style={{ borderCollapse: 'collapse' }}>
             <caption className="sr-only">Code frequency summary.</caption>

@@ -686,6 +686,11 @@ export interface ReconciliationResponse {
   codes: ReconciliationCodeInfo[]
   units: ReconciliationUnit[]
   total: number
+  /** #1950 — the units the source narrowing holds BEFORE the *Needs review* filter (the *All
+   *  units* count). 0 means no two coders have coded the source: an empty page under the review
+   *  filter is then not "every unit agrees", which `total` (counted after the filter) cannot
+   *  tell apart. */
+  units_in_scope: number
   has_more: boolean
 }
 

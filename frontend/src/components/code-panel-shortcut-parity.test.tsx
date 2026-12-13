@@ -171,3 +171,58 @@ describe('#824 — the advertised key is the key that fires', () => {
     expect(rowText('Unclear')).toContain('1')
   })
 })
+
+/**
+ * #1904 (b) — Text Coding's panel draws `CodePanel`'s group headers (decided on pictures,
+ * the internal design notes): a *Universal Codes* band, each
+ * category a band with its colour as a left rule, *Uncategorized* a band — and the empty prompt
+ * in the others' words. It had small inline headers and none over the universal codes.
+ */
+describe('#1904 (b) — the two panels draw the same group headers', () => {
+  // Each panel reads a category's colour from its own payload — Text Coding the category list,
+  // `CodePanel` the codes' `category_color` — so the fixture holds it in both.
+  const COLOURED = CATEGORIES.map(c => (c.id === 91 ? { ...c, color: '#2563eb' } : c))
+  const COLOURED_CODES = CODES.map(c => (c.category_id === 91 ? { ...c, category_color: '#2563eb' } : c))
+  /** The band a header's words sit in: the nearest ancestor drawn as one. */
+  const band = (words: string) => screen.getByText(words).closest('.py-1\\.5') as HTMLElement | null
+  function headers() {
+    const universal = band('Universal Codes')
+    const category = band('Implementation')
+    const loose = band('Uncategorized')
+    return {
+      universal: universal?.className, category: category?.className, loose: loose?.className,
+      rule: category?.style.borderLeft,
+    }
+  }
+
+  it('TextCodePanel’s headers are CodePanel’s, class for class, the colour rule included', () => {
+    const text = wrap(
+      <TextCodePanel
+        codes={COLOURED_CODES as never} codesLoad={READY} categories={COLOURED as never} projectId={1}
+        appliedCodeIds={[]} onToggleCode={() => {}} selectedCount={1} isFocused={false} onFocusChange={() => {}}
+      />,
+    )
+    const fromText = headers()
+    text.unmount()
+    wrap(
+      <CodePanel
+        codes={COLOURED_CODES as never} codesLoad={READY} projectId={1} selectedCodesMap={new Map()}
+        onCodeToggle={() => {}} onCreateCode={() => {}} disabled={false} categories={COLOURED as never}
+      />,
+    )
+    const fromCode = headers()
+    expect(fromText.universal, 'Text Coding has a Universal Codes band').toBeTruthy()
+    expect(fromText).toEqual(fromCode)
+    expect(fromText.rule).toMatch(/3px solid/)
+  })
+
+  it('with nothing selected it says what to do, in the others’ words', () => {
+    wrap(
+      <TextCodePanel
+        codes={CODES as never} codesLoad={READY} categories={CATEGORIES as never} projectId={1}
+        appliedCodeIds={[]} onToggleCode={() => {}} selectedCount={0} isFocused={false} onFocusChange={() => {}}
+      />,
+    )
+    expect(screen.getByText('Select a text to apply codes.')).toBeInTheDocument()
+  })
+})

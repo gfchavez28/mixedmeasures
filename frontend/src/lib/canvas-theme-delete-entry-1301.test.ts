@@ -32,7 +32,7 @@ function harness() {
   const onChanged = vi.fn()
   const { result } = renderHook(() => useHistory())
   const entry = themeDeleteEntry({
-    themeId: 7, name: 'Trust', api: { deleteTheme, restoreTheme }, onDeleted, onChanged,
+    themeId: 7, name: 'Trust', sectionType: 'prose', api: { deleteTheme, restoreTheme }, onDeleted, onChanged,
   })
   return { result, entry, deleteTheme, restoreTheme, onDeleted, onChanged }
 }

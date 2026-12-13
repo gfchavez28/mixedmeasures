@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Layers,
   Palette,
+  Grid3x3,
   SlidersHorizontal,
   TableProperties,
   Type,
@@ -32,6 +33,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import SegmentedControl from '@/components/ui/segmented-control'
 import { OptionsAccordion, AccordionSection, useAccordionState } from '@/components/analysis/OptionsAccordion'
 import OptionRow from '@/components/analysis/OptionRow'
+import { PatternsSelect } from '@/components/charts/PatternsSelect'
 import {
   Select,
   SelectContent,
@@ -289,6 +291,12 @@ export function RelationshipsSidebar({ qa, demoFilters, setSrAnnouncement }: Rel
                     </Select>
                   </OptionRow>
                   )}
+                  {/* The *Patterns* option (2026-12-08), beside the palette it patterns. */}
+                  {qa.comparisonChartMode === 'bar' && (
+                  <OptionRow icon={Grid3x3} label="Patterns">
+                    <PatternsSelect value={qa.comparisonPatterns} onChange={qa.setComparisonPatterns} />
+                  </OptionRow>
+                  )}
                 </AccordionSection>
                 <AccordionSection
                   name="annotations"
@@ -491,6 +499,7 @@ export function RelationshipsContent(props: RelationshipsContentProps) {
                     <QualComparisonBar
                       data={comparisonData}
                       colorPalette={qa.comparisonPalette}
+                      patterns={qa.comparisonPatterns}
                       onCodeClick={qa.viewCodeInContent}
                     />
                   )}

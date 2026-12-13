@@ -1,155 +1,119 @@
 /**
- * Where a dumbbell's inline value labels go, and whether they fit (#787).
+ * Where a dumbbell's inline value labels go — the single-line dumbbell's half of the
+ * chart (#787, #1889, #1431). Since D2 (the chart-legibility build, Phase 3,
+ * 2026-12-07e) a dumbbell draws ONE line per variable only for two groups without
+ * intervals, or for one group; anything more gets a lane per group
+ * (`dumbbell-lanes.ts`), whose values sit in a column and are never hidden.
  *
- * 🔴 **The defect this replaces was a PROXY standing in for a measurement.**
- * #428(c) suppressed the inline labels when a row was `isJittered && dots > 5`.
- * Both halves are the wrong variable:
+ * 🔴 **The history this replaced, kept because it keeps recurring.** #428(c) hid a
+ * row's labels behind a PROXY (`isJittered && dots > 5`), which never fired on the
+ * four-group repro that printed `65.5665.7.4`. #787 measured the labels instead, per
+ * LABEL, and hid BOTH of a colliding pair. Phase 1 (2026-12-07c) gave it the measured
+ * font, and found the old over-wide estimate had been standing in for a test nobody
+ * wrote — labels against the other groups' DOTS. Phase 3 hands every label to the
+ * shared `placeLabels` with the whole chart's marks: one label of a pair keeps its
+ * place, the other tries the far side of its dot before it is hidden, and the chart
+ * counts what it hid and says so (`hiddenValuesNote`).
  *
- *  - `isJittered` is computed from DOT geometry — dots offset vertically only when
- *    they come within `DOT_RADIUS * 2` (12px) of each other. A value LABEL is
- *    ~26px wide. So between 12px and ~26px of separation the dots are perfectly
- *    fine and the labels overlap, and the suppression never even runs because it
- *    sits behind `isJittered`.
- *  - `dots > 5` counts groups. The reported repro is **four** — an ordinary
- *    Pre_Score by Gender comparison — so the count never reached the threshold.
+ * ⚠️ **The chart's whole set of labels is placed at once**, not row by row: a label
+ * below one row's lower dot and a label above the next row's upper dot can meet
+ * across the boundary — the three-group chart printed *"67.0"* on *"71.0"* that way
+ * (Phase 3's before-sweep).
  *
- * MEASURED on that repro before the fix: labels at x = 294 / 313 / 326, all on one
- * line, rendering as `65.5665.7.4` — three numbers fused into one unreadable run.
- * Neither proxy fires; the chart simply shows glyph soup.
- *
- * ⚠️ **The remedy is unchanged from #428(c) and deliberately so**: when the labels
- * cannot all be read, drop the row's inline labels entirely. The dots, the
- * connecting line and the tooltips still carry every value, and the comparison
- * table is the precise read. What changes is the QUESTION — from "are there many
- * dots?" to "do these labels actually overlap?".
- *
- * ⚠️ **Placement lives here too, not just the collision test.** The renderer reads
- * the same placements it is judged on, so the two cannot disagree about where a
- * label sits — the #790 lesson, where a display flag and the state it described
- * drifted apart because they were computed in different places.
+ * ⚠️ **A label stays inside the plot's width.** A dot at the axis's start would centre
+ * its label half in the name gutter, on the row's name or #1431's "Group —" mark; the
+ * label slides right until it clears the gutter, still above or below its own dot.
  */
-
-/** A placed label, in SVG user units. */
-export interface DotLabelPlacement {
-  x: number
-  y: number
-  anchor: 'middle' | 'start'
-  /** The box the glyphs occupy, for the overlap test. */
-  left: number
-  right: number
-  top: number
-  bottom: number
-}
+import type { LabelPosition, LabelRequest, Mark } from './chart-text-layout'
+import { estimateTextWidth } from './chart-text-layout'
 
 /**
- * Average glyph width as a fraction of font size, for the digit-and-dot strings
- * these labels always are (`"66.5"`, `"84.0%"`).
- *
- * ⚠️ CALIBRATED against the real render, not guessed: at `dataLabelFontSize`,
- * four-character labels measured 23–28px via `getBoundingClientRect`, and
- * `4 * size * 0.6` lands at 26.4 — inside that band. It is an ESTIMATE and it only
- * has to be good enough to decide overlap, which `LABEL_GAP` absorbs. Measuring
- * exactly would need `getComputedTextLength` on a mounted node, i.e. a second
- * render pass, to gain a couple of pixels on a threshold question.
+ * The weight the dumbbell draws its value labels in. The renderer and the width
+ * estimate both read it, so a bolder label cannot be judged at a lighter width.
  */
-const CHAR_WIDTH_RATIO = 0.6
+export const DOT_LABEL_FONT_WEIGHT = 600
 
-/** Breathing room required BETWEEN two labels before they count as readable. */
-const LABEL_GAP = 3
-
-export function estimateLabelWidth(text: string, fontSize: number): number {
-  return text.length * fontSize * CHAR_WIDTH_RATIO
-}
+/** Space required between a dumbbell label and any other label or mark (#787's). */
+export const DOT_LABEL_GAP = 3
 
 /**
- * Place every dot's value label for one row, mirroring the jitter spread: the
- * topmost dot labels above, the bottommost below, and anything in between to the
- * right of its own dot.
+ * Space between a dot's edge and its label's line box, above or below it. ⚠️ Never less
+ * than `DOT_LABEL_GAP`: a label sits this far above its OWN dot, so a neighbour's dot at
+ * the same height is the same distance away — at 2 px against a 3-px gap, two unjittered
+ * dots blocked each other's labels on both sides and the row printed no values at all
+ * (found by this file's component test, 2026-12-07e).
  */
-export function placeDotLabels(params: {
-  /** Formatted label text per dot, in dot order. */
-  texts: string[]
+export const DOT_LABEL_OFFSET = DOT_LABEL_GAP
+
+/** Space between a dot's edge and a label beside it (a middle dot of a jittered row). */
+const DOT_LABEL_SIDE_OFFSET = 4
+
+export interface DotRowGeometry {
+  /** Identifies the row; each label's key is `${row}:${dot index}`. */
+  row: string | number
   /** Each dot's x centre, in dot order. */
-  pixelXs: number[]
+  pixelXs: readonly number[]
   /** Vertical jitter per dot; all zeros when the row did not jitter. */
-  jitterOffsets: number[]
-  /** The row's baseline y. */
+  jitterOffsets: readonly number[]
+  /** The row's centre line. */
   baseY: number
   dotRadius: number
-  fontSize: number
-}): DotLabelPlacement[] {
-  const { texts, pixelXs, jitterOffsets, baseY, dotRadius, fontSize } = params
-  const isJittered = jitterOffsets.some(o => o !== 0)
-  const multiDot = texts.length > 1
-  const minOffset = Math.min(...jitterOffsets)
-  const maxOffset = Math.max(...jitterOffsets)
+}
 
-  return texts.map((text, i) => {
-    const cx = pixelXs[i]
-    const dy = baseY + jitterOffsets[i]
-    let x = cx
-    let y = dy - dotRadius - 6
-    let anchor: 'middle' | 'start' = 'middle'
+export const dotLabelKey = (row: string | number, i: number) => `${row}:${i}`
 
-    if (isJittered && multiDot) {
-      if (jitterOffsets[i] === minOffset) {
-        y = dy - dotRadius - 6
-      } else if (jitterOffsets[i] === maxOffset) {
-        y = dy + dotRadius + fontSize
-      } else {
-        x = cx + dotRadius + 4
-        y = dy + fontSize / 3
-        anchor = 'start'
-      }
-    }
-
-    const width = estimateLabelWidth(text, fontSize)
-    const left = anchor === 'start' ? x : x - width / 2
+/**
+ * The box each dot's marker occupies, owned by that dot's label (a label is never
+ * judged against its own dot). Every marker shape — circle, square, triangle,
+ * diamond — fits the square of side `2 * dotRadius` centred on the dot.
+ */
+export function dotMarks(g: DotRowGeometry): Mark[] {
+  return g.pixelXs.map((cx, i) => {
+    const cy = g.baseY + g.jitterOffsets[i]
     return {
-      x, y, anchor,
-      left,
-      right: left + width,
-      // `y` is the text baseline; the glyphs sit above it.
-      top: y - fontSize,
-      bottom: y,
+      left: cx - g.dotRadius, top: cy - g.dotRadius, right: cx + g.dotRadius, bottom: cy + g.dotRadius,
+      owner: dotLabelKey(g.row, i),
     }
   })
 }
 
 /**
- * Which of these labels can be shown?
+ * One label request per dot. The ladder mirrors the jitter spread: the topmost dot
+ * labels above (then below), the bottommost below (then above), a dot between them to
+ * its right; an unjittered row labels above, then below. Priority is the VALUE, larger
+ * first — D1's rule for the bars (2026-12-07d), so the two charts thin alike.
  *
- * A label is hidden when it would overlap ANY other in the row; everything with
- * room to itself keeps its number.
- *
- * ⚠️ **Per-LABEL, not per-row — and that came from looking at the rendered chart.**
- * #428(c)'s remedy was to drop the whole row's labels, which was proportionate to a
- * detector that could only answer "is this row crowded?". Now that the test is
- * pairwise, the row remedy over-applies: in the measured repro three labels are
- * fused at x = 294/313/326 while a fourth sits alone at 564, **238px from its
- * nearest neighbour**, and suppressing that one buys nothing. It is also the most
- * informative label on the chart — the separated group IS the finding a group
- * comparison exists to show.
- *
- * ⚠️ Overlap is tested in BOTH axes, which is what lets one rule cover the jittered
- * and un-jittered cases at once. Jittered labels are spread onto different lines on
- * purpose, so two that share an x-range but sit on separate rows read perfectly
- * well; an x-only test would hide them, which is the opposite defect and just as
- * invisible — the chart would quietly be missing numbers nobody asked it to drop.
+ * `plotLeft` / `plotRight` keep a label above or below its dot inside the plot's width:
+ * its centre slides inward until the whole label clears the edge.
  */
-export function visibleLabels(placements: DotLabelPlacement[], gap: number = LABEL_GAP): boolean[] {
-  const visible = placements.map(() => true)
-  for (let i = 0; i < placements.length; i++) {
-    for (let j = i + 1; j < placements.length; j++) {
-      const a = placements[i]
-      const b = placements[j]
-      const overlapsX = a.left < b.right + gap && b.left < a.right + gap
-      const overlapsY = a.top < b.bottom && b.top < a.bottom
-      if (overlapsX && overlapsY) {
-        visible[i] = false
-        visible[j] = false
-      }
-    }
-  }
-  return visible
+export function dotLabelRequests(params: DotRowGeometry & {
+  /** Formatted label text per dot, in dot order. */
+  texts: readonly string[]
+  /** The value each label prints — its priority. */
+  values: readonly number[]
+  fontSize: number
+  /** Default: `DOT_LABEL_FONT_WEIGHT`, the weight the chart draws. */
+  fontWeight?: number
+  plotLeft: number
+  plotRight: number
+}): LabelRequest[] {
+  const { row, texts, values, pixelXs, jitterOffsets, baseY, dotRadius, fontSize, plotLeft, plotRight } = params
+  const fontWeight = params.fontWeight ?? DOT_LABEL_FONT_WEIGHT
+  const isJittered = jitterOffsets.some(o => o !== 0)
+  const minOffset = Math.min(...jitterOffsets)
+  const maxOffset = Math.max(...jitterOffsets)
+
+  return texts.map((text, i) => {
+    const cy = baseY + jitterOffsets[i]
+    const width = estimateTextWidth(text, fontSize, fontWeight)
+    const half = width / 2
+    const x = Math.min(Math.max(pixelXs[i], plotLeft + half), plotRight - half)
+    const above: LabelPosition = { x, y: cy - dotRadius, side: 'above', offset: DOT_LABEL_OFFSET }
+    const below: LabelPosition = { x, y: cy + dotRadius, side: 'below', offset: DOT_LABEL_OFFSET }
+    let positions: LabelPosition[]
+    if (!isJittered || texts.length < 2 || jitterOffsets[i] === minOffset) positions = [above, below]
+    else if (jitterOffsets[i] === maxOffset) positions = [below, above]
+    else positions = [{ x: pixelXs[i] + dotRadius, y: cy, side: 'right', offset: DOT_LABEL_SIDE_OFFSET }]
+    return { key: dotLabelKey(row, i), text, fontSize, fontWeight, priority: values[i], positions }
+  })
 }

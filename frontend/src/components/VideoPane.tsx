@@ -25,12 +25,33 @@ import TimelineScrubber from '@/components/TimelineScrubber'
  * theater and PiP are temporary and never persist — Esc (via the workbench
  * keyboard layer's onEscapeOverlay) or the return controls restore the
  * previous docked size.
+ *
+ * #1952 — a DOCKED size is the most the well takes, not a fixed height: the
+ * pane is the column's one part that gives way when the timeline, the clip
+ * list and the rating strip below it need the room, down to a floor
+ * (`DOCKED_WELL_MIN_HEIGHT`). MEASURED at 1366×768 with *M* chosen and a
+ * scaled code applied: the strip had opened at 777–855 in a 768-px window
+ * (0 of 3 ticks clickable, the clip list 0 px); with the well giving way it
+ * is 168 px tall, the list keeps two rows and the strip is wholly on screen.
+ * The pane's own minimum is stated in pixels because a column flexbox's
+ * automatic minimum is the SUM of its children's bases (342 + 38 here), which
+ * would never let it shrink; and it may not go below what it holds, or the
+ * transport strip is drawn under the timeline (#894: a collapse with no floor
+ * is an overlap). Theater, PiP and collapsed keep their fixed sizes.
  */
 
 export type VideoPaneMode = 'collapsed' | 's' | 'm' | 'l' | 'theater' | 'pip'
 type DockedSize = 's' | 'm' | 'l'
 
 const WELL_HEIGHTS: Record<DockedSize, number> = { s: 282, m: 342, l: 412 }
+/** #1952 — the least a docked well gives way to. */
+export const DOCKED_WELL_MIN_HEIGHT = 150
+/** The docked transport strip's height — its class is `h-[38px]`; the two
+ *  must agree (`VideoPane.test.tsx` reads both). */
+const TRANSPORT_STRIP_HEIGHT = 38
+/** The docked pane's floor: the well's floor, the transport strip and the
+ *  pane's 1-px bottom border (`box-sizing: border-box`). */
+export const DOCKED_PANE_MIN_HEIGHT = DOCKED_WELL_MIN_HEIGHT + TRANSPORT_STRIP_HEIGHT + 1
 /** #1760 CW-13 — theater is the temporary EXPANSION, so it is never smaller
  *  than the largest docked size. It was `min(500px, 55vh)`, which at a
  *  1280×720 window is 396 px: pressing it from L shrank the video. */
@@ -226,6 +247,7 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
 
   const isCollapsed = mode === 'collapsed'
   const isPip = mode === 'pip'
+  const isDocked = mode === 's' || mode === 'm' || mode === 'l'
   const dockedSize: DockedSize = mode === 's' || mode === 'l' ? mode : 'm'
   const wellHeight: string | number =
     mode === 'theater' ? THEATER_HEIGHT : isPip ? 180 : WELL_HEIGHTS[dockedSize]
@@ -284,7 +306,13 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
   )
 
   return (
-    <div data-video-pane className="bg-mm-surface border-b border-mm-border-medium flex-shrink-0">
+    <div
+      data-video-pane
+      // #1952: docked, the pane is a column that may shrink to its stated floor
+      // (the docstring); every other mode keeps its size.
+      className={cn('bg-mm-surface border-b border-mm-border-medium', isDocked ? 'flex flex-col' : 'flex-shrink-0')}
+      style={isDocked ? { minHeight: DOCKED_PANE_MIN_HEIGHT } : undefined}
+    >
       {/* The well — docked, floating (PiP), or display:none (collapsed).
         * ONE element for the life of the pane; the <video> inside never
         * unmounts, so playback survives every state change. */}
@@ -296,7 +324,11 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
             'fixed z-50 w-80 flex items-center justify-center overflow-hidden rounded-lg border border-mm-border-medium shadow-2xl bg-[hsl(var(--mm-media-well))] cursor-grab active:cursor-grabbing',
         )}
         style={{
-          height: isCollapsed ? undefined : wellHeight,
+          // #1952: a docked size is the well's BASIS — the most it takes —
+          // and it gives way down to the floor; theater and PiP are fixed.
+          ...(isDocked
+            ? { flex: `0 1 ${WELL_HEIGHTS[dockedSize]}px`, minHeight: DOCKED_WELL_MIN_HEIGHT }
+            : { height: isCollapsed ? undefined : wellHeight }),
           ...(isPip
             ? { right: 16, bottom: 48, transform: `translate(${pipOffset.x}px, ${pipOffset.y}px)` }
             : {}),
@@ -389,7 +421,7 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
 
       {/* transport strip (expanded states) */}
       {!isCollapsed && !isPip && (
-        <div className="flex items-center gap-2 h-[38px] px-2.5">
+        <div className="flex items-center gap-2 h-[38px] flex-shrink-0 px-2.5">
           {playButton()}
           {/* #662: two seek surfaces at different scales invite reading one and
             * clicking the other. Theater keeps its slider — it pushes the
@@ -420,7 +452,8 @@ const VideoPane = forwardRef<VideoPaneHandle, VideoPaneProps>(function VideoPane
                 type="button"
                 onClick={() => setMode(size)}
                 aria-pressed={mode === size}
-                title={size === 's' ? 'Small (~320px)' : size === 'm' ? 'Medium (~380px)' : 'Large (~450px)'}
+                // "up to": the pane gives way when the column needs the room (#1952).
+                title={size === 's' ? 'Small (up to ~320px)' : size === 'm' ? 'Medium (up to ~380px)' : 'Large (up to ~450px)'}
                 className={cn(
                   'h-[22px] px-2.5 text-[11px] border-l border-mm-border-subtle first:border-l-0',
                   mode === size ? SELECTED_SEGMENT : 'text-mm-text-muted hover:bg-mm-surface-hover',

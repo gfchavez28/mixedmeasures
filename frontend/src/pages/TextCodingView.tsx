@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   BookOpen, Shuffle, Eye, EyeOff, Quote, Search, Download, BarChart3, Undo2, Redo2,
-  ChevronLeft, ChevronRight, Check, Pencil, SkipForward,
+  ChevronLeft, ChevronRight, Check, Pencil, SkipForward, ArrowLeft,
 } from 'lucide-react'
+import { dataViewPath } from '@/lib/dataset-routes'
 import { toast } from 'sonner'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { Button } from '@/components/ui/button'
@@ -64,6 +65,7 @@ import FloatingCreateNote from '@/components/FloatingCreateNote'
 import { coordsFromElement, selectionPrefill } from '@/lib/floating-utils'
 import { nothingUncodedMessage } from '@/lib/jump-uncoded'
 import { cn } from '@/lib/utils'
+import SegmentedControl, { type SegmentedOption } from '@/components/ui/segmented-control'
 
 /** #1760 CW-16 — why a context toggle cannot add its column here (the remedy is
  *  on another screen, so the reason names it). */
@@ -78,6 +80,24 @@ const RECORD_SEEK_PAGES = 5
 
 type ViewMode = 'by_text' | 'by_record'
 type ActiveTab = 'coding' | 'analysis'
+
+/** #1892 — the two toolbar tablists, rendered by the house `SegmentedControl` so the
+ *  arrow keys move the choice and focus together and each list is ONE Tab stop (the
+ *  hand-built pair ignored the arrows and made every tab its own stop). The Main view's
+ *  ids stay `cv-tab-coding` / `cv-tab-analysis`, which the two panels are labelled by. */
+const MAIN_VIEW_OPTIONS: SegmentedOption<ActiveTab>[] = [
+  { value: 'coding', label: 'Coding', panelId: 'cv-panel-coding' },
+  {
+    value: 'analysis',
+    label: 'Cross-Analysis',
+    icon: <BarChart3 className="w-3 h-3" aria-hidden="true" />,
+    panelId: 'cv-panel-analysis',
+  },
+]
+const VIEW_MODE_OPTIONS: SegmentedOption<ViewMode>[] = [
+  { value: 'by_text', label: 'By Text' },
+  { value: 'by_record', label: 'By Record' },
+]
 
 export default function TextCodingView() {
   const { projectId: pid } = useParams<{ projectId: string }>()
@@ -155,7 +175,8 @@ export default function TextCodingView() {
   // its focused button, unmounts (see `LoadFailedNotice`). A real control at the
   // top of the workspace, deliberately NOT a `tabIndex={-1}` container: a
   // focusable wrapper would take focus on every click on its whitespace.
-  const codingTabRef = useRef<HTMLButtonElement>(null)
+  // #1892 — the Main view's SELECTED tab (its one Tab stop), held by the primitive.
+  const mainViewTabRef = useRef<HTMLButtonElement>(null)
   const configLoadedRef = useRef(false)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -729,6 +750,18 @@ export default function TextCodingView() {
   }, [codes])
 
   const [ratingTarget, setRatingTarget] = useState<{ valueId: number; code: Code } | null>(null)
+  // 🔴 #1965 — an open strip belongs to the text it opened on, so a move to another list (a
+  // column set or mode), another column (`[`, `]`, *Next column*, the picker) or another record
+  // (By Record's *Next*, the record picker) closes it. Kept, a click rated R0002 from R0004's
+  // page (driven 2026-12-13). Adjusted while rendering, as the selection's own reset above is.
+  // By Record keys on the record the researcher CHOSE (`selectedRecordId`), never the one on
+  // screen, so a filter dropping the rated text's record after an apply does not close it.
+  const ratingPlaceKey = `${textsListKey}|${viewMode === 'by_record' ? selectedRecordId : activeColumnId}`
+  const [ratingPlace, setRatingPlace] = useState(ratingPlaceKey)
+  if (ratingPlace !== ratingPlaceKey) {
+    setRatingPlace(ratingPlaceKey)
+    setRatingTarget(null)
+  }
   // #1112: the strip shows the LIVE code, so a scale saved while it is open
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
@@ -1321,7 +1354,7 @@ export default function TextCodingView() {
           load={columnsLoad}
           loadingLabel="Loading text columns…"
           failedTitle="The text columns could not be loaded."
-          landingRef={codingTabRef}
+          landingRef={mainViewTabRef}
         />
       </div>
     )
@@ -1348,51 +1381,56 @@ export default function TextCodingView() {
         * clipped its tail (Codebook button) at the 1280 minimum width. */}
       <div className="flex items-center gap-2 px-4 py-2 border-b bg-mm-surface shrink-0 flex-wrap">
 
+        {/* #1921 — the way back to the data. The Data view's *Code Text* is one
+          * click in, and this page offered no way out but the top bar's Data menu
+          * or the browser's Back. The link names the dataset of the column ON
+          * SCREEN and opens its Data view, so with questions from several
+          * datasets it follows *Next column*. It renders once the column list has
+          * answered: an absent link claims nothing, a placeholder would name the
+          * wrong place. `Button asChild` makes ONE anchor (never `<Link><Button>`). */}
+        {activeColumn && (
+          <Button asChild variant="ghost" size="sm" className="shrink-0 h-7 px-2 text-xs">
+            <Link
+              to={dataViewPath(projectId, activeColumn.dataset_id)}
+              aria-label={`Back to ${activeColumn.dataset_name} data`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="max-w-[14rem] truncate">{activeColumn.dataset_name} data</span>
+            </Link>
+          </Button>
+        )}
+
         {/* ── Stable tab toggles (always at left edge) ── */}
 
-        {/* Main tab toggle */}
-        <div className="flex bg-mm-bg rounded p-0.5 shrink-0" role="tablist" aria-label="Main view">
-          <button
-            ref={codingTabRef}
-            role="tab"
-            id="cv-tab-coding"
-            aria-controls="cv-panel-coding"
-            aria-selected={activeTab === 'coding'}
-            className={`px-3 py-1 text-xs rounded transition-colors ${activeTab === 'coding' ? 'bg-mm-surface shadow-xs font-medium' : 'text-muted-foreground'}`}
-            onClick={() => { setActiveTab('coding'); setAnnouncement('Coding view active') }}
-          >
-            Coding
-          </button>
-          <button
-            role="tab"
-            id="cv-tab-analysis"
-            aria-controls="cv-panel-analysis"
-            aria-selected={activeTab === 'analysis'}
-            className={`px-3 py-1 text-xs rounded transition-colors flex items-center gap-1 ${activeTab === 'analysis' ? 'bg-mm-surface shadow-xs font-medium' : 'text-muted-foreground'}`}
-            onClick={() => { setActiveTab('analysis'); setAnnouncement('Cross-Analysis view active') }}
-          >
-            <BarChart3 className="w-3 h-3" />
-            Cross-Analysis
-          </button>
+        {/* Main tab toggle — #1892: the house tablist (the `flex` wrapper blockifies
+            its inline grid, as the hand-built list's `shrink-0` row was). Content-width
+            tabs: at equal width this wrapping toolbar takes another line at 640 px
+            (`tabWidth`'s docblock has the measurement; #880). */}
+        <div className="flex shrink-0">
+          <SegmentedControl<ActiveTab>
+            tabWidth="content"
+            options={MAIN_VIEW_OPTIONS}
+            value={activeTab}
+            onChange={tab => {
+              setActiveTab(tab)
+              setAnnouncement(tab === 'coding' ? 'Coding view active' : 'Cross-Analysis view active')
+            }}
+            ariaLabel="Main view"
+            idPrefix="cv-tab"
+            selectedTabRef={mainViewTabRef}
+          />
         </div>
 
-        {/* View mode toggle (coding only) */}
+        {/* View mode toggle (coding only) — #1892, as above. An arrow key reaching
+            *By Record* finds the selected text's record exactly as a click does. */}
         {activeTab === 'coding' && (
-          <div className="flex bg-mm-bg rounded p-0.5 shrink-0" role="tablist" aria-label="View mode">
-            <button
-              role="tab"
-              aria-selected={viewMode === 'by_text'}
-              className={`px-3 py-1 text-xs rounded transition-colors ${viewMode === 'by_text' ? 'bg-mm-surface shadow-xs font-medium' : 'text-muted-foreground'}`}
-              onClick={() => setViewMode('by_text')}
-            >
-              By Text
-            </button>
-            <button
-              role="tab"
-              aria-selected={viewMode === 'by_record'}
-              className={`px-3 py-1 text-xs rounded transition-colors ${viewMode === 'by_record' ? 'bg-mm-surface shadow-xs font-medium' : 'text-muted-foreground'}`}
-              onClick={() => {
-                if (viewMode === 'by_text' && selectedValueIds.length > 0) {
+          <div className="flex shrink-0">
+            <SegmentedControl<ViewMode>
+              tabWidth="content"
+              options={VIEW_MODE_OPTIONS}
+              value={viewMode}
+              onChange={mode => {
+                if (mode === 'by_record' && viewMode === 'by_text' && selectedValueIds.length > 0) {
                   const c = comments.find(cm => cm.dataset_value_id === selectedValueIds[0])
                   // #1755: By Record's list is a different query — find the record
                   // there (bounded), then select this text in it.
@@ -1401,11 +1439,11 @@ export default function TextCodingView() {
                     setSeek({ rowId: c.dataset_row_id, valueId: c.dataset_value_id, key: textsFiltersKey })
                   }
                 }
-                setViewMode('by_record')
+                setViewMode(mode)
               }}
-            >
-              By Record
-            </button>
+              ariaLabel="View mode"
+              idPrefix="cv-mode"
+            />
           </div>
         )}
 
@@ -1981,7 +2019,7 @@ export default function TextCodingView() {
                       ref={byTextRef}
                       comments={filteredComments}
                       textsLoad={textsLoad}
-                      retryLandingRef={codingTabRef}
+                      retryLandingRef={mainViewTabRef}
                       selectedValueIds={selectedValueIds}
                       onSelectionChange={setSelectedValueIds}
                       onQuoteToggle={handleQuoteToggle}
@@ -2037,7 +2075,7 @@ export default function TextCodingView() {
                   textsLoad={records.length === 0 && hasMoreTexts && textsLoad.status === 'ready'
                     ? { ...textsLoad, status: 'loading' }
                     : textsLoad}
-                  retryLandingRef={codingTabRef}
+                  retryLandingRef={mainViewTabRef}
                   focalColumnIds={focalColumnIds}
                   selectedRecordId={currentRecordId}
                   codes={codes}

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ComposedChart,
   Line,
@@ -18,10 +18,16 @@ import {
   wrapLabel,
   resolveGroupColors,
   resolveColorPalette,
-  LINE_DASH_PATTERNS,
   computeLogDomain,
   formatScalar,
+  chartIsDark,
 } from '@/lib/chart-data'
+import { groupPalette, inkOr, lineStyle as groupLineStyle, type LineMarker } from '@/lib/chart-fills'
+import { estimateTextWidth, LINE_ASCENT_EM, LINE_DESCENT_EM } from '@/lib/chart-text-layout'
+import { slantedTickDepth, slantedTickReach, type TickLine } from '@/lib/chart-bar-geometry'
+import { LineSwatch, MarkerShape } from './ChartPatterns'
+import { GroupLegend } from './GroupLegend'
+import { SlantedNameStep } from './SlantedNameStep'
 import { ciCaveat, ciQualifier } from '@/lib/ci-label'
 import { useChartColors } from '@/lib/theme-context'
 import { undefinedTooltip } from '@/lib/stat-format'
@@ -40,28 +46,59 @@ import type {
 import type { RechartsTooltipProps, RechartsPayloadEntry, ChartDataRow } from '@/lib/chart-types'
 import { ChartFigure } from './ChartFigure'
 
-const DOT_SHAPES = [
-  'circle',
-  'square',
-  'diamond',
-  'triangle',
-] as const
-
-function CustomDot({ cx, cy, fill, shape, size }: { cx: number | null; cy: number | null; fill: string; shape: typeof DOT_SHAPES[number]; size: number }) {
+function CustomDot({ cx, cy, fill, shape, size }: { cx: number | null; cy: number | null; fill: string; shape: LineMarker; size: number }) {
   // #1363 — recharts passes `cy = null` for an undefined point (`value: null`). Draw
   // nothing: a circle without `cy` lands on the SVG's top edge, reading as a value
   // above the scale, and the other shapes build `NaN` points. The `—` is in the table.
   if (cx == null || cy == null || !Number.isFinite(cx) || !Number.isFinite(cy)) return null
-  const r = size
-  switch (shape) {
-    case 'square':
-      return <rect x={cx - r} y={cy - r} width={r * 2} height={r * 2} fill={fill} />
-    case 'diamond':
-      return <polygon points={`${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`} fill={fill} />
-    case 'triangle':
-      return <polygon points={`${cx},${cy - r} ${cx + r},${cy + r} ${cx - r},${cy + r}`} fill={fill} />
-    default:
-      return <circle cx={cx} cy={cy} r={r} fill={fill} />
+  return <MarkerShape marker={shape} cx={cx} cy={cy} r={size} fill={fill} />
+}
+
+// ── The x-axis names (#1912 (b)(c)) ──────────────────────────────────────────
+// Each name is drawn by the tick below: up to two lines of 20 characters, anchored at their END
+// on the tick and turned −35°, the vertical bars' geometry (`VerticalBarChart`'s constants, Phase 2).
+// The axis was recharts' default 30 px deep, so the legend below it sat on the names (3 overlaps at
+// 1,427 px, 9 at 368, and through them in the Word image); and the first name ran past the chart's
+// left edge (*"ent Assessments: Pre_Score"*). The axis is now as deep as the deepest name, and the
+// left margin as wide as the first name's reach.
+const TICK_ANGLE = -35
+const TICK_FIRST_BASELINE = 10
+/** The tick's point sits this far below the plot (recharts' tick offset + size). */
+const TICK_POINT_OFFSET = 8
+const AXIS_PAD = 4
+const LEFT_MARGIN = 20
+const Y_AXIS_WIDTH = 60
+/** The plot's height before the legend takes its rows — what the chart drew before #1912. */
+const PLOT_HEIGHT = 170
+const TOP_MARGIN = 20
+const BOTTOM_MARGIN = 8
+
+function tickLines(label: string, fontSize: number): TickLine[] {
+  return wrapLabel(label, 20, 2).map((text, i) => ({ text, fontSize, baseline: TICK_FIRST_BASELINE + i * (fontSize + 2) }))
+}
+
+/**
+ * How deep the x-axis must be, and how wide the left margin, for every name to be drawn whole —
+ * and, for #1929's thinning, each name's longest line and the thickest name block across its lines
+ * (`slantedTickStep`'s `widths` and `depth`, as `VerticalBarChart` measures them).
+ */
+function lineTickGeometry(labels: readonly string[], fontSize: number): { height: number; leftMargin: number; widths: number[]; depth: number } {
+  let deepest = 0
+  let block = 0
+  const widths: number[] = []
+  for (const label of labels) {
+    const lines = tickLines(label, fontSize)
+    deepest = Math.max(deepest, slantedTickDepth(lines, TICK_ANGLE, estimateTextWidth))
+    widths.push(Math.max(0, ...lines.map(l => estimateTextWidth(l.text, l.fontSize))))
+    const last = lines[lines.length - 1]
+    if (last) block = Math.max(block, last.baseline - TICK_FIRST_BASELINE + (LINE_ASCENT_EM + LINE_DESCENT_EM) * fontSize)
+  }
+  const firstReach = labels.length > 0 ? slantedTickReach(tickLines(labels[0], fontSize), TICK_ANGLE, estimateTextWidth) : 0
+  return {
+    height: Math.ceil(TICK_POINT_OFFSET + deepest + AXIS_PAD),
+    leftMargin: Math.max(LEFT_MARGIN, Math.ceil(firstReach + 1 - Y_AXIS_WIDTH)),
+    widths,
+    depth: block,
   }
 }
 
@@ -139,10 +176,26 @@ export default function LineChartComponent({
     series.filter(s => s.groupValue != null).map(s => s.groupValue as string),
   [series])
 
-  const groupColors = useMemo(
-    () => isGrouped ? resolveGroupColors(groupValues, fmt.colorPalette) : {},
-    [isGrouped, groupValues, fmt.colorPalette],
-  )
+  // Under *Black and white* every group's line, dots and band are ink. The *Patterns* option is
+  // offered on a GROUPED line chart only, and only the grouped arm reads it (`groupColors`,
+  // `styleOf`): one line, in `ungroupedColor`, has nothing to tell apart.
+  const isDark = chartIsDark(colors)
+  const patterns = fmt.patterns
+  const groupColors = useMemo(() => {
+    if (!isGrouped) return {}
+    const own = resolveGroupColors(groupValues, fmt.colorPalette)
+    if (patterns !== 'bw') return own
+    return Object.fromEntries(groupValues.map(gv => [gv, inkOr(own[gv], 'bw', isDark)]))
+  }, [isGrouped, groupValues, fmt.colorPalette, patterns, isDark])
+  // #1912 (a), D3 (2026-12-08): a marker per group, and a dashed line once its colour comes round
+  // again — under the *Patterns* option, a dash of its own from the first group.
+  const paletteLength = groupPalette(fmt.colorPalette).length
+  const styleOf = (gi: number) => groupLineStyle(gi, paletteLength, patterns)
+  const ticks = useMemo(() => lineTickGeometry(xLabels, fmt.axisFontSize), [xLabels, fmt.axisFontSize])
+  // #1929: name every `nameStep`-th variable, the first always — the vertical bars' rule (D1). In
+  // a 640 window, six long wrapped names ran into their neighbours. The unnamed keep their point
+  // and their `<title>`; the tooltip names each.
+  const [nameStep, setNameStep] = useState(1)
   // #1757 AQ-6: the ungrouped line takes a variable group's colour, else the palette's
   // first — it was a fixed blue, so *Color palette* changed nothing here.
   const ungroupedColor = series[0]?.points[0]?.color || resolveColorPalette(fmt.colorPalette)[0] || '#3b82f6'
@@ -229,20 +282,21 @@ export default function LineChartComponent({
           {logExcludedCount} value{logExcludedCount > 1 ? 's' : ''} ≤ 0 excluded from log scale
         </div>
       )}
-      <ResponsiveContainer width="100%" height={300}>
-        <ComposedChart data={chartData} margin={{ top: 20, right: 30, bottom: 80, left: 20 }}>
+      <ResponsiveContainer width="100%" height={TOP_MARGIN + PLOT_HEIGHT + BOTTOM_MARGIN + ticks.height}>
+        <ComposedChart data={chartData} margin={{ top: TOP_MARGIN, right: 30, bottom: BOTTOM_MARGIN, left: ticks.leftMargin }}>
           <CartesianGrid stroke={colors.grid} />
           <XAxis
             dataKey="label"
             tick={(props: Record<string, unknown>) => {
-              const { x, y, payload } = props as { x: number; y: number; payload: { value: string } }
-              const lines = wrapLabel(payload.value, 20, 2)
+              const { x, y, payload, index } = props as { x: number; y: number; payload: { value: string }; index?: number }
+              const named = nameStep <= 1 || index == null || index % nameStep === 0
+              const lines = named ? tickLines(payload.value, fmt.axisFontSize) : []
               return (
                 <g transform={`translate(${x},${y})`}>
                   <title>{payload.value}</title>
-                  {lines.map((line: string, i: number) => (
-                    <text key={i} x={0} y={10 + i * (fmt.axisFontSize + 2)} textAnchor="end" transform="rotate(-35)" fill={colors.text} style={{ fontSize: fmt.axisFontSize }}>
-                      {line}
+                  {lines.map((line, i) => (
+                    <text key={i} x={0} y={line.baseline} textAnchor="end" transform={`rotate(${TICK_ANGLE})`} fill={colors.text} style={{ fontSize: fmt.axisFontSize }}>
+                      {line.text}
                     </text>
                   ))}
                 </g>
@@ -251,6 +305,7 @@ export default function LineChartComponent({
             axisLine={{ stroke: colors.axis }}
             tickLine={false}
             interval={0}
+            height={ticks.height}
           />
           <YAxis
             tick={{ fontSize: fmt.axisFontSize, fill: colors.text }}
@@ -315,10 +370,10 @@ export default function LineChartComponent({
               type="linear"
               stroke={groupColors[gv]}
               strokeWidth={markersOnly ? 0 : 2}
-              strokeDasharray={LINE_DASH_PATTERNS[gi % LINE_DASH_PATTERNS.length]}
+              strokeDasharray={styleOf(gi).dash}
               dot={(props: Record<string, unknown>) => {
                 const { cx, cy } = props as { cx: number; cy: number }
-                return <CustomDot cx={cx} cy={cy} fill={groupColors[gv]} shape={DOT_SHAPES[gi % DOT_SHAPES.length]} size={fmt.pointSize} />
+                return <CustomDot cx={cx} cy={cy} fill={groupColors[gv]} shape={styleOf(gi).marker} size={fmt.pointSize} />
               }}
               activeDot={{ r: fmt.pointSize + 2 }}
               isAnimationActive={false}
@@ -329,21 +384,25 @@ export default function LineChartComponent({
             </Line>
           ))}
 
+          <SlantedNameStep categories={xLabels} widths={ticks.widths} depth={ticks.depth} angleDeg={TICK_ANGLE} onStep={setNameStep} />
+
           {isGrouped && (
             <Legend
               content={() => (
-                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '12px', fontSize: fmt.labelFontSize - 1, color: colors.text, paddingTop: 8 }}>
-                  {groupValues.map((gv, gi) => (
-                    <span key={gv} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <span style={{ width: 12, height: 2, backgroundColor: groupColors[gv], flexShrink: 0 }} />
-                      <CustomDot cx={0} cy={0} fill={groupColors[gv]} shape={DOT_SHAPES[gi % DOT_SHAPES.length]} size={4} />
-                      {gv}
-                      {showGroupN && groupNs?.[gv] != null && (
-                        <span style={{ color: colors.textMuted }}>(n={groupNs[gv]})</span>
-                      )}
-                    </span>
-                  ))}
-                </div>
+                <GroupLegend
+                  fontSize={fmt.labelFontSize - 1}
+                  color={colors.text}
+                  style={{ paddingTop: 8 }}
+                  items={groupValues.map((gv, gi) => ({
+                    key: gv,
+                    // #1434: the swatch draws the line's own dash and marker.
+                    swatch: <LineSwatch color={groupColors[gv]} marker={styleOf(gi).marker} dash={styleOf(gi).dash} line={!markersOnly} />,
+                    label: gv,
+                    after: showGroupN && groupNs?.[gv] != null
+                      ? <span style={{ color: colors.textMuted }}>(n={groupNs[gv]})</span>
+                      : undefined,
+                  }))}
+                />
               )}
             />
           )}

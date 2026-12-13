@@ -1,4 +1,5 @@
-import { useMemo, useCallback } from 'react'
+import { useMemo, useCallback, useReducer, useState } from 'react'
+import { useLocation } from 'react-router'
 import { useComposableSearchParams } from '@/hooks/useComposableSearchParams'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -28,6 +29,29 @@ function parseIds(raw: string): Set<number> {
 
 function serializeIds(ids: Set<number>): string {
   return Array.from(ids).sort((a, b) => a - b).join(',')
+}
+
+/**
+ * #1891 — the filter box's own text, and what it wrote that the URL has not yet shown.
+ *
+ * `typed`: the box shows the value at once and records the write. `location` (a location
+ * committed whose `search` is `urlSearch`): in step — the URL shows the box's text — nothing
+ * is pending; one of the box's OWN writes still catching up (a transition React committed on
+ * its own, or another control's write made while a keystroke's was in flight, which carries
+ * that keystroke's text) — the box keeps what was typed since; anything else came from
+ * outside the box (a link, Back) — the box shows it. Pure, so the in-flight case, which a
+ * jsdom router never commits separately, is pinned directly; an unchanged state is returned
+ * as itself, so a location that changes nothing re-renders nothing.
+ */
+export interface SearchBox { text: string; writes: readonly string[] }
+export type SearchBoxEvent = { type: 'typed'; value: string } | { type: 'location'; urlSearch: string }
+
+export function searchBoxReducer(box: SearchBox, event: SearchBoxEvent): SearchBox {
+  if (event.type === 'typed') return { text: event.value, writes: [...box.writes, event.value] }
+  const { urlSearch } = event
+  if (urlSearch === box.text) return box.writes.length > 0 ? { text: box.text, writes: [] } : box
+  if (box.writes.includes(urlSearch)) return box
+  return { text: urlSearch, writes: [] }
 }
 
 // ── Hook ─────────────────────────────────────────────────────────────────────
@@ -78,6 +102,27 @@ export function useCodebookState() {
     }, { replace: true })
   }, [setSearchParams])
 
+  // ── The filter box's own text (#1891) ─────────────────────────────────
+  //
+  // `search` (the URL) is the APPLIED filter; `searchText` is what the box shows. The box
+  // read the URL straight, and a URL write renders a transition LATER (`url-state.md` §2), so
+  // until it committed the box was held at the old value and the next keystroke landed on
+  // it: *fidelity* typed fast left `?search=y`. Every keystroke still writes the URL, as
+  // before; the box no longer waits for it. The URL is read INTO the box only when a
+  // location commits that this box did not make (a link, Back) — §2's one sanctioned
+  // comparison — and `searchWrites` (what the box wrote that the URL has not yet caught up
+  // to) tells the two apart: another control's write, made while a keystroke's is still in
+  // flight, carries that keystroke's text, so it never resets the box (`searchBoxReducer`).
+  // State, not refs, so the check reads nothing a render may not; adjusted while rendering.
+  const location = useLocation()
+  const [searchBox, dispatchSearchBox] = useReducer(searchBoxReducer, { text: search, writes: [] })
+  const [searchSeenAt, setSearchSeenAt] = useState(location.key)
+  if (location.key !== searchSeenAt) {
+    setSearchSeenAt(location.key)
+    dispatchSearchBox({ type: 'location', urlSearch: search })
+  }
+  const searchText = searchBox.text
+
   // ── Individual setters ────────────────────────────────────────────────
 
   const setMode = useCallback((v: CodebookMode) => setUrlParam('mode', v), [setUrlParam])
@@ -85,7 +130,11 @@ export function useCodebookState() {
   const setCodeFormat = useCallback((v: CodebookFormat) => setUrlParam('codeFmt', v), [setUrlParam])
   const setSizing = useCallback((v: CodebookSizing) => setUrlParam('sizing', v), [setUrlParam])
   const setSelection = useCallback((v: string | null) => setUrlParam('sel', v || ''), [setUrlParam])
-  const setSearch = useCallback((v: string) => setUrlParam('search', v), [setUrlParam])
+  // The box's one writer (typing and Clear): its text at once, the URL behind it.
+  const setSearch = useCallback((v: string) => {
+    dispatchSearchBox({ type: 'typed', value: v })
+    setUrlParam('search', v)
+  }, [setUrlParam])
   const setInactive = useCallback((v: boolean) => setUrlParam('inactive', v ? '1' : ''), [setUrlParam])
   const setMinSeg = useCallback((v: number) => setUrlParam('minSeg', String(v)), [setUrlParam])
   const setMaxSeg = useCallback((v: number | null) => setUrlParam('maxSeg', v !== null ? String(v) : ''), [setUrlParam])
@@ -128,8 +177,8 @@ export function useCodebookState() {
   }, [setSearchParams])
 
   return {
-    // State
-    mode, catFormat, codeFormat, sizing, selection, search, inactive,
+    // State — `search` is the applied filter (the URL); `searchText` the filter box's own (#1891)
+    mode, catFormat, codeFormat, sizing, selection, search, searchText, inactive,
     minSeg, maxSeg, hiddenCodeIds, hiddenConvIds, hiddenColIds,
     // Setters
     setMode, setCatFormat, setCodeFormat, setSizing, setSelection, setSearch,

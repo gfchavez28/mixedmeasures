@@ -368,16 +368,19 @@ function GroupSubHeaders({ nonparametric }: { nonparametric?: boolean }) {
  * the row (`test_omitted_reason`) rather than being guessed from the group
  * sizes here, so the table, a tooltip and an export cannot disagree about it.
  *
- * The sentence is `sr-only` on the first cell as well as a `title`, because a
- * title is not reachable by keyboard or screen reader.
+ * The sentence is `sr-only` on the first cell, because a title is not reachable by
+ * keyboard or screen reader. The hover `title` sits on an `aria-hidden` span around each
+ * "—" (#1261's shape), never on the `<td>`: there Chrome made it each cell's DESCRIPTION
+ * too, so with the first cell's name and #1887's note a refused row's sentence was exposed
+ * five times (#1910 d).
  */
 function OmittedTestCells({ reason }: { reason: string | null }) {
   const text = describeUndefined(reason)
   return (
     <>
       {[0, 1, 2].map(i => (
-        <td key={i} className="px-2 py-2 text-center text-mm-text-faint" title={text ?? undefined}>
-          {NO_VALUE}
+        <td key={i} className="px-2 py-2 text-center text-mm-text-faint">
+          <span aria-hidden="true" title={text ?? undefined}>{NO_VALUE}</span>
           {i === 0 && text && <span className="sr-only"> {text}</span>}
         </td>
       ))}

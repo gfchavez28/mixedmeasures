@@ -93,7 +93,7 @@ import ModelComparisonTab from '@/components/qualitative-analysis/ModelCompariso
 import { useProjectCoderKinds } from '@/hooks/useCoderCoverage'
 import { isReconciliationTabVisible, isIrrTabVisible, isModelComparisonTabVisible } from '@/lib/qual-analysis-types'
 import {
-  blindNoticeApplies, layerKnownUnavailable, layerScopeLabel, offeredLayerScopes, rosterHasMachineCoders,
+  blindNoticeApplies, layerKnownUnavailable, layerNameSuffix, layerScopeLabel, offeredLayerScopes, rosterHasMachineCoders,
   withheldCoderScope, type LayerAnswers,
 } from '@/lib/coding-layers'
 import { SELECTED_SEGMENT, SELECTED_ROW } from '@/lib/selection'
@@ -1074,18 +1074,21 @@ export default function QualitativeAnalysisView() {
   // ── Derived values ────────────────────────────────────────────────────
 
   const generateAutoName = useCallback(() => {
+    // #1990 — the layer rides the name (` · Machine layer`), or a figure of the model's coding
+    // and its people's twin were both "5 codes" in the Materials drawer and on the Canvas.
+    const layer = layerNameSuffix(qa.layerScope)
     // #1758 (review): the saturation curve counts every code, whatever is ticked (AL-3) — a
     // saved curve named after the ticked codes said otherwise.
-    if (qa.tab === 'descriptives' && qa.chartType === 'saturation') return 'All codes'
+    if (qa.tab === 'descriptives' && qa.chartType === 'saturation') return `All codes${layer}`
     const selectedCount = qa.selectedCodeIds.size
-    if (selectedCount === 0) return 'All codes'
+    if (selectedCount === 0) return `All codes${layer}`
     if (selectedCount === 1) {
       const codeId = Array.from(qa.selectedCodeIds)[0]
       const code = codes.find(c => c.id === codeId)
-      return code?.name ?? 'Analysis'
+      return `${code?.name ?? 'Analysis'}${layer}`
     }
-    return `${selectedCount} codes`
-  }, [qa.tab, qa.chartType, qa.selectedCodeIds, codes])
+    return `${selectedCount} codes${layer}`
+  }, [qa.tab, qa.chartType, qa.selectedCodeIds, qa.layerScope, codes])
 
   const getMaterialType = useCallback(() => {
     if (qa.tab === 'descriptives') {
@@ -1615,7 +1618,10 @@ export default function QualitativeAnalysisView() {
           Panel) keeps react-resizable-panels' persisted layout intact for the other tabs. */}
       {selectionFreeTab ? (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}>
+          {/* #1995: each of this page's three scrollers is `relative`, so an absolutely positioned
+              `sr-only` caption or status inside stays in its pane instead of lengthening the
+              DOCUMENT (+38 px at 640×360 on the Content tab, measured by the 12-13 audit). */}
+          <div className="relative flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}>
             {qa.tab === 'reconciliation' ? (
               <ReconciliationGrid
                 projectId={pid}
@@ -1648,7 +1654,7 @@ export default function QualitativeAnalysisView() {
       >
         {/* Sidebar */}
         <Panel id="sidebar" {...ANALYSIS_SIDEBAR_PANEL}>
-          <div className="h-full bg-mm-surface border-r flex flex-col overflow-y-auto">
+          <div className="relative h-full bg-mm-surface border-r flex flex-col overflow-y-auto">
             {/* Section 1: Palette (hidden on Quote Board) */}
             {qa.tab !== 'quoteboard' && <div className={`border-b shrink-0 ${materialsOpen ? 'max-h-[200px]' : ''}`}>
               <button
@@ -2021,8 +2027,8 @@ export default function QualitativeAnalysisView() {
         {/* Main content */}
         <Panel id="main" defaultSize="78" minSize="50">
           <div className="h-full flex flex-col">
-            {/* Tab content */}
-            <div className="flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}>
+            {/* Tab content — `relative` (#1995, the note above the first tabpanel) */}
+            <div className="relative flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}>
               {/* Reconciliation/Reliability render full-width above (outside this
                   PanelGroup), so this switch only handles the sidebar-bearing tabs. */}
               {/* #961 — "has been coded yet" is a claim about the count, so it

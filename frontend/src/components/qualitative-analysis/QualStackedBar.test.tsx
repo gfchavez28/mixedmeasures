@@ -80,7 +80,7 @@ describe('QualStackedBar click drill-down (#1314)', () => {
     expect(onBarClick).toHaveBeenCalledTimes(drawnFor.length)
   })
 
-  it("the segment labels read their own segment (a LabelList with a dataKey — not #1314's shape)", () => {
+  it("the segment labels read their own segment (each row by position, `StackedBarLabelLayer`)", () => {
     expect(Object.fromEntries(dataLabelsByCategory(renderChart().container))).toEqual({
       Barriers: ['4'],
       Cost: ['3', '1'],
