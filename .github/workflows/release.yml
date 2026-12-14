@@ -88,7 +88,10 @@ jobs:
     # preinstalls CRAN R 4.6.1, which apt will not downgrade. Moving off 24.04 is a
     # deliberate re-anchor, done together with ci.yml's backend job.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30          # +5 for the R toolchain install (#642)
+    # 60 since #2009 (v1.9.0-rc1, 2026-12-13): the backend suite alone took 23.5 min here and the
+    # 30-minute cap cancelled the frontend step before any packaging; the whole job runs ~40 min.
+    # Includes the R toolchain install (#642). Measure the job's length at each cut.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
