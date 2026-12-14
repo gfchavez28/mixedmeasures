@@ -265,7 +265,9 @@ jobs:
     # runners (7,099 tests), then the build and BOTH audits never ran (a job timeout
     # skips even the `!cancelled()` HARD gate). Compare the measured job time with this
     # limit at each close-out; the suite grows every build.
-    timeout-minutes: 30
+    # #2011: 30 -> 45 after the job took 23:46 and 26:09 on 2026-12-13/14 (runs
+    # 49168195552, 49182944694; 8,903 tests in 741 files both times - runner variance).
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend
