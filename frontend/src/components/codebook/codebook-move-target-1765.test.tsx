@@ -104,7 +104,7 @@ describe('#1765 AL-33 — Hide all codes in a category is offered only when it w
       hiddenCodeIds={hidden}
       onMove={vi.fn()} onDirectMove={vi.fn()} onMerge={vi.fn()} onMergeCategories={vi.fn()}
       onGroupInto={vi.fn()} onHide={vi.fn()} onHideCategoryDescendants={vi.fn()}
-      onSelectAllInCategory={vi.fn()} onViewSegments={vi.fn()} onViewInPeek={vi.fn()} onClose={vi.fn()}
+      onSelectAllInCategory={vi.fn()} onViewSegments={vi.fn()} onCompareScores={vi.fn()} compareHidden={false} onEditCode={vi.fn()} onViewInPeek={vi.fn()} onClose={vi.fn()}
     />,
   )
 

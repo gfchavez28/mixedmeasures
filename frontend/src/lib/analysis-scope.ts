@@ -70,13 +70,14 @@ export function isWithheld(item: WithheldMark | null | undefined): boolean {
 }
 
 /**
- * The suffix a grouping-variable OPTION carries when it is a rating score hidden while blind.
- * A grouping list keeps the option, disabled with this note — the `OTHER_DATASET_NOTE`
- * precedent (`lib/grouping-scope.ts`), and a selection made before blind mode still has its
- * name in the trigger — where the variable PICKER hides the scores and counts them (the Data
- * view's way, `withheldRatingColumnsNotice`).
+ * The suffix a grouping-variable OPTION carries when it is a rating score, or a code variable,
+ * hidden while blind.
+ * A grouping list keeps the option, disabled with this note, as it keeps a dataset that cannot
+ * be used (`lib/grouping-scope.ts::GROUPING_BLOCK_NOTES`), and a selection made before blind mode
+ * still has its name in the trigger — where the variable PICKER hides the scores and counts them
+ * (the Data view's way, `withheldRatingColumnsNotice`).
  */
-export const WITHHELD_OPTION_NOTE = 'a rating score, hidden while blind'
+export const WITHHELD_OPTION_NOTE = 'worked out from coding, hidden while blind'
 
 /**
  * The variable list a PICKER shows: marked columns, grouping variables and variable groups

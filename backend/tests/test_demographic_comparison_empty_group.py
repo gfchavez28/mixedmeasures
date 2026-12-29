@@ -251,7 +251,7 @@ def test_the_csv_leaves_the_empty_groups_share_and_the_difference_blank(project)
     header, body = rows[0], {r[0]: dict(zip(rows[0], r)) for r in rows[1:]}
     assert "Survey only (Proportion)" in header and "Delta" in header
     # #1323: the default unit is the participant, named in the column.
-    assert body["B"]["Survey only (Participants who used it)"] == "0"
+    assert body["B"]["Survey only (Participants with this code)"] == "0"
     assert body["B"]["Survey only (Participants with material)"] == "0"
     assert body["B"]["Survey only (Proportion)"] == ""
     assert body["B"]["Delta"] == ""

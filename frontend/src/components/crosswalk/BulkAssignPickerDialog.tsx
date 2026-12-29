@@ -12,8 +12,11 @@
  * Path A note: every domain member renders as a row regardless of whether
  * it has an EG, so the prior placement radio (`row_per_column` vs
  * `as_additional`) is vestigial — both produced visually identical
- * results, differing only in whether an EG was created. The dialog now
- * always uses `row_per_column` (one EG per column, each becomes a row).
+ * results, differing only in whether an EG was created. There is one way
+ * now: every column becomes a row, and none gets an EG for it (#2146).
+ *
+ * With no group to pick, the dialog offers to make one with these columns
+ * (#2147); it used to offer only Cancel.
  *
  * A9 mitigation: never autoFocus the Confirm button. autoFocus goes on the
  * first radio in the bracket list, and Enter on the bracket list does not
@@ -40,6 +43,8 @@ interface BulkAssignPickerDialogProps {
   brackets: BracketData[]
   columnIds: number[]
   onConfirm: (bracketId: number) => void
+  /** Opens *New variable group* with these columns in it. */
+  onCreateGroup: () => void
   loading?: boolean
   /** Path A #333: when set, the dialog opens with this bracket pre-selected
    * (instead of defaulting to the first sequence-ordered bracket). Used by
@@ -54,6 +59,7 @@ export function BulkAssignPickerDialog({
   brackets,
   columnIds,
   onConfirm,
+  onCreateGroup,
   loading = false,
   preselectedBracketId = null,
 }: BulkAssignPickerDialogProps) {
@@ -91,16 +97,16 @@ export function BulkAssignPickerDialog({
             Add {columnIds.length} column{columnIds.length === 1 ? '' : 's'} to variable group
           </DialogTitle>
           <DialogDescription>
-            Pick a variable group. Each column becomes a new row.
+            {brackets.length > 0
+              ? 'Pick a variable group. Each column becomes a new row.'
+              : `There is no variable group yet. Make one with ${columnIds.length === 1 ? 'this column' : 'these columns'} in it.`}
           </DialogDescription>
         </DialogHeader>
 
-        <fieldset className="space-y-1 max-h-60 overflow-y-auto">
-          <legend className="text-xs font-medium text-mm-text-secondary mb-1">Variable group</legend>
-          {brackets.length === 0 ? (
-            <p className="text-sm text-mm-text-muted italic">No variable groups yet.</p>
-          ) : (
-            brackets.map((b, idx) => (
+        {brackets.length > 0 && (
+          <fieldset className="space-y-1 max-h-60 overflow-y-auto">
+            <legend className="text-xs font-medium text-mm-text-secondary mb-1">Variable group</legend>
+            {brackets.map((b, idx) => (
               <label
                 key={b.domain_id}
                 className="flex items-center gap-2 px-2 py-1 rounded hover:bg-mm-surface-hover cursor-pointer"
@@ -128,20 +134,24 @@ export function BulkAssignPickerDialog({
                   </span>
                 )}
               </label>
-            ))
-          )}
-        </fieldset>
+            ))}
+          </fieldset>
+        )}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
             Cancel
           </Button>
-          <Button
-            disabled={!canConfirm}
-            onClick={() => bracketId != null && onConfirm(bracketId)}
-          >
-            {loading ? 'Adding...' : `Add ${columnIds.length}`}
-          </Button>
+          {brackets.length > 0 ? (
+            <Button
+              disabled={!canConfirm}
+              onClick={() => bracketId != null && onConfirm(bracketId)}
+            >
+              {loading ? 'Adding...' : `Add ${columnIds.length}`}
+            </Button>
+          ) : (
+            <Button onClick={onCreateGroup}>New variable group…</Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

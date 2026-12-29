@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { computeFloatingPosition, type FloatingCoords } from '@/lib/floating-utils'
+import { keepKeyInOverlay } from '@/lib/keyboard-scope'
 
 interface FloatingCreateNoteProps {
   position: FloatingCoords
@@ -68,11 +69,15 @@ export default function FloatingCreateNote({
     [position],
   )
 
+  // #2042: a bare key pressed in the box stays in it — a digit on *Close* or *Save* coded the
+  // passage behind it (its text box already stopped its own). Escape is answered above, first.
   return createPortal(
     <div
       ref={dialogRef}
       role="dialog"
+      tabIndex={-1} // #2223: a click on the box's own words keeps the keyboard in it
       aria-label="Create note"
+      onKeyDown={keepKeyInOverlay}
       className="fixed z-50 w-[300px] bg-mm-surface border border-mm-border-medium rounded-lg shadow-xl animate-in fade-in-0 zoom-in-95 duration-150"
       style={{ top: style.top, left: style.left }}
     >

@@ -245,6 +245,10 @@ READERS = {
     # category, and an answer with no number is named as the app counts it.
     ("routers/export_r.py", "_observed_numeric_strays"),
     ("routers/export_r.py", "_observed_unnumbered_answers"),
+    # Row 62 (3b) and #2163: whether the script would name a variable's answers as the app does.
+    ("routers/export_r.py", "_needs_its_answers"),
+    # #1627: the Data grid's order, where a second spelling stands beside its label's own.
+    ("services/record_list.py", "answer_judge"),
 }
 
 

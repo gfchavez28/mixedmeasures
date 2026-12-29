@@ -1,4 +1,5 @@
 import api from './client'
+import type { RecordsLeftOut } from './comparisons'
 import { downloadFromApi } from './download'
 import { liftCoderIds } from './coder-scope-query'  // #1615
 
@@ -36,6 +37,15 @@ export interface MetricDefinitionResponse {
   stale: boolean
   result_type: string
   results: ComputedResultResponse[]
+  /** The variables the groups are of, the first then the second; absent from an older build. */
+  grouping_names?: string[]
+  /** Row 62 — why no group is there to draw: `no_group_values` or `people_counted_twice`. The one
+   * result then sits in no group, and drawn plainly it reads as an ungrouped chart (#2030). */
+  unavailable_reason?: string | null
+  /** Who is in no group, when the groups are read through participants. */
+  left_out?: RecordsLeftOut | null
+  /** While blind, this reads a variable worked out from coding: its `results` are left out (#1615). */
+  withheld_while_blind?: boolean
   last_accessed_at: string | null
   created_at: string
   updated_at: string
@@ -107,6 +117,10 @@ export interface QuickComputeResponse {
   metrics: MetricDefinitionResponse[]
   computed_count: number
   reused_count: number
+  /** #2036 — a variable or grouping of a chart drawn is in the participant table, which is
+   *  marked out of date. A recompute here does not clear it: the chart is no fresher than the
+   *  table's cells. True is a claim; false or absent is none. */
+  participant_table_out_of_date?: boolean
 }
 
 // Analysis questions types
@@ -129,6 +143,11 @@ export interface AnalysisDatasetGroup {
   id: number
   name: string
   columns: AnalysisColumnItem[]
+  /** #1357 LIVE-07 — at least one record is linked to a participant (the server always sends
+   *  it; optional so the many fixtures that build this payload need not). Only such a dataset's
+   *  variables can group participants: `useGroupingVariables` offers no other, and absent reads
+   *  as NOT linked there. */
+  participant_linked?: boolean
 }
 
 export interface AnalysisDomainItem {
@@ -155,6 +174,10 @@ export interface AnalysisColumnsResponse {
   datasets: AnalysisDatasetGroup[]
   domains: AnalysisDomainItem[]
   demographics: AnalysisDemographicItem[]
+  /** The participant table's dataset, or `null`. Its variables answer for a person, so they can
+   *  group any dataset with linked records (`lib/grouping-scope.ts`). (Always sent; optional for
+   *  the fixtures, as `participant_linked` is.) */
+  people_dataset_id?: number | null
 }
 
 // Cross-tabulation types
@@ -206,6 +229,8 @@ export interface AnalysisCrossTabResponse {
   /** #1615 D295 — the axes left out while blind (a rating score): the cross-tab is then empty
    *  and this count is the only reason the response carries. */
   withheld_rating_variables?: number
+  /** #2036 — either axis is in the participant table, which is marked out of date. */
+  participant_table_out_of_date?: boolean
 }
 
 // Record matrix types

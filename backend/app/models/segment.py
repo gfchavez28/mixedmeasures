@@ -17,7 +17,6 @@ class Segment(Base):
     end_time = Column(Float, nullable=True)
     text = Column(Text, nullable=False)
     word_count = Column(Integer, nullable=True)
-    original_speaker_label = Column(String(255), nullable=True)
     document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=True, index=True)
     page_number = Column(Integer, nullable=True)    # page in source PDF (1-based), null for non-PDF
     heading_level = Column(Integer, nullable=True)   # 1-6 if segment was derived from a heading, else null

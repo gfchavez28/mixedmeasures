@@ -36,7 +36,7 @@ describe('the eight POST doors send the scope where their routes read it', () =>
   const cases: [string, () => Promise<unknown>][] = [
     ['quick-compute', () => metricsApi.quickCompute(1, { coder_ids: [7] } as never)],
     ['cross-tabulation', () => metricsApi.crossTabulation(1, { row_column_id: 2, col_column_id: 3, coder_ids: [7] })],
-    ['correlation-matrix', () => correlationsApi.correlationMatrix(1, { column_ids: [2], domain_ids: [], correlation_type: 'pearson', bonferroni: false, coder_ids: [7] })],
+    ['correlation-matrix', () => correlationsApi.correlationMatrix(1, { column_ids: [2], domain_ids: [], correlation_type: 'pearson', correction: 'holm', coder_ids: [7] })],
     ['scatter-matrix', () => correlationsApi.scatterMatrix(1, { column_ids: [2], domain_ids: [], id_type: 'x', coder_ids: [7] })],
     ['group-comparison', () => comparisonsApi.groupComparison(1, { coder_ids: [7] } as never)],
     ['data-quality/summary', () => dataQualityApi.summary(1, { coder_ids: [7] } as never)],

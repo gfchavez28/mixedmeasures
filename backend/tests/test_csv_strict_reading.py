@@ -226,7 +226,7 @@ class TestTheTranscriptEndpointsSayTheSentence:
         with pytest.raises(HTTPException) as exc:
             _run(preview_csv_upload(
                 project_id=1127, file=_upload(SHORT_UNCLOSED.replace("a,b", "Speaker,Text")),
-                encoding="utf-8", user=db.get(User, 1), db=db,
+                user=db.get(User, 1), db=db,
             ))
         assert exc.value.status_code == 400
         assert exc.value.detail.startswith("Line 2 opens a value with a quotation mark")
@@ -239,7 +239,7 @@ class TestTheTranscriptEndpointsSayTheSentence:
         db = project
         config = {
             "name": "T", "column_mapping": {"speaker": "Speaker", "text": "Text"},
-            "speaker_mappings": [], "encoding": "utf-8",
+            "speaker_mappings": [],
         }
         with pytest.raises(HTTPException) as exc:
             _run(import_csv(

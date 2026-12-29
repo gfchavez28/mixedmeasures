@@ -75,7 +75,7 @@ describe('the variable picker while blind (#1615)', () => {
     expect(names.some(n => n.includes('Age'))).toBe(true)              // control: an ordinary variable stays
     expect(names.some(n => n.includes('Trust'))).toBe(false)
     expect(screen.getByTestId('withheld-rating-scores')).toHaveTextContent(
-      "2 rating columns are hidden while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
+      "2 columns worked out from coding are hidden while blind. They include your colleagues' work, so they would show their judgements.")
   })
 
   it('positive control: not withholding, nothing is asked to be marked and nothing is hidden', async () => {

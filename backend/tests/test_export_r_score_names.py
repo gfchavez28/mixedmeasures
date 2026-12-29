@@ -258,7 +258,7 @@ def test_score_columns_are_read_by_the_csvs_own_names(db_session):
     app_H = _cmp(db, PID, grp, doms=[doms[LONG]], nonparametric=True)[0]
     cm = compute_correlation_matrix(db, project_id=PID, column_ids=[],
                                     domain_ids=[doms[LONG], doms["Wellbeing"], doms["trust!"]],
-                                    correlation_type="pearson", bonferroni=False)["matrix"]
+                                    correlation_type="pearson")["matrix"]
     app_t = compute_statistical_test(db, db.get(StatisticalTest, test_ids[0]))["t_statistic"]
     app_mean = {}
     for name in ("Well", "Wellbeing", "trust!", "Trust"):
@@ -281,8 +281,9 @@ def test_score_columns_are_read_by_the_csvs_own_names(db_session):
     def after(script):
         # Every line below was WRITTEN by the export; the runner only re-evaluates it.
         # Since #1329 (D52) each test reads a `.mm_testable` frame and is wrapped in
-        # `if (!is.null(frame)) print(…)`: the call is lifted from inside the print.
-        kw = _emitted(script, r"(?<=print\()kruskal\.test\(y ~ g, data = cmp_rank_\w+\)")
+        # `if (!is.null(frame)) print(…)`, or since #1859 in `.mm_p(…)`, which prints it
+        # and keeps its p: the call is lifted from inside.
+        kw = _emitted(script, r"(?<=\.mm_p\()kruskal\.test\(y ~ g, data = cmp_rank_\w+\)")
         # The saved t-test's frame (#1540), in the app's group order since #1886.
         _emitted(script, r"^tt_frame <- \.mm_testable\(.*, data\$grp2, have_groups = c\(2, 2\),"
                          r" test_name = \"Independent t-test\", order = c\(.*\)\)$")

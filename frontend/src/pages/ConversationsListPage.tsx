@@ -184,9 +184,9 @@ export default function ConversationsListPage() {
   const updateConversationMutation = useMutation({
     mutationFn: ({ id, name }: { id: number; name: string }) =>
       conversationsApi.update(projectId, id, { name }),
-    onSuccess: (_result, variables) => {
+    onSuccess: () => {
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       queryClient.invalidateQueries({ queryKey: ['conversations', projectId] })
-      queryClient.invalidateQueries({ queryKey: ['conversation', projectId, variables.id] })
       queryClient.invalidateQueries({ queryKey: ['project-summary', projectId] })
     },
   })
@@ -454,6 +454,7 @@ function ConversationCard({
             <div className="flex items-start justify-between gap-3 mb-2">
               <div className="min-w-0">
                 <InlineEditableText
+                  editOn="request"
                   value={conversation.name}
                   onSave={onUpdate}
                   className="text-[14px] font-semibold text-mm-text truncate block"

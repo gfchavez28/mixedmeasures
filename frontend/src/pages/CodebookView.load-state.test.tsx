@@ -29,6 +29,8 @@ vi.mock('@/lib/api', async () => {
   }
 })
 
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
+vi.mock('@/hooks/useBlindMode', () => ({ useBlindMode: () => ({ blind: false, withholding: false, settled: true }) }))
 vi.mock('@/layouts/ProjectLayout', () => ({
   useProjectLayout: () => ({ projectId: 1, project: { id: 1, name: 'P', codebook_frozen_at: null } }),
 }))

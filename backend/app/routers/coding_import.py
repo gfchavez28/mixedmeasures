@@ -52,6 +52,7 @@ from ..schemas.coding_import import (
 )
 from ..services import coding_import
 from ..services.audit import log_action
+from ..services.uploaded_text import TextFile, UnreadableTextError, read_uploaded_text
 from .helpers import _get_project_or_404, read_upload_with_limit
 
 router = APIRouter(
@@ -84,19 +85,24 @@ async def _plan_from_upload(
     target_kind: str,
     column_id: int | None,
     match_column_id: int | None,
-) -> coding_import.ImportPlan:
-    """Read → parse → plan. The ONE path both endpoints take."""
+) -> tuple[coding_import.ImportPlan, list[str]]:
+    """Read → parse → plan. The ONE path both endpoints take.
+
+    With the plan, the words to check when the file was read as Windows text (#1233).
+    """
     raw = await read_upload_with_limit(file)
     try:
-        rows = coding_import.parse_rows(coding_import.decode_csv(raw))
-        return coding_import.build_plan(
+        read = read_uploaded_text(raw, TextFile.CSV)
+        rows = coding_import.parse_rows(read.text)
+        plan = coding_import.build_plan(
             db, project_id, rows,
             target_kind=target_kind,
             column_id=column_id,
             match_column_id=match_column_id,
         )
-    except coding_import.CodingImportError as exc:
+    except (UnreadableTextError, coding_import.CodingImportError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    return plan, read.words_to_check
 
 
 @router.post("/import/preview", response_model=CodingImportPreviewResponse)
@@ -116,7 +122,7 @@ async def preview_coding_import(
     time a researcher looked at a file and changed their mind.
     """
     _get_project_or_404(db, project_id, user.id)
-    plan = await _plan_from_upload(
+    plan, words_to_check = await _plan_from_upload(
         db, project_id, file, target_kind, column_id, match_column_id,
     )
     return CodingImportPreviewResponse(
@@ -132,6 +138,7 @@ async def preview_coding_import(
         coders=[_candidate(c) for c in plan.coders],
         problems=[_problem(p) for p in plan.problems],
         reason_counts=plan.reason_counts,
+        words_to_check=words_to_check,
     )
 
 
@@ -191,7 +198,7 @@ async def import_coding(
             unarchive=parsed.unarchive,
         )
 
-    plan = await _plan_from_upload(
+    plan, _ = await _plan_from_upload(
         db, project_id, file, target_kind, column_id, match_column_id,
     )
 

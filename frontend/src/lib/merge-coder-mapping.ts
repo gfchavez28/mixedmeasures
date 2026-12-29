@@ -126,6 +126,19 @@ export function buildCoderMapping(
 }
 
 /**
+ * What a file person brings, for their row on the merge's confirm step and in a coding
+ * copy's *which of these people is you?* (#2017): their codings, and their "fully coded"
+ * marks beside them when they bring any — a person can bring marks and no coding. The
+ * merge report's own words for a mark (`merge-report-rows.ts`).
+ */
+export function fileCoderWork(c: Pick<MergeCoderPreview, 'file_app_count' | 'file_mark_count'>): string {
+  const n = c.file_app_count
+  const m = c.file_mark_count
+  const codings = `${n.toLocaleString()} coding${n === 1 ? '' : 's'}`
+  return m > 0 ? `${codings} · ${m.toLocaleString()} “fully coded” mark${m === 1 ? '' : 's'}` : codings
+}
+
+/**
  * How many distinct PEOPLE the file's codings will span once mapped: each `match`
  * resolves to its target coder id, each `create` is a new distinct coder. Optionally
  * union in coders already known to be present (e.g. a target roster). Drives the
@@ -142,6 +155,11 @@ export function buildCoderMapping(
  * `existingCoderIds` is the PROJECT's people (#1273: `agreementNote` passes the target's
  * coder coverage — non-archived, non-machine), never the instance-global roster, which
  * would over-claim: a coder on the roster need not have coded this project.
+ *
+ * 🔴 **Only people who bring CODINGS (#2017).** A merge also takes a person who brings
+ * only "fully coded" marks; counted here, one person's coding read as *"2 people have
+ * coded this project — consensus + agreement (IRR) become available"*. They are still
+ * added (`newCoderCounts`), and still listed.
  */
 export function resultingCoderCount(
   coders: MergeCoderPreview[],
@@ -151,6 +169,7 @@ export function resultingCoderCount(
   const ids = new Set<string>(existingCoderIds.map(id => `u:${id}`))
   for (const c of coders) {
     if (isMachineCoder(c)) continue
+    if (c.file_app_count === 0) continue
     const d = decisions[c.original_id]
     if (!d) continue
     ids.add(d.action === 'match' ? `u:${d.target_user_id}` : `new:${c.original_id}`)

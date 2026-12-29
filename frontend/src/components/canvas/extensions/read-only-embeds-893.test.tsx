@@ -81,6 +81,8 @@ const VIEWS: {
   file: string
   Component: (props: NodeViewProps) => React.ReactElement | null
   attrs: Record<string, unknown>
+  /** What its box is called, untagged, and so what each of its controls says it is for (#2271 b). */
+  embedName: string
   /** CalloutStatView deliberately has no context menu. */
   hasContextMenu: boolean
 }[] = [
@@ -89,13 +91,15 @@ const VIEWS: {
     file: 'ChartEmbedView.tsx',
     Component: ChartEmbedView as never,
     attrs: { materialId: 5, config: '{}', title: 'Score gain by school' },
+    embedName: 'Chart: Score gain by school',
     hasContextMenu: true,
   },
   {
     name: 'memo',
     file: 'MemoEmbedView.tsx',
     Component: MemoEmbedView as never,
-    attrs: { numericId: 3, title: 'Field note', preview: 'A short memo.' },
+    attrs: { numericId: 3, title: '', preview: 'A short memo.' },
+    embedName: 'Memo: M-3',
     hasContextMenu: true,
   },
   {
@@ -103,6 +107,7 @@ const VIEWS: {
     file: 'CalloutStatView.tsx',
     Component: CalloutStatView as never,
     attrs: { value: '42%', label: 'agreed' },
+    embedName: 'Callout: 42% agreed',
     hasContextMenu: false,
   },
   {
@@ -110,6 +115,7 @@ const VIEWS: {
     file: 'ExcerptEmbedView.tsx',
     Component: ExcerptEmbedView as never,
     attrs: { displayText: 'They said it plainly.', sourceContext: 'Interview 3', conversationId: 2 },
+    embedName: 'Excerpt: They said it plainly.',
     hasContextMenu: true,
   },
   {
@@ -117,6 +123,7 @@ const VIEWS: {
     file: 'ImageEmbedView.tsx',
     Component: ImageEmbedView as never,
     attrs: { imageId: 7, alt: 'A chart', width: 100 },
+    embedName: 'Image: A chart',
     hasContextMenu: true,
   },
 ]
@@ -162,7 +169,7 @@ describe('#893 — every embed view drops its mutation controls when the editor 
   describe.each(VIEWS)('$name embed', (view) => {
     it('offers delete while the editor is editable', () => {
       mount(view, { editable: true })
-      expect(screen.getByLabelText('Remove from canvas')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: `Remove from canvas, ${view.embedName}` })).toBeInTheDocument()
       if (view.hasContextMenu) {
         expect(screen.getByText(/remove from theme/i)).toBeInTheDocument()
       }
@@ -170,14 +177,15 @@ describe('#893 — every embed view drops its mutation controls when the editor 
 
     it('renders NO delete control — neither door — when it is not', () => {
       mount(view, { editable: false })
-      expect(screen.queryByLabelText('Remove from canvas')).toBeNull()
+      // By how the name BEGINS: it ends in the embed's own (#2271 b), and an exact name finds nothing either way.
+      expect(screen.queryByLabelText(/^Remove from canvas/)).toBeNull()
       // The second door. Without the inline mock above this would pass vacuously.
       expect(screen.queryByText(/remove from theme/i)).toBeNull()
     })
 
     it('drops the Add-tag affordance when read-only', () => {
       mount(view, { editable: false })
-      expect(screen.queryByLabelText('Add tag')).toBeNull()
+      expect(screen.queryByLabelText(/^Add tag/)).toBeNull()
     })
 
     it('KEEPS an existing tag visible when read-only — it is content, not a control', () => {
@@ -188,9 +196,13 @@ describe('#893 — every embed view drops its mutation controls when the editor 
       expect(screen.queryByRole('button', { name: /tag/i })).toBeNull()
     })
 
-    it('still offers the tag picker while editable', () => {
+    it('still offers the tag picker while editable, by the embed’s own name, tagged or not (#2271 b)', () => {
+      mount(view, { editable: true })
+      expect(screen.getByRole('figure', { name: view.embedName })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: `Add tag, ${view.embedName}` })).toBeInTheDocument()
+      cleanup()
       mount(view, { editable: true, tag: 'confirms' })
-      expect(screen.getByRole('button', { name: /Tag: confirms/i })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: `Tag: confirms. Click to change, ${view.embedName}` })).toBeInTheDocument()
     })
   })
 
@@ -229,6 +241,6 @@ describe('#893 — every embed view drops its mutation controls when the editor 
         <QueryClientProvider client={qc}><CalloutStatView {...props} /></QueryClientProvider>
       </MemoryRouter>,
     )
-    expect(screen.getByLabelText('Remove from canvas')).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Remove from canvas/)).toBeInTheDocument()
   })
 })

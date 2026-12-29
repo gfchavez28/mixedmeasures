@@ -34,6 +34,7 @@ from app.models.segment import Segment
 from app.models.user import User
 from app.services import material_config
 from app.services.project_portability import export_project, import_project
+from tests.archive_support import drop_file_coders
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
@@ -92,6 +93,16 @@ class TestTheKeySpaceIsPinned:
             "name a row (ID_KEYS / ORDER_KEY / TAGGED_KEYS — the .mmproject import "
             "must remap it) or not (PLAIN_KEYS)?"
         )
+
+    def test_the_groupings_tried_key_is_classified_where_the_client_names_it(self):
+        """#1607 session E: the Qualitative saver adds `groupings_tried` outside its literal (at save
+        time, `lib/groupings-tried.ts::withQualGroupingsTried`), so the scan above cannot see it.
+        Read its name from the client's constant instead."""
+        src = (FRONTEND / "lib" / "groupings-tried.ts").read_text()
+        m = re.search(r"export const GROUPINGS_TRIED_KEY = '([a-z_]+)'", src)
+        assert m, "lib/groupings-tried.ts no longer declares GROUPINGS_TRIED_KEY"
+        assert m.group(1) in material_config.PLAIN_KEYS
+        assert m.group(1) in material_config.RC_COMPARISON_KEYS
 
     def test_the_classifier_can_fail(self):
         assert not _classified("a_setting_nobody_classified")
@@ -212,6 +223,19 @@ class TestTheImportFollowsEveryKind:
         assert cfg["content_source"] == f"c:{new_conv}"
         assert cfg["custom_order"] == [new_code]
 
+    def test_a_qualitative_chart_grouped_by_a_COLUMN(self, source, tmp_path):
+        """#1357 LIVE-07: the comparison's and the bar chart's grouping column, named by id,
+        follows the column to its new id (`group_by_column_id`, an `ID_KEYS` member)."""
+        s = source
+        _save(s, {"tab": "relationships", "rel_view": "comparisons", "code_mode": "codes",
+                  "code_ids": [s["code"].id], "group_by": None, "group_by_column_id": s["g"].id},
+              source_tab="qualitative_comparisons", material_type="qual_comparison_table")
+        db = s["db"]
+        pid = _roundtrip(db, tmp_path, 7001)
+        new_g = _dataset_column(db, pid, "g").id
+        assert new_g != s["g"].id   # the fixture can tell a remapped id from a kept one
+        assert _material_config(db, pid)["group_by_column_id"] == new_g
+
     def test_an_order_over_CATEGORIES_follows_the_categories(self, source, tmp_path):
         s = source
         db = s["db"]
@@ -276,9 +300,9 @@ class TestTheImportFollowsEveryKind:
 
     def test_a_coder_the_file_does_not_carry_is_dropped_never_kept(self, source, tmp_path):
         """🔴 A coder id is install-global: kept unresolved, it names whoever holds
-        that id HERE. The file's roster is every coder with a coding, so an
-        unresolved one is a coder with none — dropping it changes nothing the
-        chart shows while another listed coder resolves."""
+        that id HERE. Since #2037 a file names every person a chart names; one from
+        before listed only the people who coded, so Carol, who coded nothing, is not
+        in it — and is dropped, never kept."""
         s = source
         db = s["db"]
         db.add(User(id=702, username="Carol", password_hash="x"))  # no coding in 7001
@@ -289,6 +313,7 @@ class TestTheImportFollowsEveryKind:
         docs.mkdir()
         archive = tmp_path / "x.mmproject"
         archive.write_bytes(export_project(db, 7001, docs).getvalue())
+        drop_file_coders(archive, [702])
         # The destination install: Carol's id now belongs to someone else.
         db.get(User, 702).username = "Someone else"
         db.flush()
@@ -349,3 +374,10 @@ class TestTheBrokenReferenceCheckReadsTheSameKeys:
         existing = _build_existence_sets(db, 7001, [mat])
         assert s["g"].id not in existing["column"]
         assert s["q1"].id in existing["column"]
+
+    def test_a_qualitative_chart_grouped_by_a_deleted_column_names_it(self, source):
+        """#1357 LIVE-07: `group_by_column_id` is a column reference like `compare_by`."""
+        from app.routers.materials import _collect_material_refs
+
+        cfg = {"code_mode": "codes", "code_ids": [1], "group_by_column_id": source["g"].id}
+        assert source["g"].id in _collect_material_refs(cfg)["column"]

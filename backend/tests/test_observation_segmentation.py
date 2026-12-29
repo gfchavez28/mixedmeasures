@@ -105,7 +105,7 @@ class TestFixedInterval:
 
 class TestCueList:
     def test_cue_in_out_becomes_a_clip_and_text_becomes_the_label(self):
-        cues = parse_cue_bytes(VTT.encode("utf-8"))
+        cues = parse_cue_bytes(VTT.encode("utf-8")).cues
         r = cut_clips("cue_list", duration_seconds=60, cues=cues)
         assert [(c.start_time, c.end_time, c.label) for c in r.clips] == [
             (0.0, 10.0, "Children enter"),
@@ -135,7 +135,7 @@ class TestCueList:
 
     def test_cue_list_works_with_no_duration(self):
         """Unlike intervals, cues carry their own times — no duration needed."""
-        cues = parse_cue_bytes(VTT.encode("utf-8"))
+        cues = parse_cue_bytes(VTT.encode("utf-8")).cues
         r = cut_clips("cue_list", duration_seconds=None, cues=cues)
         assert r.total == 2
 

@@ -25,6 +25,28 @@ def _parse_mapping(definition: RecodeDefinition) -> dict:
         return {}
 
 
+def filled_in(mapping: dict) -> dict:
+    """The part of a saved mapping that says something.
+
+    🔴 An EMPTY answer is no answer (#2125). A category rule starts with an empty box for
+    every response, and a box left empty was read as the group named nothing: correcting one
+    misspelled school made every other school blank. Read here and not only refused at the
+    save, because rules saved so exist; and an empty box must not beat a band either.
+    """
+    return {k: v for k, v in mapping.items() if not (isinstance(v, str) and not v.strip())}
+
+
+def _answers_by_lower_key(mapping: dict) -> dict:
+    """What the rule says for each response, by lower-cased key — for both matchers,
+    `compute_value` and `plan_definition_over_column`."""
+    return {k.lower(): v for k, v in filled_in(mapping).items()}
+
+
+def rule_has_answers(definition: RecodeDefinition) -> bool:
+    """Whether the rule says anything at all: an answer for some response, or a band."""
+    return bool(_answers_by_lower_key(_parse_mapping(definition)) or parse_ranges(definition.ranges))
+
+
 def _parse_exclude_values(definition: RecodeDefinition) -> list[str]:
     """Parse JSON exclude_values from a RecodeDefinition."""
     try:
@@ -264,7 +286,7 @@ def compute_value(
 
     mapping = _parse_mapping(definition)
     # Case-insensitive lookup
-    lower_map = {k.lower(): v for k, v in mapping.items()}
+    lower_map = _answers_by_lower_key(mapping)
     result = lower_map.get(value_text.strip().lower())
 
     # #823(d): the RANGE channel, second — an explicit key beats a band, so a
@@ -383,7 +405,7 @@ def plan_definition_over_column(
     lower_excludes = {v.lower() for v in exclude_values}
 
     # Build case-insensitive mapping
-    lower_map = {k.lower(): v for k, v in mapping.items()}
+    lower_map = _answers_by_lower_key(mapping)
 
     # #592: the column's missing declaration (None = undeclared → defaults +
     # the per-def exclude channel; see _effective_null_set_hit).
@@ -460,6 +482,22 @@ def plan_definition_over_column(
                 value_text=val, lower_key=lower_val, kind="unmapped", output=None,
             ))
     return plan
+
+
+def answers_under_rule(db: Session, definition: RecodeDefinition) -> dict[str, float | str]:
+    """What a column of this rule holds, by the answer as stored; an answer that is not here is
+    blank (missing, excluded, or with no number under a scale rule).
+
+    🔴 An answer a CATEGORY rule does not name keeps its own words (#2125, #2172), as in the Data
+    view and in a variable made from the rule: naming one misspelled school is not leaving out the
+    other 115. A scale rule gives numbers, and has none for it.
+    """
+    keeps_words = definition.recode_type == RecodeType.CATEGORY_GROUP
+    return {
+        d.value_text: d.output if d.kind == "mapped" else d.value_text
+        for d in plan_definition_over_column(db, definition)
+        if d.kind == "mapped" or (keeps_words and d.kind == "unmapped")
+    }
 
 
 def apply_definition_to_column(

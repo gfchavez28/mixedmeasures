@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useId } from 'react'
+import { useState, useMemo, useEffect, useId, useRef } from 'react'
 import {
   Hash,
   RotateCcw,
@@ -74,8 +74,15 @@ import {
   type DataWidthMode,
   type GroupOrganization,
 } from '@/lib/chart-data'
-import type { AnalysisDemographicItem } from '@/lib/api'
-import { isWithheld, WITHHELD_OPTION_NOTE } from '@/lib/analysis-scope'
+import type { AnalysisColumnsResponse } from '@/lib/api'
+import GroupBySelect from '@/components/analysis/GroupBySelect'
+import {
+  BY_DATASET, chartGroupingOptions, firstGroupingVariable, groupingNameOf,
+  type ChartedSelection, type SharedGrouping,
+} from '@/lib/chart-groupings'
+
+/** One identity, so the menus are not rebuilt on every render. */
+const NO_SHARED: SharedGrouping[] = []
 
 interface ChartOptionsPanelProps {
   chartType: ChartType | null
@@ -109,22 +116,19 @@ interface ChartOptionsPanelProps {
   onGroupOrganizationChange: (v: GroupOrganization) => void
 
   // Available options for pickers
-  demographics: AnalysisDemographicItem[]
+  /** The payload the grouping menus read (`lib/chart-groupings.ts`). */
+  analysisColumns: AnalysisColumnsResponse | undefined
   responseLabels: string[]
   canGroupBy: boolean
   groupByDisabledReason?: string
-  /** Dataset ID(s) of the currently selected questions — used to filter demographics. */
-  relevantDatasetIds: Set<number>
+  /** What is charted: its datasets decide which variables can group it. */
+  charted: ChartedSelection
   /** Current grouping mode: 'column' (default) or 'dataset' */
   groupingMode?: 'column' | 'dataset'
   /** Whether "By Dataset" grouping is available (domain spans 2+ datasets) */
   datasetGroupingAvailable?: boolean
-  /** Shared demographics available across all datasets in multi-dataset domains */
-  sharedDemographics?: Array<{
-    anchor: AnalysisDemographicItem
-    label: string
-    datasetNames: string[]
-  }>
+  /** The variables the datasets of a charted variable group share. */
+  sharedGroupings?: SharedGrouping[]
 
   // Appearance
   chartTitle: string
@@ -377,14 +381,14 @@ export default function ChartOptionsPanel({
   onHiddenGroupValuesChange,
   groupOrganization,
   onGroupOrganizationChange,
-  demographics,
+  analysisColumns,
   responseLabels,
   canGroupBy,
   groupByDisabledReason,
-  relevantDatasetIds,
+  charted,
   groupingMode = 'column',
   datasetGroupingAvailable = false,
-  sharedDemographics = [],
+  sharedGroupings = NO_SHARED,
   chartTitle,
   chartSubtitle,
   chartFootnote,
@@ -488,28 +492,35 @@ export default function ChartOptionsPanel({
     onCustomOrderChange(arrayMove(customOrder, oldIndex, newIndex))
   }
 
-  // Filter demographics to the dataset(s) of the currently selected questions
-  const filteredDemographics = useMemo(() => {
-    if (relevantDatasetIds.size === 0) return demographics
-    return demographics.filter(d => relevantDatasetIds.has(d.dataset_id))
-  }, [demographics, relevantDatasetIds])
-
-  // Dimension labels — hoisted so they're accessible throughout the component
-  const dim1DemoLabel = useMemo(() => {
-    if (!groupingColumnId) return null
-    const shared = sharedDemographics.find(sd => sd.anchor.id === groupingColumnId)
-    if (shared) return shared.label
-    const demo = filteredDemographics.find(d => d.id === groupingColumnId)
-    return demo ? (demo.column_name || demo.column_text) : null
-  }, [groupingColumnId, sharedDemographics, filteredDemographics])
-
-  const dim2DemoLabel = useMemo(() => {
-    if (!groupingColumnId2) return null
-    const shared = sharedDemographics.find(sd => sd.anchor.id === groupingColumnId2)
-    if (shared) return shared.label
-    const demo = filteredDemographics.find(d => d.id === groupingColumnId2)
-    return demo ? (demo.column_name || demo.column_text) : null
-  }, [groupingColumnId2, sharedDemographics, filteredDemographics])
+  // The two menus, and the names the crossed filter's headings print.
+  const groupMenu = useMemo(
+    () => chartGroupingOptions(analysisColumns, charted, {
+      value: groupingColumnId, shared: sharedGroupings, byDataset: datasetGroupingAvailable,
+    }),
+    [analysisColumns, charted, groupingColumnId, sharedGroupings, datasetGroupingAvailable],
+  )
+  const groupMenu2 = useMemo(
+    () => chartGroupingOptions(analysisColumns, charted, {
+      value: groupingColumnId2, taken: groupingColumnId, shared: sharedGroupings, byDataset: false,
+    }),
+    [analysisColumns, charted, groupingColumnId, groupingColumnId2, sharedGroupings],
+  )
+  // *Add dimension* and *Group by 2* take each other's place, so the press that swaps them removes
+  // the control it was made on: focus lands on the one that came (#955 b), once the link has moved,
+  // and only while it is still lost.
+  const groupBy2Id = useId()
+  const addDimensionId = useId()
+  const swappedFrom = useRef<string | null>(null)
+  useEffect(() => {
+    const from = swappedFrom.current
+    if (from == null) return
+    const now = document.getElementById(groupingColumnId2 != null ? groupBy2Id : addDimensionId)
+    if (!now || now.id === from) return
+    swappedFrom.current = null
+    if (document.activeElement === document.body || document.activeElement == null) now.focus()
+  }, [groupingColumnId2, groupBy2Id, addDimensionId])
+  const groupingName = groupingNameOf(analysisColumns, groupingColumnId)
+  const groupingName2 = groupingNameOf(analysisColumns, groupingColumnId2)
 
   // The colour each answer is DRAWN in, for its picker's swatch: a stacked bar's segments take a
   // colour per answer; one variable's frequency bars take one colour under the default palette
@@ -781,170 +792,57 @@ export default function ChartOptionsPanel({
                 </>
               )}
 
-              {vis.groupBy && (() => {
-                const selectedDemographic = groupingColumnId
-                  ? filteredDemographics.find(d => d.id === groupingColumnId)
-                  : null
-                const selectedSharedDemo = groupingColumnId
-                  ? sharedDemographics.find(sd => sd.anchor.id === groupingColumnId)
-                  : null
-                const currentValue = groupingMode === 'dataset'
-                  ? '_dataset'
-                  : groupingColumnId ? String(groupingColumnId) : '_none'
-                // Composite display label
-                const displayLabel = groupingMode === 'dataset'
-                  ? 'By Dataset'
-                  : dim1DemoLabel && dim2DemoLabel
-                    ? `${dim1DemoLabel} \u00d7 ${dim2DemoLabel}`
-                    : dim1DemoLabel
-                      ? dim1DemoLabel
-                      : 'None'
-                const showDemographics = !datasetGroupingAvailable && filteredDemographics.length > 0
-                const showSharedDemographics = datasetGroupingAvailable && sharedDemographics.length > 0
-                const triggerTitle = !canGroupBy ? groupByDisabledReason
-                  : groupingMode === 'dataset'
-                    ? 'By Dataset — groups results by source dataset'
-                    : dim1DemoLabel && dim2DemoLabel
-                      ? `${dim1DemoLabel} \u00d7 ${dim2DemoLabel} — composite grouping`
-                      : selectedSharedDemo
-                        ? `${selectedSharedDemo.label} — shared across ${selectedSharedDemo.datasetNames.join(', ')}`
-                        : selectedDemographic
-                          ? `${selectedDemographic.column_name || selectedDemographic.column_text} (${selectedDemographic.dataset_name})`
-                          : undefined
-                // Whether "Add dimension" is available (demographic selected, not dataset mode)
-                const canAddDimension = groupingColumnId != null && groupingMode !== 'dataset'
-                // Items available for the second dropdown — exclude the column already used in dimension 1
-                const dim2Demographics = filteredDemographics.filter(d => d.id !== groupingColumnId)
-                const dim2SharedDemographics = sharedDemographics.filter(sd => sd.anchor.id !== groupingColumnId)
-                const showDim2Demographics = !datasetGroupingAvailable && dim2Demographics.length > 0
-                const showDim2SharedDemographics = datasetGroupingAvailable && dim2SharedDemographics.length > 0
-                // #1757 AQ-16: the first variable *Add dimension* can pick — never one
-                // withheld while blind, which its menu greys out. With none, the button
-                // is not offered: it did nothing and said nothing.
-                const firstDim2 = showDim2SharedDemographics
-                  ? dim2SharedDemographics.find(sd => !isWithheld(sd.anchor))?.anchor.id
-                  : showDim2Demographics ? dim2Demographics.find(d => !isWithheld(d))?.id
-                  : undefined
+              {vis.groupBy && !canGroupBy && (
+                <OptionUnavailable icon={Users} label="Group by" reason={groupByDisabledReason ?? 'Not available for this selection'} />
+              )}
+              {vis.groupBy && canGroupBy && (() => {
+                // #1757 AQ-16: the first variable *Add dimension* can pick — never one its menu
+                // greys out. With none, the button is not offered: it did nothing and said nothing.
+                const firstDim2 = groupingColumnId2 == null ? firstGroupingVariable(groupMenu2) : null
                 return (
                 <>
-                <OptionRow icon={Users} label="Group by">
-                  <Select
-                    value={currentValue}
-                    onValueChange={v => {
-                      if (v === '_dataset') {
-                        onGroupingChange(null, 'dataset')
-                      } else if (v === '_none') {
-                        onGroupingChange(null)
-                      } else {
-                        onGroupingChange(Number(v), 'column')
-                      }
+                <OptionRow icon={Users} label="Group by" fullWidth>
+                  <GroupBySelect
+                    name="Group by"
+                    searchLabel="Find a grouping variable"
+                    menu={groupMenu}
+                    token={groupingMode === 'dataset' ? BY_DATASET : groupingColumnId != null ? String(groupingColumnId) : ''}
+                    onChange={t => {
+                      if (t === BY_DATASET) onGroupingChange(null, 'dataset')
+                      else if (t === '') onGroupingChange(null)
+                      else onGroupingChange(Number(t), 'column')
                     }}
-                    disabled={!canGroupBy}
-                  >
-                    <SelectTrigger
-                      className="h-7 text-xs"
-                      title={triggerTitle}
-                    >
-                      <span className="truncate">{displayLabel}</span>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="_none">None</SelectItem>
-                      {datasetGroupingAvailable && (
-                        <>
-                          <SelectSeparator />
-                          <SelectItem value="_dataset">
-                            <span title="Groups results by source dataset">By Dataset</span>
-                          </SelectItem>
-                        </>
-                      )}
-                      {showSharedDemographics && (
-                        <>
-                          <SelectSeparator />
-                          <SelectGroup>
-                            <SelectLabel className="text-[11px] uppercase tracking-wider text-mm-text-faint font-medium px-2 py-1">Shared demographics</SelectLabel>
-                            {sharedDemographics.map(sd => (
-                              <SelectItem key={sd.anchor.id} value={String(sd.anchor.id)}>
-                                <span title={`${sd.label} — shared across ${sd.datasetNames.join(', ')}`}>
-                                  {sd.label}
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </>
-                      )}
-                      {showDemographics && (
-                        <>
-                          {datasetGroupingAvailable && <SelectSeparator />}
-                          {filteredDemographics.map(d => (
-                            <SelectItem key={d.id} value={String(d.id)} disabled={isWithheld(d)}>
-                              {d.column_name || d.column_text} ({d.dataset_name})
-                              {isWithheld(d) && <span className="text-mm-text-faint"> — {WITHHELD_OPTION_NOTE}</span>}
-                            </SelectItem>
-                          ))}
-                        </>
-                      )}
-                    </SelectContent>
-                  </Select>
+                  />
                 </OptionRow>
-                {canAddDimension && groupingColumnId2 == null && firstDim2 != null && (
-                  <div className="pl-7">
-                    <button
-                      type="button"
-                      className="flex items-center gap-1 text-[11px] text-mm-blue-text hover:text-mm-blue py-0.5"
-                      // Picks the first variable it can; the *Group by 2* menu then changes it.
-                      onClick={() => onGrouping2Change(firstDim2)}
-                    >
-                      <Plus className="w-3 h-3" />
-                      Add dimension
-                    </button>
-                  </div>
+                {groupingColumnId != null && groupingMode !== 'dataset' && firstDim2 != null && (
+                  <button
+                    id={addDimensionId}
+                    type="button"
+                    className="flex items-center gap-1 text-[11px] text-mm-blue-text hover:text-mm-blue py-0.5"
+                    // Picks the first variable it can; the *Group by 2* menu then changes it.
+                    onClick={() => { swappedFrom.current = addDimensionId; onGrouping2Change(firstDim2) }}
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add dimension
+                  </button>
                 )}
-                {canAddDimension && groupingColumnId2 != null && (
+                {groupingColumnId != null && groupingMode !== 'dataset' && groupingColumnId2 != null && (
                   <>
-                  <OptionRow icon={Layers} label="Group by 2">
-                    <Select
-                      value={groupingColumnId2 ? String(groupingColumnId2) : '_none'}
-                      onValueChange={v => {
-                        if (v === '_none') onGrouping2Change(null)
-                        else onGrouping2Change(Number(v))
+                  <OptionRow icon={Layers} label="Group by 2" fullWidth>
+                    <GroupBySelect
+                      id={groupBy2Id}
+                      name="Group by 2"
+                      searchLabel="Find a second grouping variable"
+                      menu={groupMenu2}
+                      token={String(groupingColumnId2)}
+                      onChange={t => {
+                        if (t === '') swappedFrom.current = groupBy2Id
+                        onGrouping2Change(t === '' ? null : Number(t))
                       }}
-                    >
-                      <SelectTrigger className="h-7 text-xs">
-                        <span className="truncate">{dim2DemoLabel || 'None'}</span>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="_none">None</SelectItem>
-                        {showDim2SharedDemographics && (
-                          <>
-                            <SelectSeparator />
-                            <SelectGroup>
-                              <SelectLabel className="text-[11px] uppercase tracking-wider text-mm-text-faint font-medium px-2 py-1">Shared demographics</SelectLabel>
-                              {dim2SharedDemographics.map(sd => (
-                                <SelectItem key={sd.anchor.id} value={String(sd.anchor.id)}>
-                                  <span title={`${sd.label} — shared across ${sd.datasetNames.join(', ')}`}>
-                                    {sd.label}
-                                  </span>
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </>
-                        )}
-                        {showDim2Demographics && (
-                          <>
-                            {showDim2SharedDemographics && <SelectSeparator />}
-                            {dim2Demographics.map(d => (
-                              <SelectItem key={d.id} value={String(d.id)} disabled={isWithheld(d)}>
-                                {d.column_name || d.column_text} ({d.dataset_name})
-                                {isWithheld(d) && <span className="text-mm-text-faint"> — {WITHHELD_OPTION_NOTE}</span>}
-                              </SelectItem>
-                            ))}
-                          </>
-                        )}
-                      </SelectContent>
-                    </Select>
+                    />
                   </OptionRow>
                   {availableGroupValues.length > 0 && (
-                    <div className="pl-7 text-[11px] text-mm-text-faint">
+                    <div className="text-[11px] text-mm-text-faint">
                       {availableGroupValues.length} groups
                       {availableGroupValues.length > 15 && (
                         <span className="text-amber-500 dark:text-amber-400 ml-1">&mdash; consider hiding some</span>
@@ -1019,7 +917,7 @@ export default function ChartOptionsPanel({
                       <div className="space-y-2">
                         <div>
                           <div className="text-[11px] uppercase tracking-wider text-mm-text-faint font-medium mb-1">
-                            {dim1DemoLabel || 'Dimension 1'}
+                            {groupingName || 'Dimension 1'}
                           </div>
                           <div className="flex flex-wrap gap-x-3 gap-y-1">
                             {sortedDim1.map(v => (
@@ -1037,7 +935,7 @@ export default function ChartOptionsPanel({
                         </div>
                         <div>
                           <div className="text-[11px] uppercase tracking-wider text-mm-text-faint font-medium mb-1">
-                            {dim2DemoLabel || 'Dimension 2'}
+                            {groupingName2 || 'Dimension 2'}
                           </div>
                           <div className="flex flex-wrap gap-x-3 gap-y-1">
                             {sortedDim2.map(v => (

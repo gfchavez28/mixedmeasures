@@ -1,5 +1,5 @@
 import { useRef, useEffect, useCallback, useId } from 'react'
-import { useFocusTrap } from '@/hooks/useFocusTrap'
+import { keepKeyInTrap, useFocusTrap } from '@/hooks/useFocusTrap'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { LoaderCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -65,7 +65,9 @@ export default function ScratchpadPopover({ projectId, contextHint, unsortedCoun
     <div
       ref={containerRef}
       role="dialog"
+      tabIndex={-1} // #2223: a click on the box's own words keeps the keyboard in it
       aria-label="Quick jot"
+      onKeyDown={keepKeyInTrap}
       className="fixed bg-mm-surface border border-mm-border-subtle shadow-xl rounded-lg p-3 space-y-2"
       style={{ width: 320, top: 52, right: 16, zIndex: zIndex ?? 50 }}
     >

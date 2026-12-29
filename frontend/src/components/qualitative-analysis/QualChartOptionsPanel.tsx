@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo } from 'react'
+import { useCallback, useId, useMemo, type ReactNode } from 'react'
 import {
   GripVertical,
   ArrowUpDown,
@@ -75,9 +75,9 @@ interface QualChartOptionsPanelProps {
    */
   axisEntities: { id: number; name: string }[]
   categoryMode: boolean
-  groupBy?: string | null
-  onGroupByChange?: (v: string | null) => void
-  demoFilters?: { subtype: string; label: string; values: { value: string }[] }[]
+  /** The bar chart's *Group by* control (#1357 LIVE-07: `GroupingVariableSelect`, the comparison's
+   *  own picker over the same state) — rendered for the bar chart only; absent, no row. */
+  groupByControl?: ReactNode
   orientation: 'sources-rows' | 'codes-rows'
   onOrientationChange: (v: 'sources-rows' | 'codes-rows') => void
   title: string
@@ -159,9 +159,7 @@ export default function QualChartOptionsPanel({
   onCustomOrderChange,
   axisEntities,
   categoryMode,
-  groupBy,
-  onGroupByChange,
-  demoFilters,
+  groupByControl,
   orientation,
   onOrientationChange,
   title,
@@ -333,21 +331,9 @@ export default function QualChartOptionsPanel({
             </OptionRow>
           )}
 
-          {showGroupBy && demoFilters && demoFilters.length > 0 && onGroupByChange && (
-            <OptionRow icon={Users} label="Group by">
-              <Select value={groupBy ?? '_none'} onValueChange={v => onGroupByChange(v === '_none' ? null : v)}>
-                <SelectTrigger className="h-7 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="_none">None</SelectItem>
-                  {demoFilters.map(f => (
-                    <SelectItem key={f.subtype} value={f.subtype}>
-                      {f.label} ({f.values.length})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {showGroupBy && groupByControl && (
+            <OptionRow icon={Users} label="Group by" fullWidth>
+              {groupByControl}
             </OptionRow>
           )}
         </AccordionSection>

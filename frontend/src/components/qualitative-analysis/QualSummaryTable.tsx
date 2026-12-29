@@ -12,6 +12,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip
 import { SortableColumnHeader, SortButton } from '@/components/ui/sortable-column-header'
 import { columnSort } from '@/lib/column-sort'
 import SegmentedControl from '@/components/ui/segmented-control'
+import CodeRowButton from './CodeRowButton'
 import { Info } from 'lucide-react'
 
 /**
@@ -142,6 +143,12 @@ export default function QualSummaryTable({
     return <div className="text-center py-16 text-mm-text-muted">No data available.</div>
   }
 
+  // ⚠️ Not under *Per Category*: its rows are categories, and the click hands on a category's id as a code's
+  // (#1364's class, open), so there is no code for a button to open.
+  const opensCode = onCodeClick !== undefined && !categoryMode
+  const rowName = (row: EnrichedCodeRow) => (
+    <span className="block truncate max-w-[200px]" title={row.codeName}>{row.codeName}</span>
+  )
 
   return (
     <div>
@@ -206,7 +213,7 @@ export default function QualSummaryTable({
               {sortedCodeRows.map(row => (
                 <tr
                   key={row.codeId}
-                  className={`hover:bg-mm-surface-hover cursor-pointer transition-colors ${row.isUniversal ? 'opacity-60' : ''}`}
+                  className={`hover:bg-mm-surface-hover transition-colors ${onCodeClick ? 'cursor-pointer' : ''} ${row.isUniversal ? 'opacity-60' : ''}`}
                   onClick={() => onCodeClick?.(row.codeId)}
                 >
                   {columns.map(c => (c.field === 'codeName' ? (
@@ -216,7 +223,7 @@ export default function QualSummaryTable({
                           className="w-2.5 h-2.5 rounded-sm flex-shrink-0"
                           style={{ backgroundColor: row.codeColor }}
                         />
-                        <span className="truncate max-w-[200px]" title={row.codeName}>{row.codeName}</span>
+                        {opensCode ? <CodeRowButton>{rowName(row)}</CodeRowButton> : rowName(row)}
                       </span>
                     </td>
                   ) : (

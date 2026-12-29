@@ -3,6 +3,7 @@ import { datasetUploadTimeoutMs } from '../dataset-import-formats'
 import type { LinkableRowsPage } from './participants'
 import type { RecodeRange } from '../recode-ranges'
 import type { ManagedSpec } from '../magnitude-rollup-basis'
+import type { CodeVariableProgress } from './code-variables'
 
 // Dataset types
 export interface DatasetColumnPreview {
@@ -63,6 +64,19 @@ export interface OverlongRecords {
   examples: OverlongRecord[]
 }
 
+/** The heading rows a survey export has UNDER its column names (#1235). Sent whenever the
+ *  file has them; `left_out` is false when they were asked to be kept as records. */
+export interface ExtraHeadingRows {
+  source: 'qualtrics' | 'surveymonkey'
+  /** They start at row 2: a count of 2 means rows 2 and 3. */
+  count: number
+  left_out: boolean
+  /** A few words from the first of them. */
+  sample: string[]
+  /** Whether its words became column names. */
+  names_columns: boolean
+}
+
 export interface DatasetPreviewResponse {
   total_rows: number
   columns: DatasetColumnPreview[]
@@ -70,6 +84,9 @@ export interface DatasetPreviewResponse {
   sheet_names?: string[] | null
   /** #985 — optional on the type only because an older server omits it. */
   overlong_records?: OverlongRecords
+  /** #1233: words to check, when the file was read as Windows text. Empty otherwise. */
+  words_to_check?: string[]
+  extra_heading_rows?: ExtraHeadingRows | null
 }
 
 /** #973 (c): one column as the CHEAP first stage knows it — no statistics. */
@@ -142,6 +159,9 @@ export interface DatasetImportConfig {
    *  in that narrowed text and a different list here would apply the
    *  researcher's type choices to other columns. Omit for an ordinary import. */
   source_column_indices?: number[] | null
+  /** #1235: import a survey export's extra heading rows as records — what the preview on
+   *  screen was read with, or the import holds other records than it showed. */
+  keep_heading_rows?: boolean
 }
 
 /** #414: what import-time / append / retro participant linking did. */
@@ -603,8 +623,12 @@ export interface DatasetDataRow {
   participant_id: number | null
   participant_display_name: string | null
   row_identifier: string | null
+  /** #1627 — its place in the dataset's OWN order, sent for a record with no ID to be named by. */
+  record_number: number | null
   submitted_at: string | null
   values: Record<string, DatasetValueCell>
+  /** #1627 — where the searched words are in this record; null when nowhere, or nothing was searched. */
+  found: { column_ids: number[]; record: boolean; participant: boolean } | null
 }
 
 /** Where a row sits in the grid's ordering, and which page holds it (#834). */
@@ -625,6 +649,23 @@ export interface DatasetRowPosition {
   offset: number
   limit: number
   total_rows: number
+}
+
+/** What a filter by one column of the Data grid has to choose from (#1627, D439). Each count is of the
+ *  whole dataset: the records that choice shows by itself. */
+export interface DatasetFilterOffer {
+  offers: 'answers' | 'range' | 'words' | 'participant'
+  /** As stored, in the variable's own order; the first 200 of `different`. */
+  answers: { text: string; count: number }[]
+  different: number
+  missing: { text: string; count: number }[]
+  missing_different: number
+  blank: number
+  not_a_number: number
+  lowest: number | null
+  highest: number | null
+  linked: number
+  not_linked: number
 }
 
 export interface DatasetDataResponse {
@@ -761,6 +802,9 @@ export interface DatasetAppendPreviewResponse {
   participant_link_column?: { column_id: number; column_text: string } | null
   /** #985: records whose extra values will land in the wrong columns. */
   overlong_records?: OverlongRecords
+  /** #1233: words to check, when the file was read as Windows text. Empty otherwise. */
+  words_to_check?: string[]
+  extra_heading_rows?: ExtraHeadingRows | null
 }
 
 export interface DatasetAppendResponse {
@@ -880,6 +924,9 @@ export interface ParticipantDatasetRefresh {
   participants_coded_unrated: number
   excluded_ratings: Record<string, number>
   synced_at: string | null
+  /** Row 62 — who the code variables could be filled in for. `null` with none, and unless the
+   *  request said the viewer is not blind. */
+  code_progress: CodeVariableProgress | null
 }
 
 export const datasetsApi = {
@@ -889,10 +936,9 @@ export const datasetsApi = {
    *  file, so this answers instead and the researcher chooses a subset. Cheap
    *  server-side (0.15s vs 22.9s on the GSS workbook), but it still UPLOADS the
    *  file, so it keeps the same size-derived timeout as the other calls. */
-  describeColumns: (projectId: number, file: File, encoding = 'utf-8', sheetName?: string) => {
+  describeColumns: (projectId: number, file: File, sheetName?: string) => {
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('encoding', encoding)
     if (sheetName) formData.append('sheet_name', sheetName)
     return api.post<DatasetColumnsResponse>(
       `/projects/${projectId}/datasets/preview-columns`, formData,
@@ -901,18 +947,20 @@ export const datasetsApi = {
     ).then(res => res.data)
   },
   preview: (
-    projectId: number, file: File, encoding = 'utf-8', sheetName?: string,
+    projectId: number, file: File, sheetName?: string,
     /** #973 (c): ORIGINAL column indices to narrow to. Omit for the whole file.
      *  Whatever is passed here must also reach `import` as
      *  `source_column_indices`, or the two calls disagree about which column is
      *  which. */
     columnIndices?: number[],
+    /** #1235: read a survey export's extra heading rows as records. */
+    keepHeadingRows?: boolean,
   ) => {
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('encoding', encoding)
     if (sheetName) formData.append('sheet_name', sheetName)
     if (columnIndices) formData.append('column_indices', JSON.stringify(columnIndices))
+    if (keepHeadingRows) formData.append('keep_heading_rows', 'true')
     return api.post<DatasetPreviewResponse>(
       `/projects/${projectId}/datasets/preview`, formData,
       { headers: { 'Content-Type': 'multipart/form-data' },
@@ -925,7 +973,6 @@ export const datasetsApi = {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('import_config', JSON.stringify(config))
-    formData.append('encoding', 'utf-8')
     return api.post<DatasetImportResponse>(
       `/projects/${projectId}/datasets/import`, formData,
       { headers: { 'Content-Type': 'multipart/form-data' },
@@ -960,9 +1007,10 @@ export const datasetsApi = {
    *
    *  ⚠️ NO timeout (#1073 b): a refresh measured 27–29.5 s on the same corpus,
    *  so a larger one crosses the 30 s default with the server still writing. */
-  refreshParticipantsDataset: (projectId: number) =>
+  refreshParticipantsDataset: (projectId: number, includeTeam: boolean) =>
     api.post<ParticipantDatasetRefresh>(
-      `/projects/${projectId}/datasets/participants/refresh`, undefined, { timeout: 0 },
+      `/projects/${projectId}/datasets/participants/refresh`, undefined,
+      { timeout: 0, params: { include_team: includeTeam } },
     ).then(res => res.data),
   /** Create a dataset by hand — no file (queue row 47).
    *
@@ -990,15 +1038,53 @@ export const datasetsApi = {
     api.patch<Dataset>(`/projects/${projectId}/datasets/${datasetId}`, data).then(res => res.data),
   listColumns: (projectId: number, datasetId: number) =>
     api.get(`/projects/${projectId}/datasets/${datasetId}/columns`).then(res => res.data),
-  /** #1608 — `coderIds` (sent while blind) leaves the participant table's rating columns out. */
+  /**
+   * #1608 — `coderIds` (sent while blind) leaves the participant table's rating columns out.
+   *
+   * #1627 — `rowIds` asks for those records, in that order, and `offset` is then only said back. ⚠️ An
+   * empty string is a page of NOTHING (a search that found no record), so it is sent, never dropped.
+   * `find` marks where the words are.
+   */
   getData: (
-    projectId: number, datasetId: number, page?: { limit?: number; offset?: number }, coderIds?: string,
+    projectId: number, datasetId: number,
+    page?: { limit?: number; offset?: number; rowIds?: string | null; find?: string }, coderIds?: string,
   ) =>
     api.get<DatasetDataResponse>(`/projects/${projectId}/datasets/${datasetId}/data`, {
       params: {
         limit: page?.limit ?? DATASET_PAGE_SIZE, offset: page?.offset ?? 0,
+        ...(page?.rowIds != null ? { row_ids: page.rowIds } : {}),
+        ...(page?.find ? { find: page.find } : {}),
         ...(coderIds ? { coder_ids: coderIds } : {}),
       },
+    }).then(res => res.data),
+  /** #1627 — the grid's list, made once: every record it shows, in the asked order. */
+  recordList: (
+    projectId: number, datasetId: number,
+    view: { sort: number | null; descending: boolean; find: string; filters: string[] },
+    coderIds?: string, signal?: AbortSignal,
+  ) =>
+    api.get<{ row_ids: number[] }>(`/projects/${projectId}/datasets/${datasetId}/record-list`, {
+      params: {
+        ...(view.sort !== null ? { sort: view.sort, descending: view.descending } : {}),
+        ...(view.find ? { find: view.find } : {}),
+        ...(view.filters.length > 0 ? { filter: view.filters } : {}),
+        ...(coderIds ? { coder_ids: coderIds } : {}),
+      },
+      signal,
+    }).then(res => res.data.row_ids),
+  /** #1627 (D439) — what a filter offers for one variable, or for the *Participant* column (null), and
+   *  how many records hold each choice. `find` narrows the answers it lists. */
+  recordFilter: (
+    projectId: number, datasetId: number, variable: number | null, find: string,
+    coderIds?: string, signal?: AbortSignal,
+  ) =>
+    api.get<DatasetFilterOffer>(`/projects/${projectId}/datasets/${datasetId}/record-list/filter`, {
+      params: {
+        ...(variable !== null ? { variable } : {}),
+        ...(find ? { find } : {}),
+        ...(coderIds ? { coder_ids: coderIds } : {}),
+      },
+      signal,
     }).then(res => res.data),
   /**
    * Where a row sits in the grid's ordering, and which page holds it (#834).
@@ -1069,11 +1155,15 @@ export const datasetsApi = {
       `/projects/${projectId}/datasets/${datasetId}/values/${valueId}`,
       data
     ).then(res => res.data),
-  appendPreview: (projectId: number, datasetId: number, file: File, encoding = 'utf-8', sheetName?: string) => {
+  appendPreview: (
+    projectId: number, datasetId: number, file: File, sheetName?: string,
+    /** #1235: read a survey export's extra heading rows as records. */
+    keepHeadingRows?: boolean,
+  ) => {
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('encoding', encoding)
     if (sheetName) formData.append('sheet_name', sheetName)
+    if (keepHeadingRows) formData.append('keep_heading_rows', 'true')
     return api.post<DatasetAppendPreviewResponse>(
       `/projects/${projectId}/datasets/${datasetId}/append-preview`, formData,
       { headers: { 'Content-Type': 'multipart/form-data' },
@@ -1105,11 +1195,12 @@ export const datasetsApi = {
     sheet_name?: string | null
     /** #414 (DEC-7): identifier column id to link the NEW rows by. */
     participant_link_column_id?: number | null
-  }, encoding = 'utf-8') => {
+    /** #1235: as the append preview on screen was read. */
+    keep_heading_rows?: boolean
+  }) => {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('import_config', JSON.stringify(config))
-    formData.append('encoding', encoding)
     return api.post<DatasetAppendResponse>(
       `/projects/${projectId}/datasets/${datasetId}/append-import`, formData,
       { headers: { 'Content-Type': 'multipart/form-data' },

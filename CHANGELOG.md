@@ -18,6 +18,944 @@ features, and 1.3.1, 1.5.2 and 1.5.4–1.5.7 changed existing behaviour.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-29
+
+### Upgrade notes
+
+**Your data**
+
+- **Project files (`.mmproject`) are now version 9, and the first start updates your database.**
+  This version opens every older file. An earlier version refuses a project file saved by this one
+  and cannot open a database this one has opened, so a team that shares files should update
+  together. The first start copies your database first, which needs free disk space of about its
+  size. It then adds one empty table and two empty columns, and removes two columns that held
+  speakers' names. It also corrects what earlier versions left, as the notes below say, puts back
+  the quotation marks and dashes of some text documents (#2104) and marks some grouped charts out
+  of date (#2029). (#1629)
+- **Names you replaced with IDs are removed from your projects.** The first start does it, and an
+  older project file or backup loses them when you open it here. It removes or corrects:
+  - *Speakers' names from the transcript file*, kept after you typed an ID over them, and the name
+    each turn kept after you changed it on the Participants page. No screen showed them, but an
+    exported project file held them.
+  - *People's names in the project's activity log*, which the Excel export prints as its *Audit
+    Trail* sheet, and the words of your memos and notes there. The memos and notes are not changed.
+    An entry still says what was done, when and by whom, and one that says a person was deleted or
+    withdrawn still says who.
+  - *The old name under a quote on a Canvas*, in its snapshots too, and a renamed dataset's old name
+    in the names the app gave your saved charts.
+  - *A document's file name.* *Download Original* now uses the name the document has in the project,
+    and the project no longer keeps the file's.
+  - *The place named beside a scratchpad entry.* Where nothing has that name now, it says only
+    *Conversations*, for example. An entry you had made into a memo was kept where no screen showed
+    it, and is deleted; its memo is not changed.
+  - *A speaker with an "&" in the name*, such as *Maria & Sam*, that no turn uses and that isn't
+    linked to a participant. Separating joined turns leaves one behind. A pair you typed yourself,
+    such as *Dr Lee & Assistant*, goes too if you have deleted its transcript; importing it again
+    makes the speaker again.
+
+  (#2052, #2057, #2091, #2094, #2128, #2183, #2185, #2248)
+- **Copies made before the update still hold those names.** These are project files, reports, Excel
+  exports, backups, and the copy of your database that this update takes, which is in the app's
+  backup folder and is not listed in Settings. In the project, the activity log keeps the old words
+  of a line or an answer you edited, and old titles, so that a withdrawal can find a person's
+  quotes. The *Audit Trail* sheet no longer shows them. (#2093)
+- **Check these before you share a project again.** They can still hold a name you replaced:
+  - *Joined turns.* One you joined before replacing a name can still say *Maria & Sam*. Changing that
+    person's name again corrects it.
+  - *The participant table.* Its *Participant ID* column shows the old name until you refresh it once.
+  - *Merged or split turns and paragraphs.* The project file keeps their earlier words, so that you
+    can undo the change. If you have since taken a name out, choose *Unmerge* or *Rejoin*, correct the
+    original, and merge or split it again. Quotes made on the result are deleted by that, and notes
+    made on a merged one. (#1370)
+  - *Documents.* A project file holds each one as you imported it, with any names in it. (#2161)
+  - *Canvases.* A memo keeps its old words, and so do some quotes: one you have deleted, one that a
+    split cut in two before you corrected the turn, and one on a merged turn that says its words
+    twice. In an older project file, the line under a deleted quote of a document or a survey answer
+    can keep the old name of that document or dataset. (#2133, #2159)
+  - *Saved charts.* One keeps a dataset's old name if you had also renamed one of its variables. Give
+    it a name of your own with *Rename* under *Materials*. On a Canvas, remove the chart and add it
+    again. (#2160)
+  - *Transcripts imported with IDs typed over names.* If you went back a step during the import, the
+    real names may have come back: check the *Participants* page, the interviewers' names in the
+    transcripts, and the conversations' own names. (#2222)
+- **Quotes on your Canvases are brought up to date with lines you corrected earlier.** Read a finished
+  report again before you share it: its quotes may have changed. (#2133)
+- **A withdrawal no longer recognises a name you replaced.** A transcript imported later under that
+  name, rather than the ID, adds the person again. (#2052)
+- **Check some earlier imports.** These could leave something out, or put it in the wrong place,
+  without a word. This version reads the files rightly, but does not change what you have already
+  imported. Compare with the file:
+  - *An Excel file*, imported or appended: records and variables can be missing if another program
+    made it, such as a survey tool, and the last columns if they had no heading. (#2118, #2110, #2108)
+  - *A file too large to import whole*, where you chose the columns: an Excel file can lack its last
+    records. If you went back and chose again, or picked another worksheet, types and value labels can
+    be on the wrong variable. (#2181, #2109, #2228)
+  - *A Qualtrics or SurveyMonkey file:* the first one or two records can be the file's headings, and
+    people may have been made from them. (#1235)
+  - *A file you appended* with blank or repeated column headings: one column's answers can be in
+    another variable. (#2107)
+  - *A `.vtt` or `.srt` file:* words before a colon can be missing from the text, and so can lines
+    whose times had no milliseconds. (#1234)
+  - *A dataset import in which you went back a step:* it can hold a column you had left out. (#2222)
+- **Check ratings you typed on a scale that goes to 10 or more.** Earlier versions saved 1 when you
+  typed 10. The 0 then rated the next segment on the Ratings page, or applied a code on a coding page.
+  On a scale with a box to type in, Enter with nothing typed saved 0. The app cannot tell these from
+  ratings you meant: on the *Ratings* page, choose *Rated* and the code, and look at its 0s and 1s.
+  (#2167, #2168)
+- **Check neighboring turns or paragraphs that you split and then rejoined.** An earlier version could
+  put the codes and notes of one on the other. Nothing in the app shows which codes it moved. If part
+  of a turn still stands beside the whole turn, right-click the part and choose *Rejoin* to remove it;
+  its codes and notes move to the whole turn. (#2086)
+
+**Your figures and charts**
+
+- **Some stars will be gone.** Three tables now allow for how many tests they hold: a correlation
+  matrix and a group comparison (*Quantitative › Relationships & Comparisons*), and a comparison of
+  codes where you had ticked only some of them (*Qualitative › Relationships*). No test's own p-value
+  has changed, so a p-value you have reported stands. A star you have reported may not: look at the
+  table again, and report the adjusted p-value or say that the stars were not adjusted for every test.
+  A saved chart shows the new stars, and so does anything you export from now on. Files you have
+  already exported do not change. To see the earlier stars of a correlation or a group comparison,
+  choose *None* under *Correction*; a comparison of codes has no such choice. (#1607, #1859)
+- **If you have quoted a figure from the exported R script, export it again.** It could print or draw
+  another figure than the app, or stop part-way. The entries on the R script, at the end of *Fixed*,
+  say where.
+- **Check the *N* printed on a grouped chart.** With *Chart N* on, a grouped *Quantitative* chart gave
+  the size of its largest group, and a grouped bar chart of codes counted the segments in no group too.
+  Pictures you exported carry the old number. (#2032, #2169)
+- **Some charts on your Canvases change shape.** A chart saved with its default type could be drawn on
+  a Canvas as a different chart, most often a table where the Quantitative page drew bars or a
+  histogram. The first start gives each one the type the page drew when you saved it, and an older
+  project file gets the same when you open it. A chart you have since deleted from *Materials* keeps
+  the shape it had on the Canvas. The numbers stay the same, so the change brings no notice. Check any
+  text beside it that describes how it looks. (#1823)
+- **Charts on your Canvases gain the settings you saved with them.** Confidence intervals, sample
+  sizes, a log axis, another order, short names or a variable group's color may appear where the
+  Canvas left them out, and in what you export next. A grouped chart also gains a line saying what it
+  is grouped by, and how many records are in no group. None of this changes a number, with one
+  exception: a variable group saved with *Split by variable* was drawn as the whole group, and now
+  shows each variable. (#1967, #1439, #1629)
+- **Some charts on your Canvases will say that their figures have changed.** Check the text beside
+  each, then select *Mark as reviewed*. A comparison of several variables, or of codes you chose, has
+  new adjusted p-values and may lose a star. A variable group saved with *Split by variable* now shows
+  its variables. A chart of two surveys grouped by a category they share now counts both. And if a week
+  had passed since you last opened a chart, it can say so once though nothing changed. (#1859, #1607,
+  #1439, #2029, #2081)
+- **A script that reads the exported files may need a change.** In the CSV of a comparison of codes, the
+  heading *(Participants who used it)* is now *(Participants with this code)*. A group comparison's CSV
+  has a new column, *p (adjusted, Holm)*, which *Sig* now reads. A correlation's CSV has *p values (not
+  adjusted)* and *adjusted p values (Holm)*, where it had *p values*. All three can have more lines
+  above the table. In the datasets' Excel file, a category rule in effect heads its column with the
+  rule's name, where it said *[numeric]*, and the *Grouped Metrics* sheet has a last column, *Note*.
+  The R script's data file can have new columns at the end, named *…_answer*. (#1629, #1859, #2089,
+  #2163)
+
+### Added
+
+- **Sort, filter and search the records of a dataset.** Point at a heading on the Data page and open its
+  arrow, or right-click it, to sort by that variable. A scale sorts in the order of its labels and numbers by
+  size. Missing values come after the others, and blanks come last, in both directions. *Filter* lists a
+  variable's values as they were typed, each with its number of records, so an odd spelling stands out. Tick
+  the ones you want to see. A variable with many numbers has *From* and *to* instead, and one with
+  written answers has a box for words in them. The box above the
+  records finds words in any variable, a record's ID or a participant's name, and marks the cells that hold
+  them. A record you change stays where it is until you press *Update*. None of this changes your analyses or
+  exports. (#1627)
+- **Each participant has a page.** Select someone on the Participants page and the table becomes a
+  column of names, with that person's page beside it. It lists the codes applied to what they said, how
+  many turns, document segments or answers each was applied to, and how many people with the same role,
+  or how many of everyone, have it. Open a code to read what they said, with a link to each place. Below
+  are the codes at least half of those people have and this person doesn't so far, then the person's
+  quotes and records. The page's address opens the same person again. While colleagues' work is hidden,
+  only your own coding is counted, and the page says so. You can also open it from what you are
+  reading: right-click a turn and choose *About* with the person's name, select a name on the Quote
+  Board, or choose *Open their page* in a dataset's *Participant* column.
+- **You can read who did what in a project, and when.** *Audit Trail*, at the foot of the Overview page,
+  lists what was done, a sentence for each act, the newest first, with a link to the thing where the
+  app is sure which it was. Many like acts in a
+  row are one line that opens. Narrow the list by person, by kind of work or by day. While colleagues'
+  work is hidden it lists only what you did. It says what happened, never why, and never the words of
+  an edit. A project file carries no record, so an imported project's begins at its import. Coding a
+  survey answer is recorded from this version on; before, only ratings and code-set choices were. A few
+  acts are not recorded yet: quoting several passages at once, choosing or copying a variable's rule,
+  and saving a chart. In the Export dialog, the box *Audit* is now called *Audit Trail*. (#2106)
+- **The Ratings page shows the ratings you have given.** It listed only what you had not rated yet. It now
+  has three views, *Unrated*, *Rated* and *All*, each with its count, a menu to choose one code, and a
+  search of the words you coded. *Unrated* still goes through what is waiting one at a time. In the other
+  two, select an entry to change its rating or clear it where it is listed, or to open it in its source.
+  The page also marks ratings that need a second look: a group of segments holding two of your numbers,
+  or a merged copy of your own coding that had another number. It counts the ratings it cannot list
+  because their code is inactive or has lost its scale. It still shows only your own ratings. (#1949)
+- **Search finds people, datasets and variables.** Ctrl+K (⌘K on a Mac) now finds a participant by
+  name, ID or role, a dataset by its name, and a variable by its name, question or code, with the
+  closest match first. Selecting a person opens their page, a dataset its data, and a variable its
+  settings.
+- **The Analysis page has a card for each thing the Analysis menu opens.** *Ratings* and *Import
+  codings* were in the menu only. (#1509)
+- **The Participants list can be sorted** by name, role, how much each person is linked to, or when
+  they were added. (#1166)
+- **A memo can be about a person.** *Add memo* on their page writes one. It is listed with your other
+  memos, found by Search, and included in the Excel export and in project files. Withdrawing the person
+  deletes it, with any copy of it on a Canvas. Deleting only their record keeps it, among the project's
+  own memos.
+- **You can compare people by the codes applied to them.** Do people who talked about something also
+  score differently? Select a code in the Codebook and choose *Analyze › Compare scores by this
+  code*, or right-click the code. If nobody has a value for the code yet, the app asks which sources
+  you have finished coding. Then it opens the comparison: the people the code was *Applied* to beside
+  those it was *Not applied* to. A person is left blank, not *Not applied*, until all of their
+  material is marked as fully coded, even for a code already found, because counting the found ones
+  early would overstate how common a code is. If the coding has changed since, the app brings the
+  participant table up to date first. While colleagues' work is hidden the command is greyed out,
+  unless the table rests on your own coding alone; the Codebook page now has the switch that shows
+  their work. The link *View all … segments* is now in the same *Analyze* menu. (#1629, #2077)
+
+- **You can mark a conversation, a document or an open-text question as fully coded.** On the
+  three coding pages the progress display is now a button. It shows the count as before, and
+  opens a panel where you say you have finished, or go to the next passage without a code. In
+  Text Coding each question on screen has its own mark. The mark remembers which codes were in
+  the codebook, so if you add a code later, bring one back or merge one in, the button says how
+  many codes there are to check. It says so too if records with answers are added to the dataset, or
+  if you shorten *What counts as no response* and answers such as *None* begin to count. An answer
+  you type into a record that was already there is not noticed, so read that one yourself. Each
+  coder has their own marks, and while colleagues' work is hidden nothing is shown of theirs.
+  Marks are kept in a project file, including those of someone who applied no code. When two
+  copies of a project are merged, the list of coders shows each person's marks beside their
+  codings, and someone who brings only marks does not count toward agreement. A mark on a
+  question is kept only if both copies hold the same answers, and the merge report says how
+  many were not. The report counts marks as it counts codings: those brought in, those that
+  updated a person's mark already here, and duplicates skipped. (#1629, #2017, #2038)
+
+- **Several codes can become participant variables at once.** On the participant table, *Add › Code
+  variables…* opens a window in three parts: what you have finished coding, which codes to use, and
+  what you will get. Each chosen code adds a variable such as *Skepticism (code)*, which says
+  *Applied* or *Not applied* for each person, beside one called *Fully coded*. A blank cell says why:
+  *not finished*, or *on a joined turn* where the code is only on a turn you joined with someone
+  else's (give that turn to the person to count it). A code you have merged into another or
+  deactivated holds nobody back; its own column stays until you untick it. Before you save, the
+  window says how many people will be filled in and which sources are holding the others back, and
+  names any saved chart that would go with a variable you remove. You choose which open-text
+  questions count and, with several coders, whether to use the team's coding or one person's. While
+  colleagues' work is hidden, the window shows none of their progress. You can compare a survey's
+  answers or group a chart by one of these variables, but not recode it. A qualitative comparison
+  grouped by one leaves that code out, and says so, since everyone in one group would have it and
+  nobody in the other; a code linked to it when two copies of a project were merged is left out too.
+  (#1629, #1607, #2164)
+
+- **A survey can be compared by what people said.** On *Quantitative › Relationships &
+  Comparisons*, *Compare By* now lists the participant table's variables for any dataset whose
+  records are linked to participants. Each record takes its participant's answer. Records that are
+  not linked, or whose participant has no answer yet, are left out, and the page, every exported
+  picture and file, a Canvas and the R script say how many and why. With *Compare By* chosen and no
+  variable yet, the page lists the scores it can compare, by dataset, with the size of the groups,
+  and says why the other datasets cannot be compared. (#1629)
+
+- **A chart can be grouped by the participant table's variables too.** *Group by*, on *Quantitative ›
+  Descriptives*, lists them for one survey, for variables of several surveys side by side, and for a
+  variable group covering surveys of different people. The chart says how many records are left out
+  and why; when nobody is in a group yet, that sentence stands in place of the chart. The Excel export
+  of the datasets says so in a *Note* column. (#1629)
+
+- **On the *Quantitative* page, *Compare By* and *Group by* list yes/no and rating variables.** They
+  offered only demographic and nominal ones, and nothing said the others were missing. The menus are
+  now grouped by dataset, with a search box once the list is long; a dataset that cannot group what
+  you have chosen is listed last, with the reason. (#2026)
+
+- **A grouped chart says what it is grouped by.** A line such as *Grouped by School* is above the
+  chart, in every exported picture, on a Canvas and under its exported tables, and the name suggested
+  for a saved chart includes it. Before, the picture named the groups and not the variable, and two
+  charts of one variable grouped by two different ones were saved under one name. A histogram does not
+  say it, since it draws every group as one. (#1629)
+
+- **A comparison says which groupings you have tried.** Under a comparison of survey variables, and
+  under a comparison of codes, one line now names every grouping you have compared by since you
+  opened the app, in order, and marks the one on screen: *"In this visit you have compared 4
+  variables by 3 groupings: Teacher_ID; School × Teacher_ID; School (shown here)."* For survey
+  variables it also counts the ones compared in the visit, so narrowing the list after looking is
+  said as well. It corrects nothing; it is there so a star found on the fourth try is not presented as
+  the only look. Each person has their own list for each project, kept until the app closes. A chart
+  you save from now on keeps the line as it stood (*"Made in a visit that compared …"*), on a Canvas
+  and in its exports. So does each comparison's CSV, on a line above the table, and the R script, in a
+  comment under each comparison of survey variables saved with it. Groups left out with *Exclude
+  Groups* are now named under the result and in every exported picture. (#1607)
+
+- **A qualitative comparison can be grouped by any categorical variable of your datasets, not
+  only by a demographic.** On *Qualitative › Relationships › Comparisons*, *Compare By* now
+  lists, under each dataset's name, every ordinal, nominal and binary variable of a dataset
+  whose records are linked to participants — a survey item, a recoded "gain group", a contract
+  type — beside the participant attributes it offered before (role and the demographics,
+  unchanged). The groups are the participants linked to that dataset's records, by their
+  answer; the comparison says how many have no answer. The
+  Descriptives bar chart's *Group by* offers the same list and keeps the same choice. A long
+  list gets a search box. A continuous variable is not cut into groups here: *Band a continuous
+  variable…* lists them as links, each opening its Variables view, where a range recode saved
+  as a new variable makes named groups that then appear in the list. A chart grouped this way keeps
+  its grouping when saved, on a Canvas and in its exports, and a project file carries it.
+  Before, a project with no demographic variable had nothing to compare by, not even *Role*. *Role*
+  is still listed only once the project has a demographic variable. (#1357)
+
+- **You can give a turn to a new speaker.** A turn's list of speakers now ends with *New speaker…*.
+  Type a name or an ID, and mark them as the facilitator if they are. A new name also adds a
+  participant; the ID of someone already on the Participants page links the speaker to them. Before,
+  the list held only speakers the project already had, so a first transcript without names left
+  nobody to choose. If the name or ID belonged to someone who withdrew, the app asks first. Undo
+  gives the turn back to its earlier speaker; the new one stays in the list. (#2053)
+
+- **You can rename a code.** Choose *Rename…* in the Codes panel's *Options* or by right-clicking the
+  code in the Codebook, or select the pencil beside its name there or in the codebook side panel. (On
+  Text Coding, use the side panel.) Everything coded with it stays coded. If the participant table has
+  columns about the code, their headings change with it, except one you have renamed yourself or one a
+  computed variable uses. A
+  copy of the project sent out before the change still merges: the code keeps the name it has in the
+  project you merge into. (#1774, #924)
+
+- **You can delete a code nothing uses.** *Delete…* is offered in the same places while the code has
+  not been applied. If it is used in some other way, by a memo, a code set, a linked code, a saved
+  chart, a Canvas or the participant table, the app says which and keeps it; you can still
+  deactivate it. (#2061)
+
+- **There is a user guide.** Short pages, one task each, from importing transcripts and surveys to
+  coding as a team, building a joint display and exporting. Each gives the steps with the names you
+  see on the screen, says what the result means, and names the version it was checked on. A
+  glossary explains the words the app uses. It is on Mixed Measures' GitHub page, in the `guide` folder.
+
+### Changed
+
+- **The arrow in a dataset's heading opens a menu.** It used to open the variable's name, label and type,
+  which are the menu's *Edit name, label and type…* now. A click on the heading still opens them. (#1627)
+- **A Qualtrics column is named by its question.** The import took *Q1* as the name. It now takes the
+  question's words from the file and keeps *Q1* as the variable's code. (#1235)
+
+- **Appending a file no longer asks for its encoding.** The *File Encoding* list is gone; the app works
+  it out. (#1233)
+
+- **The Participants list starts in order of name.** It was in order of ID, so a list showing names
+  looked unsorted. Numbers in a name count as numbers: *P2* comes before *P10*. Its search is now in
+  the row with the heading, and *Back to Overview* is gone; the *Overview* tab is above. (#1166)
+
+- **In Search, *Datasets* replaces the *Text* box.** It covers a dataset's name, its variables and its
+  written answers. To search the answers alone, type `text:` before the word.
+
+- **Enter in the Codes panel applies the code it finds.** With *Skepticism* listed, typing *Skept*
+  and pressing Enter made a second code called *Skept*, applied to nothing. Enter now applies the
+  code named under the box, and makes a new one only when no code matches; beside a match, *Create
+  “Skept”* is one press away. A code that is already applied stays applied. The *Add code* list on a
+  passage works the same way. Tab no longer creates a code; it moves to the next control. (#2061)
+
+- **The participant table's words now fit its rating scores and its code variables alike.** A
+  column's menu item *Refresh scores* is now *Refresh the table*. While colleagues' work is
+  hidden, the notes in the app and in its files call these columns *worked out from coding*,
+  where they said *rating columns*, *rating scores* or *participant scores*. What is hidden has not
+  changed. (#1629)
+
+- **A code is *applied* to a person, where the app said they *used* it.** The qualitative comparison,
+  its notes and files, and a joint display's list of cases and the rule that picks them, now say it as
+  the new variables do: *applied* or *not applied*. This changes no number. In the comparison's CSV, a
+  heading changes with it: see the upgrade notes. (#1629)
+
+- **In a qualitative comparison, choosing fewer codes no longer makes a star easier to get.** The
+  p-values are adjusted for the number of codes tested. Before, that meant the codes you had
+  ticked, so ticking only the most promising code after seeing the results could give it a star.
+  Now it is every active code that could be tested, and ticking only chooses which rows you see;
+  the note under the table and the CSV say both numbers, as in *30 codes tested, 3 shown*. With no
+  code ticked, nothing changes. No unadjusted p-value changes either. A saved chart of chosen codes
+  can lose a star; on a Canvas it says that its figures changed, and that this update is why.
+  (#1607)
+
+- **A correlation matrix's stars now allow for how many pairs were tested.** Ten variables make
+  45 pairs, and with no real relationship among them about nine such tables in ten would still
+  show a star. Stars now read a p-value adjusted for the number of pairs (Holm's method, R's own
+  default for a set of tests), so some stars will be gone, also when you open a saved chart. No
+  pair's own p-value has changed: hover a cell to see both, or export the CSV. The *r (p)* format
+  shows the adjusted one. A new *Correction* setting offers *Holm* or *None*; it replaces the
+  *Bonferroni adjustment* box, and a chart saved with that box ticked keeps Bonferroni, now
+  counting only the pairs that could be tested. A line under the table says which correction was
+  used and over how many pairs. (#1859)
+
+- **A group comparison's stars now allow for how many variables were tested.** Comparing twenty
+  unrelated variables with no real difference in any of them would still show a star about two times in
+  three. Beside each variable's own p-value, which has not changed, there is now one adjusted for
+  the number of variables (Holm's method), and the stars read that one, so some stars will be gone,
+  also when you open a saved chart; on a Canvas, such a chart says that its figures changed and
+  that this update is why. The page, a Canvas, every exported picture and file, and the R script
+  all show both numbers and name the method. The *Correction* setting, *Holm* or *None*, is shared
+  with the correlations. Tukey's pairs are adjusted within their own variable, as before, stay open
+  under a variable that has lost its star, and now say so. The yellow *Consider Bonferroni-adjusted
+  threshold* line is gone. (#1859)
+
+- **A variable group that covers two datasets of the same people is not compared, or charted, by a
+  variable of the participant table.** Each person would count twice. Where the group held the
+  participant table's own variables and a survey's, the survey's records used to be dropped without a
+  word; now the comparison or the chart gives the reason in place of a number. (#1629)
+
+- **A comparison of codes no longer tells you how to read its stars.** The sentence *"These tests
+  are exploratory and describe the participants studied; a code without a star is not evidence that
+  the groups do not differ"* is gone. The note still says when no code can reach significance at
+  these group sizes, which a reader cannot see for themselves. (#1607)
+
+### Fixed
+
+- **The line under a quote on a Canvas follows its source's name.** When you renamed a conversation, a
+  document, an observation, a dataset or a variable, its quotes kept the old name: on the Canvas, in its
+  snapshots, in every exported report and in the project file. They now change with it, and so does a
+  Canvas that is open. (#2128)
+- **A quote on a Canvas changes when you correct its line.** After you corrected a turn, a document's
+  text, a clip's label or an answer, the Canvas and its reports kept the old words and said nothing. The
+  quote now follows, in snapshots too, so a name you take out of a transcript leaves the report. Some
+  keep their words on the Canvas: a quote you have deleted; one that a split cut in two before you
+  corrected the turn, a quote of the whole turn included; and one on a merged turn that says its words
+  twice. (#2133)
+- **A note shows what its turn says now.** After you merged or split a turn and then corrected it, the
+  words beside a note on it were still the old ones, with any name you had taken out: on *Memos & Notes*,
+  in Search, in the notes lists of a document and a recording, and on the Excel export's *Notes* sheet.
+  (#2184)
+- **A note takes you to the turn that shows its words.** After you merged the turn, paragraph or clip a
+  note was on, opening the note selected nothing, and most pages told you to undo the merge. That would
+  bring back a name you had taken out since. *Memos & Notes* and the lists on the coding pages now open
+  the merged one, and so does Search for a recording's note; for a transcript's or a document's, Search
+  still opens the start. In a recording's list, such a note has its clip's time again. (#2242, #1843)
+- **No variable disappears from *Variable Groups*.** The variables of a deleted group, and one of a pair
+  that could not be added together, were on no list and could not be grouped again. They are now under
+  *Unassigned*, in older projects too. Deleting a group keeps the links between its variables. (#2129)
+- ***Suggest Groups* works in a project with no groups, and a suggested pair can be accepted.** The first
+  showed nothing, and accepting a pair from two datasets always failed. A suggestion the app could not
+  pair, marked *Pair manually*, could never be accepted, and made *Accept all* refuse the others too. It
+  now says how to group its variables yourself, and the others are accepted without it. (#2130, #2131,
+  #2192)
+- **Adding variables to a group keeps your order, and *Undo* takes them out again.** Variables added
+  together were stored in a random order, which a chart split by item shows. *Undo* left them in the group,
+  and undoing a pair emptied its row. If a refused variable stops the rest, the message says so and nothing
+  is added. (#2146, #2156, #2157)
+- **Two buttons on *Variable Groups* now lead somewhere.** *Add…* offers a new group when there is none, and
+  *Add variable row* moves to the variables you can add. A group made by dragging a variable no longer
+  offers that variable to the next new group. (#2147, #2158)
+- **A category rule no longer blanks the values you leave alone.** To correct one misspelled school you had
+  to type every school's name, or the rest became blank in the new variable. A value with an empty box now
+  keeps its own words, in rules you have already saved too. A variable you made from such a rule still has
+  its blanks: make it again from the rule. (#2125)
+- **A long drop-down list scrolls.** A list longer than the window ran off its edge, and the choices below
+  could be reached only from the keyboard. (#2132)
+- **An Excel file made by another program no longer loses columns and records.** A sheet carries a note of
+  its own size, and some programs write it too small. The import, and the append, stopped there and did not
+  say that anything was left out. They now read the whole sheet. (#2118)
+- **The datasets workbook shows the groups of a rule that is in effect.** In the Excel file that the Export
+  dialog calls *Datasets Excel*, a rule in effect that sorts values into groups had an empty column headed
+  *[numeric]*. The column now holds the groups, and its heading has the rule's name, as for any other
+  rule: *School [Region]*, not *School [numeric]*. (#2089)
+- **The datasets workbook keeps the values a category rule leaves alone.** After one misspelled school
+  was corrected, every other school was blank in the rule's column of the Excel file. They keep their
+  own words there too, as in the app. (#2172)
+- **Refreshing the participant table counts only people who are waiting for a rating.** The message also
+  counted people whose codes have no rating scale, and people whose ratings were left out because coders
+  disagreed. (#2120)
+- **Going from a long dataset to a shorter one no longer shows the shorter one as empty.** From a later
+  page of one dataset, the top bar's *Datasets* menu could open another with *No records yet* over it, and
+  its column widths were replaced by the first one's. (#2114, #2115)
+- **Keys typed in *Go to #* stay there.** With a cell of a variable you made selected, Enter opened that
+  cell for editing as well, and Ctrl+Z took back your last change to the dataset. (#2123)
+- **Choosing the same search result twice goes to its record both times.** The second time, nothing
+  happened. (#2124)
+- **A cell that could not be saved says so.** The old value came back without a word, and what you had typed
+  was gone. A message now holds your words until you press *Try again* or close it. (#2225)
+- **Rating a group of segments no longer replaces a rating you had given.** Where one segment of a
+  group had your rating and another did not, the Ratings page showed the second one as unrated, and
+  rating it replaced the first rating without saying so. A group now counts as rated when any of its
+  segments has your rating. A group that is waiting shows the words of all its segments. (#2112)
+
+- **The Ratings page keeps your ratings and your place.** Pressing Esc or *Skip* on a segment you had
+  just rated made the page show it as unrated, though the rating was saved. Pressing a second key, or
+  choosing another code, while a rating was saving could skip a segment. (#1481)
+
+- **Switching coder on the Ratings page shows the new coder's segments.** It went on showing the
+  previous coder's list. (#1693)
+
+- **The Ratings page shows a long segment whole.** It stopped after 400 characters and did not say there
+  was more. The scale now stays in view while you scroll through a long one. (#2116)
+
+- **The rating scale says what Esc does.** Over a rating you had already given, it said that Esc would
+  leave the segment unrated. Esc keeps the rating, and the scale now says so. (#2113)
+
+- **A CSV saved the usual way from Excel on Windows now imports.** With an accent or a curly
+  apostrophe in it, the dataset and transcript imports refused the file and did not say what to do.
+  Every import that takes a text file now reads Windows text and UTF-16 as well as UTF-8. Where the
+  app had to guess, it shows a few words from the file, so you can check the letters before you
+  import. With several text documents at once, only the first one's are shown before; the others' are on
+  the *Results* step. (#1233, #1494)
+
+- **A Qualtrics or SurveyMonkey file no longer adds people who do not exist.** Under the column names,
+  these files have one or two more rows of headings. They came in as records: 40 people became 41 or
+  42, an age became text, and linking the records made participants out of the headings. The import and
+  append pages now leave those rows out and say which, and a box puts them back. If you removed the
+  file's ID and date columns first, the app may not recognise the rows: check the first records. A
+  dataset you have already imported is not changed: delete those records in its *Data* view and the
+  people made from them on the *Participants* page, and set the type of any variable that came in as
+  text. (#1235)
+
+- **Appending a file with blank or repeated column headings no longer stores answers under another
+  question.** The first blank column went into the dataset's last variable without a name, and the first
+  of two columns with one heading into the last variable of that name. A blank heading now matches
+  nothing, and the page lists it; repeated ones are matched in order. (#2107)
+
+- **A SurveyMonkey Excel file keeps all of its last question's columns.** Only the first was imported.
+  (#2108)
+
+- **An Excel column with no heading is imported.** If it was the last one, its answers were left out
+  without a word. A note typed beside your table now arrives as a column too: to leave it out, tick the
+  box of the row without a name under *Skip Columns*. (#2110, #2119)
+
+- **Importing chosen columns of an Excel file keeps every record.** For a file too large to import whole,
+  you choose its columns. The records at the end that were blank in all of those columns were left out
+  without a word: 60 of 100, where the first step said 100. A rate over all records was then too high.
+  (#2181)
+
+- **An Excel file with a chart on a tab of its own can be imported.** If the chart was the first tab,
+  nothing in the file could be. The list of worksheets no longer offers a chart. (#2182)
+
+- **Picking another worksheet starts from all of its columns.** If you had chosen columns for a very
+  large worksheet, the next one was imported with that choice, so the types landed on the wrong
+  columns. (#2109)
+
+- **Value labels stay with their variable when you change your choice of columns.** In a file too large to
+  import whole, labels you had typed for one variable could be stored on another once you went back and
+  chose other columns, and the records could be linked by another ID column. (#2228)
+
+- **Going back a step in a dataset import keeps what you chose.** The types you had set returned to the
+  suggested ones, and a column you had left out was imported after all. In a file too large to import
+  whole, the types and the columns you left out still start again. (#2222)
+
+- **A text document saved as Windows text keeps its quotation marks and dashes.** They came in as
+  characters you could not see. (#1233)
+
+- **Text documents you have already imported get theirs back.** The app corrects them the first time it
+  starts, with their quotes on a Canvas, and does the same for an older backup or project file you open.
+  An ellipsis at the end of a paragraph does not come back: import the file again if you need it. Notes
+  and memos you pasted the text into are not changed. (#2104)
+
+- **Search does what you type.** `text:` and `canvas:` before a word searched for those letters instead
+  of that kind. Leaving two kinds out, as in *training -memos -notes*, left out only the first. In a
+  small window, the box you type in stood above the window's top edge. A long *Show all* list now says
+  when it holds only the first results. (#2102, #1194)
+- **Renaming a participant keeps what you typed until it is saved.** If the ID belonged to someone who
+  withdrew and you chose *Cancel*, or another participant already had it, the box closed and your text
+  was lost. It now stays open. After a rename, the keyboard is back on *Edit* instead of at the top of
+  the page. (#1401)
+- **On the Quote Board, Enter presses the button you are on.** With the keyboard on a card's *Copy
+  quote* or *Remove quote*, Enter opened the quote's source instead. (#2097)
+- **You can put your quotes in order from the keyboard.** On the Quote Board in *Custom* order, Tab to a
+  card's handle, press Space, move the card with the arrow keys, and press Space again. In every other
+  order, a screen reader said that each button on a card was unavailable, though all of them worked. (#2269)
+- **On the Ratings page, a screen reader reads out the passage you are rating.** It named only the code
+  and its scale. (#2270)
+- **Buttons that repeat say which one they are.** To a screen reader, *Move up*, *Deactivate code* and *No
+  description* sounded alike on every row of the Codebook side panel, and so did *Remove from canvas* and
+  *Add tag* on everything on a Canvas. Each now names its code or its chart, quote or memo, and *Show
+  all* in Search says all of what. (#2271, #2268)
+- **Three things that needed a mouse work from the keyboard.** You can write a code's description in the
+  Codebook page's panel, open a code from the table under *Comparisons* or the *Summary Table*, and open
+  the right-click menu of the Codebook's tree with the menu key or Shift+F10. (#2272)
+- **After *Undo* or *Try again* in a message, the keyboard is back where it was.** If another message was
+  still showing, it went to the top of the page. When that one closed, the keyboard moved once more, away
+  from whatever you were typing in. (#2273)
+- **A description you are typing stays with its code.** In the Codebook page's panel, your words stayed in
+  the box when you chose another code, and *Save* wrote them over that code's description. Each code now
+  shows its own, and words you have not saved are there when you come back to their code, until you leave
+  the page. The rating-scale window also closes if *Back* takes you to another code. (#2274)
+- **The right-click menus of turns and clips fit a small window.** On a turn with a quoted phrase, and on
+  a clip, the last items, such as *Copy as Quote* and *Delete Clip*, were below the edge with no way to
+  scroll to them. The menus now scroll. (#2098, #2234)
+- **A name you replace, or a person you delete, is gone from every page at once.** The Quote Board
+  could show the old name, and a dataset's *Participant* column a person you had deleted, for up to a
+  minute. So could *Memos & Notes*, the passages of a code and a joint display, and every page that
+  names a conversation, document, observation or dataset you had renamed. (#2099, #2199)
+- **Undoing a split undoes only that split.** If you split two neighboring turns or paragraphs and then
+  pressed Ctrl+Z once, or chose *Rejoin* on either, both splits were undone. The codes and notes of one
+  moved onto the other, quotes made on its parts were deleted, and nothing said so. Now the other split
+  keeps its work. Undoing a split that you made across several turns also puts each turn's codes and
+  notes back on that turn; they went to the first one, and the notes of a split you made before this
+  update still do. *Rejoin* now stops, and says what to undo first, if another part has since been merged
+  or split again; it used to show the same words twice. (#2086)
+- **The *Unmerge* and *Rejoin* windows say what is kept and what is deleted.** Both said that your codes
+  would be lost, and *Rejoin*'s that your notes would. They are kept, but for notes made on a merged turn or
+  paragraph. Neither window said that quotes made on the merged one, or on the parts, are deleted, and that
+  a change to the text is lost. (#1370)
+- **A project with recordings exports in seconds.** Its file was sent in very small pieces: 12 MB took 22
+  seconds, and a project with several hundred MB could not be exported with its recordings at all, because
+  the app stops waiting after 15 minutes. The Excel and R exports are sent the new way too. (#2283)
+- **Overwriting a project from a file keeps its history.** If you had deleted a newer project before, such
+  as a copy made with *Duplicate*, the next start of the app could remove everything the project's *Audit
+  Trail* held from before that. A history already lost cannot be brought back. (#1475)
+- **A comparison no longer shows another chart's title.** One saved from *Relationships & Comparisons* also
+  took the title, subtitle and footnote of the *Descriptives* chart you had open before it. That page does
+  not show them, but a Canvas and its reports did. Comparisons already saved no longer show them either. (#2189)
+- **A chart on a Canvas keeps the settings you saved with it.** The Canvas, and what you exported from
+  it, dropped a *Descriptives* chart's sample sizes, log axis, line style and line overlay, a bar's or a
+  line's confidence intervals, the order of its variables and groups, short names, a variable group's
+  color and the colors you chose for a stacked bar's answers. A variable group saved with *Split by
+  variable* was drawn as one pooled figure. The Canvas now draws a Descriptives chart as the
+  Quantitative page does, and the tables in Markdown, HTML and Word follow the same order, names and
+  hidden answers, and show counts where the chart does. (#1967, #1442, #1439, #2033, #1489)
+
+- **A saved chart is the type you saw.** A chart saved with its default type could be drawn on a Canvas
+  as a different chart (often a table), and a chart whose chosen type stopped being available — a
+  *Stacked Bar*, then a grouping — was saved as that type although the page had switched to a
+  horizontal bar, so the Canvas, its Word export and the R script drew a stacked bar. A chart is now
+  saved as the type the page draws. Charts saved before with their default type are corrected too: see
+  the upgrade note. One saved as a type the page had stopped drawing keeps that type, because nothing
+  in the project says it is wrong; opening it from *Materials* and adding it again saves a corrected
+  copy, to put on the Canvas in the old one's place. (#1823)
+
+- **A saved chart opens as you saved it.** Opened from *Materials*, a chart showed the groups you had
+  hidden, and adding it again saved it without them. Opened while another chart was on screen, a
+  cross-tab could lose its second variable, and a chart grouped by a variable could lose the grouping and
+  draw everyone. And when its page was loaded again (a reload or Back in a browser, *Reload this page*
+  after a crash in the desktop app), the answers a share counts, hidden groups, titles, order and
+  formatting returned to their defaults, so other percentages could stand under the same name. They now
+  come back as saved, and so do a saved *Qualitative* analysis's title and formatting. (#2187, #2188,
+  #2227)
+
+- **The name the app gives a saved chart follows its dataset.** After you renamed a dataset, a chart
+  saved as *Mean · Pay records: Pay* kept the old name over axes that said the new one: on the
+  *Quantitative* page, on a Canvas and in its reports, and in the R script. The names of that page's
+  charts now change with the dataset, and with a variable you rename, in a Canvas's snapshots too.
+  A name you typed yourself stays. (#2248)
+
+- **An imported project no longer says that its charts have changed.** In a project you imported or
+  duplicated, almost every chart on a Canvas said *The figures have changed*, though nothing had. Now
+  a chart in the copy says so when its data change there, or when an update has changed how that kind of
+  chart is worked out. If the data behind a chart had changed in the original and you had not reviewed
+  it, the copy does not repeat that notice. Projects you imported before keep their notices
+  until you select *Mark as reviewed* on each. (#2068)
+
+- **A canvas or saved chart you leave for a week comes back as you left it.** A week after a chart was
+  last opened, the app cleared the calculations behind it, and made them again as if they were new. So
+  most quantitative charts on a Canvas said *The figures have changed* when nothing had, and a chart saved
+  in a *Custom* order lost that order, or put other variables in those places. Now the app clears only
+  the stored numbers and works them out again when you open the chart. An order that was already lost is
+  not restored, and a canvas whose calculations were already cleared shows the notice one last time;
+  select *Mark as reviewed* on each chart. (#2071, #2081)
+
+- **A saved chart can be renamed in the desktop app.** *Rename*, in its menu under *Materials*, did nothing
+  there, on the *Quantitative* and the *Qualitative* page alike, and said nothing. It now opens a window.
+  Leave the name empty to go back to the one the app gives. (#2282)
+
+- **Removing a joint display from a Canvas can be undone.** A message offers *Undo* for 20 seconds.
+  Before, one press deleted it with the quotes, fits and conclusions written in it, and nothing said
+  so. (#2075)
+
+- **Selecting a name in a list opens it.** On the datasets list nothing happened; on the projects,
+  conversations and documents lists the whole app loaded again. To rename, right-click and choose
+  *Rename*; double-clicking a dataset's name no longer does it. (#2074)
+
+- **Applying a category rule no longer promises that charts will use its groups.** They keep the
+  original answers. To chart or compare by the groups, use *Create as new variable*. (#2085)
+
+- **The Help panel opens the example project.** It sent you to the website for it. (#1868)
+
+- **A merge's Review step no longer counts a withdrawn person's memos.** A memo on the record of someone
+  who withdrew was counted among the memos the merge would add, though the merge leaves it out. A memo on
+  a saved chart or a Canvas is still counted, and still left out. (#1486)
+
+- **A chart exported from a Canvas is drawn in full.** If you exported while a chart in the same section
+  showed a notice, such as *The figures have changed*, the picture could catch a chart still being
+  drawn: a saturation curve whose line stopped partway, or bars shorter than their values. The numbers
+  printed were right. This affected HTML, PDF and Word. (#2082)
+
+- **A frozen codebook warns you wherever you add a code.** Only the Codebook page and the codebook
+  side panel did. On the coding pages, in the *Add code* list on a passage, and when importing a
+  codebook, a code was added to a frozen codebook without a word. (#1213)
+
+- **Holding Ctrl (⌘ on a Mac) adds to the code you had selected.** On the Codebook page, selecting one
+  code and then a second with Ctrl showed both as selected, but only the second counted, so *Merge*
+  was not offered. From the keyboard, Ctrl+Space now adds the code you are on. (#1524)
+
+- **Merging an older copy follows the codes you have merged since.** If you merged *Faith* into *Trust* and
+  a colleague's copy still had both, their *Faith* codings landed on the inactive *Faith*, where nothing
+  counts them. They now go to *Trust*, and the merge report counts *Faith* under *Codes folded in*. If you
+  merged *Faith* before you imported the project here, the app does not know of it. Codings an earlier merge
+  left on an inactive code stay there; reactivate the code and merge it again to move them. (#2176)
+
+- **An ID typed over a speaker's name replaces it.** The project kept the name from the
+  transcript file beside the ID, and an exported project file carried it. The app now keeps only
+  what you typed, and *Map Speakers* says so, and that names spoken in the text stay. See the
+  upgrade note for projects and files made earlier. (#2052)
+
+- **An ID typed over a name stays when you go back a step in an import.** With several transcripts, going
+  back from *Map Speakers* and on again put the real names back in every file but the first. Their panels
+  were closed, so nothing showed it, and the import stored the names. Going back to the first step did it
+  to the first file too, or to the only one. See the upgrade notes for what to check. (#2222)
+
+- **The Excel export's *Audit Trail* no longer shows a name you replaced with an ID.** Adding or
+  editing a participant, or changing a speaker's role, wrote the person's name in the project's
+  activity log. The log now says which details changed, not what a name was. (#2091)
+
+- **The *Audit Trail* says what you edited, not the words.** When you took a name out of a line, an
+  answer or a clip's label, the sheet showed the old wording beside the new. It now says that the
+  text was edited, by whom and when. The name of a source or a recording's file is shown only while
+  it is still in use, or in the entry that says the source was deleted. An entry that leaves
+  something out says so. (#2093)
+
+- **A memo or note you delete is gone from the *Audit Trail* too.** Every edit put its whole text in
+  the project's activity log, where it stayed after you deleted the memo for good. The log now says
+  which memo or note was changed, and nothing it said. (#2094)
+
+- **The *Audit Trail* says when an observation was edited.** Renaming one, or changing its
+  description, left no entry. The entry gives the new name, or says that the description changed.
+  (#2105)
+
+- **Changing a person's name reaches the turns they share.** After two people's turns were
+  joined, the joined speaker (*Maria & Sam*) kept the old name in the transcript, in search and
+  in every export when Maria's name was changed on the Participants page. (#1376)
+
+- **Changing a person's ID changes it in the participant table too.** Their record kept the old
+  ID, in the Data view and in every export, until somebody refreshed the table. (#2055)
+
+- **A joined speaker that no turn uses is removed.** Separating joined turns left *Maria & Sam* in
+  the list of speakers a turn can be given to, and in the project file. It now goes the next time
+  you open the app. (#2057)
+
+- **A withdrawal no longer renames other people.** If you had joined two people's turns and then
+  set the joined turn to another speaker, removing one of the two renamed that speaker on every
+  turn of theirs: all of Kai's turns, or the interviewer's, read *Withdrawn participant 1 & Sam*.
+  Their words stayed as they were. A project where this happened still shows the wrong name. For
+  a participant, change their name on the Participants page and change it back. If that does not help,
+  or for an interviewer, whom the app cannot rename, the backup made before the withdrawal has the name.
+  (#2056, #2058)
+
+- **A transcript without speaker names is divided into turns.** A `.vtt` or `.srt` file that names
+  nobody became one long turn, and one of about two hours or more could be refused with a sentence about
+  quotation marks. Now a question starts a turn, and what follows it starts another; questions in a row
+  stay together. Other speech is divided where a sentence ends, once a turn has about 60 words or after a
+  silence of two seconds, and each turn keeps its own start time. The import page says how many turns
+  there are. All of them are by *Speaker 1* until you change them, and some may still hold two people.
+  Conversations you have already imported do not change. (#1234)
+
+- **Words before a colon are not taken for a name.** *"So basically: we went home."* made a speaker
+  called *So basically* and took those words out of the text. Now they count as a name only in a file
+  that starts most lines with one, as Zoom's do. Otherwise the words stay in the text, and the import
+  page lists them so that you can tick the ones that are names. An observation's clips keep the words
+  too. (#1234)
+
+- **Subtitles whose times have no milliseconds are imported.** In a `.vtt` or `.srt` file, a line
+  timed `00:01:05 --> 00:01:08` was left out without a word, for a conversation and for an
+  observation's clips. A line whose times still cannot be read is now counted in the import's
+  warnings, and a file made only of such lines is told so. (#1234)
+
+- **A key pressed in an open menu, panel or window no longer codes the passage behind it.** On a coding
+  page with a passage selected, a digit or a shortcut letter went on to the page when the keyboard was
+  on a button, a tick box or a menu item, not in a text box: `0` applied a code to the passage. It
+  happened in the *Speaker* filter, a code's color and *Options*, a passage's *Add code* list, the
+  keyboard shortcuts, the right-click menus, the top bar's menus and *Help*, the *Create code* and
+  *Create note* boxes, the scratchpad, and the *Codebook* and *Memos* side panels. A plain key now
+  stays in what is open. Escape still closes it, and Ctrl+Z still undoes. (#2016, #2042, #2223)
+
+- **The scratchpad keeps everything you type.** *Quick jot* kept only the first character of a
+  thought: after it, the cursor went back to the top bar's *Jot a thought* button, so the rest
+  was lost, and on a coding page with a passage selected a digit typed next applied or removed a
+  code on that passage. The whole thought now stays in the box, and the cursor with it. (#2046)
+
+- **A comparison by two groupings is named for both.** Compared by *School* with a *Secondary
+  Grouping* of *Teacher_ID*, the result was titled *Group Comparison: School*, and its pictures and
+  CSV were named for *School* alone, though every group named both. They now say *School ×
+  Teacher_ID*. (#2041)
+
+- **A result says when the participant table it uses is out of date.** After more coding, a
+  comparison, correlation, chart or cross-tab that used a rating score showed the numbers from the
+  table's last refresh, and only the Data view said it was out of date. Each of these, and a
+  qualitative comparison grouped by such a variable, now says so above the result, with a button that
+  refreshes the table. A Canvas, an exported picture and the exported files do not say it yet, so
+  refresh before you export. (#2036, #2039)
+
+- **A project file keeps every person it names, not only the people who coded.** A chart saved
+  while blind mode was on, a joint display's meta-inference and a display's drift check all
+  name a person. In an exported, duplicated or imported copy, a person who had applied no code
+  was lost: the meta-inference said *"A coder not on this install"*, the drift check stopped
+  warning, and a chart filtered to that person showed every coder's coding instead. A merge
+  still brings in only codings and marks, so it adds no one else. When you import a copy,
+  *Which of these people is you?* lists these people too, so someone who applied no code can
+  choose themselves rather than arrive as a second person. Copies made by an earlier version
+  are not repaired. (#2037)
+
+- **A grouped chart's *Chart N* counts everyone it draws.** It printed the size of its largest group:
+  a chart of 120 students by gender said *N = 59*, with a footnote saying, wrongly, that some had no
+  value. A histogram with a *Group by* could count only the people in no group. Exported pictures
+  carried the same number, so check any you have used. In a Canvas's exported files, the *N* column of a
+  dumbbell chart's table had the first group's size, and is right too. There, the notice *The figures
+  have changed* could quote the number of people in no group; it now quotes the chart's own. A chart of a
+  variable group now says how many records its values came from. (#2032, #1440, #1441)
+
+- **A grouped chart with nobody in a group is no longer drawn for everyone.** When no record had an
+  answer to group by, the chart showed everyone's numbers as if it were ungrouped, or an empty axis,
+  and said nothing. It now says why there is nothing to draw, on a Canvas and in its files too. When
+  everyone was in one group, the bar had the variable's name; it now has the group's. (#2030)
+
+- **A Word export gives the reason a chart is missing.** It printed *Chart data unavailable* where the
+  Markdown, HTML and PDF files gave one, such as a grouping hidden while blind mode is on. A correlation
+  or scatter matrix, which a Canvas can't draw, still prints the old words. (#1637, #2069)
+
+- **Adding a second *Group by* with the keyboard keeps your place.** The *Add dimension* button disappeared
+  as it was pressed, and the next Tab started again from the top of the page. The same happened when the second
+  grouping was set back to *None*. (#2026)
+
+- **A grouping that does not fit a new selection is no longer dropped without a word.** Charting a
+  variable group that covers two datasets removed a grouping by one dataset's own variable in
+  silence, and the line that should have said so could vanish at once. (#2026)
+
+- **While colleagues' work is hidden, a chart made only from it says so.** A saved chart of rating scores
+  opened as *No computed results yet*, with a button that changed nothing, or as an empty frame on a
+  Canvas, which could also claim that its figures had changed. (#1615)
+
+- **A chart of two surveys grouped by a category they share now draws both.** For a variable group
+  covering two datasets, *Group by* also lists categories such as a school
+  that each dataset holds. Unless the second dataset's was marked as a demographic, only the first
+  dataset's records were drawn, with no word about the rest: 20 of 40, say. Charts saved with the fault are
+  marked out of date when you open this version, and are worked out again when you next look at them; on
+  a Canvas they say once that their figures have changed. (#2029)
+
+- **A variable is no longer compared by itself.** Ticking the box beside a dataset's name, which selects
+  all its variables, could compare a variable across its own groups. With *Use non-parametric test* on, it
+  got a tiny p-value and stars that meant nothing. It is now left out, in the R script too, and the page
+  says why. (#2027)
+
+- **A group whose name has a comma can be left out of a comparison.** Ticking a group such as
+  *Lee, A* under *Exclude Groups* did nothing: the box would not stay ticked and the group stayed
+  in. A chart's *Exclude values* had the same fault with an answer such as *Yes, always*. The comparison's
+  CSV now puts semicolons between the groups you left out, where it had commas. (#2023, #2197)
+
+- **A correlation's p-values are now the same on screen, in the CSV and in the R script.** The
+  script could leave out a Bonferroni correction you had ticked, or apply one you had not chosen,
+  depending on whether the project also held a saved reliability test. It now prints one table for
+  each saved correlation, with each pair's own p-value and the adjusted one, and names the method.
+  The CSV has a section for each, where one headed *p values* held either. The page no longer
+  prints an *adjusted α* beside p-values that were already adjusted. For Spearman correlations
+  with no tied values, the script now uses the app's method; R's own default gave another p-value.
+  A category with no numbers behind it, such as a school's name, is no longer correlated by the
+  script, which used the alphabetical position of each name; the app always left it out. (#2018)
+
+- **One pair of variables that cannot be correlated no longer stops the rest.** If two variables
+  shared fewer than three records, or one of them held a single value, exporting the correlation
+  CSV failed; with fewer than three shared records the R script could also stop there, leaving
+  out everything after it. Both now leave that pair blank and say why. (#2018)
+
+- **The participant table now says it is out of date after changes that moved it in silence.** Merging or
+  splitting passages, giving a turn to another speaker, deleting a conversation, a linked document, a
+  dataset, a record or a participant, importing a conversation, linking a record to a person in the Data view, adding a participant, and merging a colleague's copy
+  all left the table reading as before, with no warning. *Refresh* always gave the right numbers.
+  (#1629, #2165)
+
+- **The rating scale closes when you choose another passage.** It stayed
+  open, and the next number went to the passage before without a word. When a recording that is playing
+  moves on by itself, the scale stays and says which passage it is for. (#2221)
+
+- **After right-click › *Rate “…”*, the number you type is the rating.** It applied the code with that
+  number instead. The same happened after *Apply Code* with a code that has a scale. (#2224)
+
+- ***Edit Text* in a paragraph's right-click menu and *Rename Label* in a clip's work.** The first opened
+  the text and shut it again at once; the second opened the label, but typing went nowhere. (#2257)
+
+- **Typing 10 on a rating scale rates 10.** The scale saved the 1 as you typed it, and the 0 rated the
+  next passage, or applied a code. It now waits: press Enter for 1, or go on typing. Typing -1 saved 1,
+  and typing 50 on a scale by tens saved 0; both are right now. On a scale by halves, choose 2.5 with the
+  mouse or the arrow keys: typing it still saves 2, and the 5 goes to the next passage. (#2168, #2213)
+
+- **Pressing Enter in an empty rating box no longer saves 0.** A scale with more than 21 points, such as
+  0 to 100, has a box instead of buttons. (#2167)
+
+- **A grouped qualitative bar chart says what it is grouped by,** and how many segments and answers are in
+  no group, on the page, on a Canvas and in its exports. Its *Chart N* counted every coded segment, those
+  left out included; it now counts the ones drawn. With nothing in a group it drew everybody's bars; it
+  now says why there is nothing to draw. The table a Canvas exports with the chart held each source's
+  counts, and now holds the groups. (#2169)
+
+- **If you have quoted a figure from the exported R script, export it again.** It could print or draw
+  another figure than the app, or stop part-way. The next six entries say where: answers and averages,
+  group comparisons, charts that stopped it, single charts, grouped charts, and IDs. Its correlations
+  are above, under *A correlation's p-values are now the same*.
+
+- **The R script's shares, averages and tables agree with the app.** For a yes/no, rating or number
+  variable the data file holds a number, and the script looked for the word: the share of *Yes* read 0%
+  where the app shows 60%, an answer you had left out of an average, such as *999.0*, stayed in it, and
+  a cross-tab printed 0 and 1 for *No* and *Yes*. Where the two differ, the file now has a second column
+  with the answers, at its end (*passed_answer* for *passed*), and the script reads that one. An answer
+  of a category that begins with `=` or `@`, such as *@ana*, was missing from every table and group.
+  Under *Metric computation*, a variable group split by item printed one mean of everything (3.09, where
+  the app shows 3.03 and 3.15); a scale score kept the answers its chart leaves out (3.01, where the app
+  shows 2.56), and had no value if nobody had answered one of its items; and the mean of a category with
+  no numbers was worked out from the order of its labels, where the script now says it is not computed.
+  Two saved analyses of one variable that leave out different answers, or ask for the share above
+  different values, are now both there; the second had only its heading. (#2163, #2171, #1663, #2214)
+
+- **The R script's group comparisons now run the tests the app runs, and no others.** For the same
+  saved comparison it could do four things the app does not. A variable whose answers were all
+  alike stopped the script, so nothing after it ran, or was given a meaningless p-value. A
+  category with no numbers behind it, such as a school's name, was tested by the alphabetical
+  position of each name. A question that only two of three groups had been asked got an ANOVA
+  where the app runs a t-test. And a comparison by two variables was run by the first one only.
+  Each is now done as in the app, or left out and named. (#2022, #1550, #1191)
+
+- **A chart no longer stops the R script.** Nothing after it ran. It stopped at a chart of a variable
+  nobody answered; the script now draws the variables that have answers and names the others. It also
+  stopped at an average or proportion bar grouped by a variable, when the answers charted are words or
+  have labels, such as a rating from *Low* to *High*. (#2170, #2031)
+
+- **The R script's charts draw the app's numbers.** A proportion bar drew the variable's average under
+  the title *Mean* (9.75 where the app shows 33.3%). An average bar of a coded variable drew nothing. An
+  average bar, a heatmap and a line chart kept the answers the chart leaves out (a heatmap read 58%
+  where the app shows 100%). A line chart placed a category with no numbers, such as a school's name, by
+  the order of its labels. A bar of a variable group's mean, proportion or answers drew nothing, a
+  scale-score bar drew each item's average instead of the score, and a variable group was left out of a
+  heatmap, a stacked bar or a line chart without being named. *Chart N* printed the words `N =
+  nrow(data)`; an average or proportion bar had no subtitle, footnote or N, and an ungrouped one no
+  error bar; and a grouped average bar drew an error bar over two values, where the app draws none. Each
+  now draws what the app shows: a proportion in percent, a variable group split by item as a bar for
+  each item, and the app's own interval, which for a variable group counts each record once. A saved
+  proportion over one variable also matches answers as the app does, ignoring case and surrounding
+  spaces. A chart the script cannot draw says so in a comment. (#2043, #2047, #2048, #2049)
+
+- **The R script draws a grouped chart by its groups, or says it cannot.** A saved frequency bar,
+  heatmap or stacked bar grouped by a variable was plotted for everyone together under the grouped
+  chart's name. An average bar, line or dumbbell grouped by two variables was plotted by the first
+  alone, and an average bar or dumbbell also drew the records in no group. A grouped frequency or
+  average bar, line or dumbbell now draws the same groups as the app, in its order, with both
+  groupings, the chart's excluded answers left out and its hidden groups named. A grouped chart the
+  script has no grouped version of is not drawn, and a comment says so. A saved proportion by group, and
+  a variable group's frequencies by group, were printed for everyone together with no word; the script
+  now says so. A chart grouped by a variable you have since deleted was printed for everyone too; it is
+  skipped, with the reason. (#2031, #1178)
+
+- **The R script reads participant IDs as text.** R guessed what kind of value they were, so *1* and
+  *1.0* became the same person, and an ID of another shape, such as *P-7* among plain numbers, could
+  become blank. No number the script printed was affected, but your own lines joining on the IDs
+  could be. (#2025)
+
+### Security
+
+- **A project file cannot put a picture from elsewhere on your computer into a Word report.** The name
+  of a Canvas picture could be a path, in a file made to do harm. It is now only ever a picture of that
+  project. (#2194, #2209)
+
+- **A recording made to be slow no longer holds up the app.** A small project file could bring one that
+  added many seconds to every start, or kept the app from opening. The app now opens first and looks
+  for lengths afterwards, and gives up on a file no recording looks like. (#2195)
+
+- **A subtitle file made to do harm no longer freezes the app.** Choosing a `.vtt` or `.srt` file of 200 KB
+  made for it stopped the app for about half a minute, and a larger one for much longer. No ordinary file
+  does this, and files are read as before. (#2196)
+
+- **Updated a small library the charts depend on** (es-toolkit 1.54.0). A published advisory
+  names the version in 1.9.0. The app does not use the faulty function, so it was not exposed.
+  No change in how charts look or behave. (#2101)
+
+- **An MP3 with a very large number of tags no longer holds up the app when you attach it.** A file
+  of 1.4 MB made to do this kept the app busy for more than 50 seconds. It now takes less than one.
+  (#2262)
+
+- **Moved the desktop app to Electron 44.13.3** (from 44.12.1). It carries most of the security fixes
+  of Chrome's 8 and 15 December updates, none of them reported as exploited, and fixes two memory
+  faults in how MP4 and MOV files are read. No change in how the app behaves. (#2264)
+
+- **Updated the library that reads the app's update information** (js-yaml 4.3.3). A published
+  advisory names the version in 1.9.0. The app reads that information only from its own release page,
+  so the risk was low. (#2263)
+
 ## [1.9.0] - 2026-12-14
 
 ### Upgrade notes
@@ -5413,7 +6351,8 @@ plus a Linux AppImage, are attached to the release on the
 - At-rest database encryption (SQLCipher) and a layered backup system in packaged
   desktop builds.
 
-[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/gfchavez28/mixedmeasures/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/gfchavez28/mixedmeasures/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/gfchavez28/mixedmeasures/compare/v1.7.0...v1.8.0

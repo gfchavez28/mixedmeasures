@@ -28,22 +28,22 @@ function mount(options: typeof OPTIONS, withheldCount?: number) {
 
 describe('#1615 D287 — the Filters panel says what it left out while blind', () => {
   it('says the decided words, singular and plural, and nothing for none', () => {
-    expect(withheldRatingFiltersNotice(1)).toBe('1 variable worked out from participant scores is hidden while blind.')
-    expect(withheldRatingFiltersNotice(3)).toBe('3 variables worked out from participant scores are hidden while blind.')
+    expect(withheldRatingFiltersNotice(1)).toBe('1 variable worked out from coding is hidden while blind.')
+    expect(withheldRatingFiltersNotice(3)).toBe('3 variables worked out from coding are hidden while blind.')
     expect(withheldRatingFiltersNotice(0)).toBeNull()
   })
 
   it('shows the line beside the remaining filters', () => {
     mount(OPTIONS, 2)
     expect(screen.getByTestId('participant-filter-withheld')).toHaveTextContent(
-      '2 variables worked out from participant scores are hidden while blind.')
+      '2 variables worked out from coding are hidden while blind.')
     expect(screen.getByRole('button', { name: 'Site' })).toBeInTheDocument()
   })
 
   it('still says it when every subtype was left out (the panel used to render nothing)', () => {
     mount([], 1)
     expect(screen.getByTestId('participant-filter-withheld')).toHaveTextContent(
-      '1 variable worked out from participant scores is hidden while blind.')
+      '1 variable worked out from coding is hidden while blind.')
   })
 
   it('not blind: no line, and an empty panel still renders nothing', () => {

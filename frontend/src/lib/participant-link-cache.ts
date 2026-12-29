@@ -1,9 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query'
+import { invalidateResultsByPerson } from '@/lib/dataset-cache'
 
 /**
  * Everything a change to a participant link can move (#1054 review §4 #5) — ONE
  * set, for every door that links or unlinks: a dataset record's link, a
- * document's subject, and the speakers a conversation import links (#1152).
+ * document's subject, the speakers a conversation import links (#1152), and a
+ * participant's delete, which unlinks all three at once (row 63).
  *
  * The doors had grown one invalidation set each, and they disagreed: none
  * refreshed the record picker (`['linkable-rows', …]`), so after a link the
@@ -36,6 +38,13 @@ export function invalidateAfterParticipantLinkChange(
   // document-subject door refreshed it by hand for exactly this reason, and
   // routing that door through here must not lose it.
   queryClient.invalidateQueries({ queryKey: ['qual-source-frequencies', projectId] })
+  // Row 63 — whose words a link makes theirs: one person's codes, and everybody's counts.
+  queryClient.invalidateQueries({ queryKey: ['participant-codes', projectId] })
+  queryClient.invalidateQueries({ queryKey: ['participant-code-counts', projectId] })
+  // …and the two lists whose names open a person's page (D422): a turn's speaker, a quote's.
+  queryClient.invalidateQueries({ queryKey: ['speakers', projectId] })
+  queryClient.invalidateQueries({ queryKey: ['excerpts-quoted', projectId] })
+  invalidateResultsByPerson(queryClient, projectId)
   // Every dataset read: the grid's participant column, the record lists.
   queryClient.invalidateQueries({
     predicate: (q) => typeof q.queryKey[0] === 'string' && q.queryKey[0].startsWith('dataset'),

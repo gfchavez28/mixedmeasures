@@ -11,7 +11,8 @@ from ..models.code_category import CodeCategory
 from ..models.document import Document
 from ..models.canvas import Canvas
 from ..models.materials import MaterialCollection, Material
-from ..models.memo import MEMO_ENTITY_TYPES, Memo
+from ..models.memo import MEMO_ENTITY_TYPES, PARTICIPANT_MEMO, Memo
+from ..models.participant import Participant
 from ..models.dataset import Dataset, DatasetColumn, DatasetRow
 from ..schemas.memo import (
     MemoCreate,
@@ -21,6 +22,7 @@ from ..schemas.memo import (
 )
 from ..auth import get_current_user
 from ..services.audit import log_action
+from ..services.participant_memos import logged_details, subject_names
 from .helpers import _get_project_or_404
 
 router = APIRouter(tags=["memos"])
@@ -68,6 +70,8 @@ _MEMO_ENTITY_CHECKS = {
         db, Dataset.id, Dataset.id == eid, Dataset.project_id == pid),
     "canvas": lambda db, pid, eid: _in_project(
         db, Canvas.id, Canvas.id == eid, Canvas.project_id == pid),
+    "participant": lambda db, pid, eid: _in_project(
+        db, Participant.id, Participant.id == eid, Participant.project_id == pid),
     # Joined: these hang off the project through a parent.
     "dataset_row": lambda db, pid, eid: db.query(DatasetRow.id).join(Dataset).filter(
         DatasetRow.id == eid, Dataset.project_id == pid).first() is not None,
@@ -122,9 +126,10 @@ def _validate_memo_entity(
         )
 
 
-def memo_to_response(memo: Memo) -> MemoResponse:
-    """Convert Memo model to response."""
+def memo_to_response(memo: Memo, names: dict[int, str] | None = None) -> MemoResponse:
+    """Convert Memo model to response. ``names`` is `participant_memos.subject_names`."""
     return MemoResponse(
+        entity_name=(names or {}).get(memo.entity_id) if memo.entity_type == PARTICIPANT_MEMO else None,
         id=memo.id,
         project_id=memo.project_id,
         numeric_id=memo.numeric_id,
@@ -162,9 +167,10 @@ async def list_memos(
         query = query.filter(Memo.entity_id == entity_id)
 
     memos = query.order_by(Memo.updated_at.desc()).all()
+    names = subject_names(db, memos)
 
     return MemoListResponse(
-        memos=[memo_to_response(m) for m in memos],
+        memos=[memo_to_response(m, names) for m in memos],
         total=len(memos)
     )
 
@@ -206,15 +212,15 @@ async def create_memo(
         entity_id=memo.id,
         user_id=user.id,
         project_id=project_id,
-        details={
+        details=logged_details(memo, {
             "entity_type": memo.entity_type,
             "entity_id": memo.entity_id,
             "title": memo.title
-        }
+        })
     )
     db.commit()
 
-    return memo_to_response(memo)
+    return memo_to_response(memo, subject_names(db, [memo]))
 
 
 @router.get("/api/projects/{project_id}/memos/{memo_id}", response_model=MemoResponse)
@@ -230,7 +236,7 @@ async def get_memo(
     if not memo:
         raise HTTPException(status_code=404, detail="Memo not found")
 
-    return memo_to_response(memo)
+    return memo_to_response(memo, subject_names(db, [memo]))
 
 
 @router.patch("/api/projects/{project_id}/memos/{memo_id}", response_model=MemoResponse)
@@ -258,12 +264,12 @@ async def update_memo(
         entity_id=memo.id,
         user_id=user.id,
         project_id=project_id,
-        details=update_data
+        details=logged_details(memo, update_data)
     )
     db.commit()
     db.refresh(memo)
 
-    return memo_to_response(memo)
+    return memo_to_response(memo, subject_names(db, [memo]))
 
 
 @router.delete("/api/projects/{project_id}/memos/{memo_id}")

@@ -4,12 +4,18 @@
  * On `9dd1cd1b` the header said "n=60" (segments), the stars read the RAW p, and the
  * note said "Test: Chi-square test." whether or not a test ran (the 10-26 rider).
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
 import { cleanup, render, screen } from '@testing-library/react'
+import QualComparisonBar from './QualComparisonBar'
 import QualComparisonTable from './QualComparisonTable'
 import type { DemographicComparisonResponse } from '@/lib/api'
-import { COMPARISON_RESTRAINT_SENTENCE } from '@/lib/comparison-basis'
+
+// The bar chart reads the theme for its colours.
+vi.mock('@/lib/theme-context', async (orig) => {
+  const { CHART_COLORS } = await import('@/lib/chart-data')
+  return { ...(await orig<typeof import('@/lib/theme-context')>()), useChartColors: () => CHART_COLORS }
+})
 
 afterEach(cleanup)
 
@@ -41,7 +47,7 @@ function payload(): DemographicComparisonResponse {
                 significant: false, effect_size: null, effect_size_label: null,
                 min_attainable_p: 1, can_reach_significance: false } },
     ],
-    basis: { unit: 'participant', correction: 'holm', family_size: 3, family_reachable: 2,
+    basis: { unit: 'participant', correction: 'holm', family_size: 3, family_shown: 3, grouping_codes: [], family_reachable: 2,
              tarone_family_size: 2, alpha: 0.05, tested_groups: ['Board', 'Staff'], test_omitted_reason: null },
     scope: { conversations: 1, documents: 0, text_columns: 0, observations_left_out: 0,
              unassigned_passages: 0, participants_without_group: 0, no_coding_scope: 'every' },
@@ -62,7 +68,7 @@ function threeGroups(statistic: number | null): DemographicComparisonResponse {
               significant: false, effect_size: 0.55, effect_size_label: 'cramers_v',
               min_attainable_p: 0.004, can_reach_significance: true },
     }],
-    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_reachable: 1,
+    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_shown: 1, grouping_codes: [], family_reachable: 1,
              tarone_family_size: 1, alpha: 0.05, tested_groups: ['Board', 'Staff', 'Volunteer'],
              test_omitted_reason: null },
     scope: { conversations: 1, documents: 0, text_columns: 0, observations_left_out: 0,
@@ -92,6 +98,17 @@ describe('QualComparisonTable — the stated basis (#1323)', () => {
     expect(cellsOf('Strong')[8].textContent).toBe('***')
   })
 
+  it('names the code the groups are made of, with rows and without (#1607)', () => {
+    const data = payload()
+    const grouped = { ...data, basis: { ...data.basis!, grouping_codes: ['Trust'] } }
+    const empty = { ...grouped, codes: [] }
+    for (const view of [grouped, empty].flatMap(d => [<QualComparisonTable data={d} />, <QualComparisonBar data={d} />])) {
+      const { container, unmount } = render(view)
+      expect(container).toHaveTextContent('“Trust” is left out because its coding forms these groups.')
+      unmount()
+    }
+  })
+
   it('marks a code that cannot reach significance at these group sizes', () => {
     render(<QualComparisonTable data={payload()} />)
     expect(cellsOf('Rare')[8].textContent).toMatch(/can’t reach/)
@@ -105,9 +122,9 @@ describe('QualComparisonTable — the stated basis (#1323)', () => {
     expect(screen.queryByText(/Chi-square/)).not.toBeInTheDocument()
   })
 
-  it('says the tests are exploratory (D13)', () => {
+  it('gives no advice on how to read a star (session E removed D13\'s sentence)', () => {
     render(<QualComparisonTable data={payload()} />)
-    expect(screen.getByText(new RegExp(COMPARISON_RESTRAINT_SENTENCE.slice(0, 40)))).toBeInTheDocument()
+    expect(screen.queryByText(/exploratory|not evidence that the groups/)).not.toBeInTheDocument()
   })
 })
 
@@ -158,5 +175,18 @@ describe('QualComparisonTable — three groups take an exact test with no χ² (
     expect(screen.getByRole('columnheader', { name: 'χ²' })).toBeInTheDocument()
     expect(cellsOf('X')).toHaveLength(12)
     expect(cellsOf('X')[8].textContent).toBe('4.20')
+  })
+})
+
+describe('#1607 session E — the code comparison prints the visit inside the component', () => {
+  const LINE = 'In this visit you have compared the codes by 2 groupings: Role; School (shown here).'
+  it.each([['table'], ['bar']] as const)('%s: the line when given, nothing when not', kind => {
+    const { unmount } = render(kind === 'table'
+      ? <QualComparisonTable data={payload()} triedLine={LINE} />
+      : <QualComparisonBar data={payload()} triedLine={LINE} />)
+    expect(screen.getByTestId('groupings-tried').textContent).toBe(LINE)
+    unmount()
+    render(kind === 'table' ? <QualComparisonTable data={payload()} /> : <QualComparisonBar data={payload()} />)
+    expect(screen.queryByTestId('groupings-tried')).toBeNull()
   })
 })

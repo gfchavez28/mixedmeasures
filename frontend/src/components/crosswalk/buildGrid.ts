@@ -274,9 +274,10 @@ export function buildGrid({
   }
 
   // The `equivalenceGroups` argument is currently consumed only for
-  // empty-EG label fallback inside `buildEgRow`. Path A's auto-dissolve
-  // means orphan EGs cannot exist, so this list parallels what's already
-  // referenced by domain members in normal operation.
+  // empty-EG label fallback inside `buildEgRow`. An EG that no bracket shows
+  // is ordinary, not impossible (#2129): deleting a variable group keeps the
+  // links of its variables, and an imported file may bring such links. Its
+  // columns are in Unassigned.
   void equivalenceGroups
 
   return { brackets }
@@ -284,27 +285,23 @@ export function buildGrid({
 
 // ─── Derived helpers consumed by other crosswalk components ────────────────
 
-/** Compute the list of truly-unassigned columns — the data source for the
- * UnassignedPanel.
+/** The data source for the UnassignedPanel: every column the grid does not draw.
  *
- * Excludes (a) columns linked to an equivalence group, AND (b) columns that
- * are domain members but render as synthetic single-cell rows (null EG +
- * domain membership). The synthetic-row case must be excluded because each
- * such column is already rendered as a cell-${columnId} draggable inside
- * its bracket. Including it in the panel too produces a second draggable
- * with the SAME drag ID, which dnd-kit resolves by picking the panel's
- * rect — anchoring the DragOverlay at the panel cell's position instead
- * of the bracket cell's, far from the cursor. (#334)
+ * Asked of the GRID, never of the column's own fields, so that each column is
+ * on the page exactly once:
+ *   - never twice. A column in both places registers one drag ID twice, and
+ *     dnd-kit anchors the DragOverlay at the panel's card, far from the
+ *     cursor (#334).
+ *   - never zero times. This left out every column with an equivalence link,
+ *     so the ones whose group had been deleted were on no screen (#2129).
  */
 export function computeUnassignedColumns(
   allColumns: ProjectColumnInfo[],
-  domainMemberColumnIds?: Set<number>,
+  columnIdsByDomain: Map<number, Set<number>>,
 ): ProjectColumnInfo[] {
-  return allColumns.filter(
-    col =>
-      col.equivalence_group_id == null &&
-      !(domainMemberColumnIds?.has(col.id) ?? false),
-  )
+  const drawn = new Set<number>()
+  for (const ids of columnIdsByDomain.values()) for (const id of ids) drawn.add(id)
+  return allColumns.filter(col => !drawn.has(col.id))
 }
 
 /** Compute the distinct active datasets in the project, ordered by the

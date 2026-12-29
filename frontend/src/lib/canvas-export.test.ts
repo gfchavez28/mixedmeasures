@@ -374,7 +374,7 @@ describe('fetchChartTables — qualitative embeds', () => {
           delta_ci: { lower: -0.0934, upper: 0.5918, level: 0.95, method: 'newcombe_hybrid_score' },
           test: null, test_omitted_reason: 'universal_code' },
       ],
-      basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_reachable: 1,
+      basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_shown: 1, grouping_codes: ['Workload'], family_reachable: 1,
                tarone_family_size: 1, alpha: 0.05, tested_groups: ['Staff', 'Board'], test_omitted_reason: null },
       scope: { conversations: 1, documents: 0, text_columns: 0, observations_left_out: 0,
                unassigned_passages: 0, participants_without_group: 0 },
@@ -392,9 +392,10 @@ describe('fetchChartTables — qualitative embeds', () => {
     // The method note the figure prints beneath itself rides under the table (session B):
     // the Markdown export has no image to carry it.
     const after = md.split('\n').slice(-1)[0]
-    expect(after).toMatch(/^Each participant counts once/)
+    // #1607: the code the groups are made of comes first, as it stands above the figure's rows.
+    expect(after).toMatch(/^“Workload” is left out because its coding forms these groups\. Each participant counts once/)
     expect(after).toContain('not adjusted for the number of codes')
-    expect(tables.get(1)!.html).toMatch(/<\/table>\n<p>Each participant counts once/)
+    expect(tables.get(1)!.html).toMatch(/<\/table>\n<p>“Workload” is left out .* Each participant counts once/)
   })
 
   it('emits nothing for a comparison with no grouping variable', async () => {
@@ -636,11 +637,11 @@ describe('#817 — a comparison exports the comparison', () => {
           { group: 'Under 45', n: 120, mean: 2.31 },
           { group: '45 and over', n: 98, mean: 1.88 },
         ],
-        test: { test_type: 'one_way_anova', statistic: 690.88, df: 1, df2: 216, p: 0.0001,
+        test: { test_type: 'one_way_anova', statistic: 690.88, df: 1, df2: 216, p: 0.0001, p_adjusted: 0.0001,
                 effect_size: 0.06, effect_size_type: 'eta_squared' },
         test_omitted_reason: null,
       }],
-      bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+      correction: 'holm', family_size: 1, unavailable_reason: null,
     } as never)
   })
 
@@ -684,7 +685,7 @@ describe('#817 — a comparison exports the comparison', () => {
         group_stats: [{ group: 'A', n: 1, mean: 1 }],
         test: null, test_omitted_reason: 'insufficient_n',
       }],
-      bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+      correction: 'holm', family_size: 1, unavailable_reason: null,
     } as never)
     const tables = await fetchChartTables(themeWithChart(comparisonConfig), 4, LENS)
     expect(tables.get(1)?.md ?? '').toMatch(/Too few values/)
@@ -699,17 +700,17 @@ describe('#817 — a comparison exports the comparison', () => {
         label: 'x', full_label: 'Score', source_id: 1, source_type: 'column',
         group_stats: [{ group: 'A', n: 6, mean: 1 }, { group: 'B', n: 5, mean: 2 },
                       { group: 'C', n: 1, mean: 3 }],
-        test: { test_type: 'kruskal_wallis', statistic: 5.1, df: 2, p: 0.0781,
+        test: { test_type: 'kruskal_wallis', statistic: 5.1, df: 2, p: 0.0781, p_adjusted: 0.0781,
                 effect_size: 0.4, effect_size_type: 'epsilon_squared' },
         test_omitted_reason: null, untested_groups: ['C'],
       }, {
         label: 'y', full_label: 'Other', source_id: 2, source_type: 'column',
         group_stats: [{ group: 'A', n: 6, mean: 1 }, { group: 'B', n: 5, mean: 2 }],
-        test: { test_type: 'mann_whitney_u', statistic: 22, df: 18, p: 0.0355,
+        test: { test_type: 'mann_whitney_u', statistic: 22, df: 18, p: 0.0355, p_adjusted: 0.0355,
                 effect_size: 0.56, effect_size_type: 'rank_biserial_r', p_method: 'exact' },
         test_omitted_reason: null, untested_groups: [],
       }],
-      bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+      correction: 'holm', family_size: 1, unavailable_reason: null,
     } as never)
     const tables = await fetchChartTables(themeWithChart(comparisonConfig), 4, LENS)
     const md = tables.get(1)?.md ?? ''

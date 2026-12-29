@@ -585,6 +585,54 @@ describe('useCrosswalkDnD — existing branch regressions', () => {
     expect(m.removeColumnFromRowMutation.mutate).not.toHaveBeenCalled()
   })
 
+  // A linked card of the Unassigned panel (#2129): the variables of a deleted group keep their
+  // link, so "has a link" no longer means "came from a row".
+  describe('#2129 — a linked card of the panel', () => {
+    const allColumns = [
+      col({ id: 1, dataset_id: 10, equivalence_group_id: 200 }),
+      col({ id: 2, dataset_id: 11, equivalence_group_id: 200 }),
+      col({ id: 3, dataset_id: 10, equivalence_group_id: 100 }), // a row of group 50
+      col({ id: 4, dataset_id: 11, equivalence_group_id: 100 }), // drawn in that row, no member itself
+    ]
+    const drop = (from: number, over: string, ticked: number[] = []) => {
+      const m = { ...buildMockMutations(), bulkAssignMutation: { mutate: vi.fn() } }
+      const { result } = renderHook(() =>
+        useCrosswalkDnD({
+          activeDatasetIds: [10, 11],
+          allColumns,
+          mutations: asMutations(m),
+          handlerRefs: { current: {} },
+          domainByColumnId: new Map([[3, 50]]),
+          domainByEgId: new Map([[100, 50]]),
+          bracketDatasetsByDomainId: new Map([[50, new Set([10])]]),
+          selectedUnassignedColumnIds: new Set(ticked),
+        }),
+      )
+      act(() => result.current._handleDragEnd(buildEvent(makeCellDragId(from), over)))
+      return m
+    }
+    const called = (m: ReturnType<typeof drop>) =>
+      Object.entries(m).filter(([, x]) => x.mutate.mock.calls.length > 0).map(([name]) => name)
+
+    it('dropped back on the panel keeps its link', () => {
+      expect(called(drop(1, DRAWER_DROP_ID))).toEqual([])
+    })
+
+    it('a cell a row draws that is no member still leaves its row there', () => {
+      expect(called(drop(4, DRAWER_DROP_ID))).toEqual(['removeColumnFromRowMutation'])
+    })
+
+    it('does not swap places with a cell: it has none in a group', () => {
+      expect(called(drop(1, makeCellDragId(3)))).toEqual([])
+    })
+
+    it('a ticked pair joins as Add… adds it, both in one request', () => {
+      const m = drop(1, makeAddRowDropId(50), [2, 1])
+      expect(called(m)).toEqual(['bulkAssignMutation'])
+      expect(m.bulkAssignMutation.mutate.mock.calls[0][0]).toEqual({ domainId: 50, columnIds: [2, 1] })
+    })
+  })
+
   it('new-bracket-tile drop calls onNewBracketDrop with column ids', () => {
     const m = buildMockMutations()
     const onNewBracketDrop = vi.fn()

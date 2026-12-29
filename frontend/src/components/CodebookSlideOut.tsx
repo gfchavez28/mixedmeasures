@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback, type MouseEvent as ReactMouseEvent } from 'react'
-import { useFocusTrap } from '@/hooks/useFocusTrap'
+import { keepKeyInTrap, useFocusTrap } from '@/hooks/useFocusTrap'
 import { useListLoad } from '@/hooks/useListLoad'
 import { LoadState } from '@/components/LoadStatus'
 import { createPortal } from 'react-dom'
@@ -44,11 +44,13 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { toast } from 'sonner'
 import { findCodeByName } from '@/lib/code-name'
-import { type Code, type CodeCategory, codesApi, categoriesApi, projectsApi } from '@/lib/api'
+import { type Code, type CodeCategory, codesApi, categoriesApi } from '@/lib/api'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
 import FreezeCodebookButton from '@/components/codebook/FreezeCodebookButton'
-import CodebookFrozenWarningDialog from '@/components/codebook/CodebookFrozenWarningDialog'
-import { useFreezeGuard } from '@/hooks/useFreezeGuard'
+import DeleteCodeDialog from '@/components/codebook/DeleteCodeDialog'
+import RenameCodeDialog from '@/components/codebook/RenameCodeDialog'
+import { useCodebookGuard } from '@/lib/codebook-guard'
+import { offersDelete, offersRename, type CodeEdit } from '@/lib/code-edit-doors'
 import { getCodeColor } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -230,14 +232,12 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
   const codebookLoad = useListLoad(codesQuery, categoriesQuery)
   const codebookKnown = codebookLoad.status === 'ready'
 
-  // Track J · J3-1: warn before adding to a frozen codebook (soft lock). Shares the
-  // ['project'] cache with ProjectLayout + the FreezeCodebookButton.
-  const { data: project } = useQuery({
-    queryKey: ['project', projectId],
-    queryFn: () => projectsApi.get(projectId),
-  })
-  const { guard: guardCodebook, warnOpen, onProceed: onFreezeProceed, onCancel: onFreezeCancel } =
-    useFreezeGuard(!!project?.codebook_frozen_at)
+  // Track J · J3-1: warn before changing a frozen codebook (soft; `ProjectLayout` mounts it).
+  const guardCodebook = useCodebookGuard()
+  // One mount at the panel's level, for the reason `scaleCode` above gives.
+  const [codeEdit, setCodeEdit] = useState<{ kind: CodeEdit; code: Code } | null>(null)
+  const openCodeEdit = (kind: CodeEdit, code: Code) =>
+    guardCodebook(kind === 'rename' ? 'rename' : 'remove', () => setCodeEdit({ kind, code }))
 
   const codes = useMemo(() => codesData?.codes ?? [], [codesData?.codes])
   const categories = useMemo(() => categoriesData?.categories ?? [], [categoriesData?.categories])
@@ -714,7 +714,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
   const handleCreateCode = useCallback(() => {
     const trimmed = newCodeName.trim()
     if (!trimmed || !canCreateCode) return
-    guardCodebook(() => {
+    guardCodebook('add', () => {
       createCodeMut.mutate({
         name: trimmed,
         ...(newCodeCategoryId != null ? { category_id: newCodeCategoryId } : {}),
@@ -729,7 +729,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
     const trimmed = newCategoryName.trim()
     // #961 — the server does not refuse a duplicate category name either.
     if (!trimmed || !codebookKnown) return
-    guardCodebook(() => {
+    guardCodebook('add', () => {
       createCategoryMut.mutate({ name: trimmed, color: newCategoryColor })
       setNewCategoryName('')
       setNewCategoryColor(CATEGORY_COLORS[0])
@@ -826,7 +826,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
         {/* Code info */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="text-sm font-medium text-mm-text truncate">{code.name}</span>
+            <span className="text-sm font-medium text-mm-text truncate" title={code.name}>{code.name}</span>
             <MagnitudeScaleMarker scale={code.magnitude_scale} />
             <span className="text-xs text-mm-text-muted tabular-nums flex-shrink-0">
               ({code.usage_count})
@@ -873,6 +873,8 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
                 setEditingCodeDesc(code.id)
                 setEditingCodeDescValue(code.description || '')
               }}
+              // Every row has these, so each names its code after its own words (#2271 a).
+              aria-label={`${code.description || 'No description'}, ${code.name}`}
               title={code.description || 'Click to add description'}
             >
               {code.description || 'No description'}
@@ -882,6 +884,18 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
 
         {/* Actions */}
         <div className="flex items-center gap-0.5 flex-shrink-0 mt-0.5">
+          {offersRename(code) && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              onClick={() => openCodeEdit('rename', code)}
+              aria-label={`Rename ${code.name}`}
+              title="Rename code"
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+            </Button>
+          )}
           {/* #1946 (a): a scale can be declared where codes are defined, not only
               from a coding page's hover-revealed Options menu. The gate and the
               words: `lib/rating-scale-door.ts`. */}
@@ -906,7 +920,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
             size="icon"
             className="h-6 w-6"
             onClick={() => toggleCodeActive(code)}
-            aria-label={code.is_active ? 'Deactivate code' : 'Activate code'}
+            aria-label={`${code.is_active ? 'Deactivate' : 'Activate'} code ${code.name}`}
             title={code.is_active ? 'Deactivate' : 'Activate'}
           >
             {code.is_active ? (
@@ -915,6 +929,18 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
               <PowerOff className="h-3 w-3 text-mm-text-muted" />
             )}
           </Button>
+          {offersDelete(code, code.usage_count) && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              onClick={() => openCodeEdit('delete', code)}
+              aria-label={`Delete ${code.name}`}
+              title="Delete code"
+            >
+              <Trash2 className="h-3 w-3 text-red-600 dark:text-red-400" aria-hidden="true" />
+            </Button>
+          )}
 
           {/* Reorder (not for universal codes) */}
           {!isUniversal && (
@@ -925,7 +951,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
                 className="h-6 w-6"
                 onClick={() => moveCode(code, 'up')}
                 disabled={code.id === globalFirstId}
-                aria-label="Move up"
+                aria-label={`Move up, ${code.name}`}
                 title="Move up"
               >
                 <ArrowUp className="h-3 w-3" />
@@ -936,7 +962,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
                 className="h-6 w-6"
                 onClick={() => moveCode(code, 'down')}
                 disabled={code.id === globalLastId}
-                aria-label="Move down"
+                aria-label={`Move down, ${code.name}`}
                 title="Move down"
               >
                 <ArrowDown className="h-3 w-3" />
@@ -1089,7 +1115,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
                     className="h-6 w-6"
                     onClick={() => moveCategory(cat.id, 'up')}
                     disabled={isFirstCat}
-                    aria-label="Move category up"
+                    aria-label={`Move category up, ${cat.name}`}
                     title="Move category up"
                   >
                     <ArrowUp className="h-3 w-3" />
@@ -1100,7 +1126,7 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
                     className="h-6 w-6"
                     onClick={() => moveCategory(cat.id, 'down')}
                     disabled={isLastCat}
-                    aria-label="Move category down"
+                    aria-label={`Move category down, ${cat.name}`}
                     title="Move category down"
                   >
                     <ArrowDown className="h-3 w-3" />
@@ -1131,7 +1157,9 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
       <div
         ref={panelRef}
         role="complementary"
+        tabIndex={-1} // #2223: a click on the panel's own words keeps the keyboard in it
         aria-label="Codebook"
+        onKeyDown={keepKeyInTrap}
         className="fixed top-0 right-0 h-screen flex flex-col bg-mm-surface border-l border-mm-border-subtle shadow-xl"
         style={{
           width: cbWidth,
@@ -1180,11 +1208,12 @@ export default function CodebookSlideOut({ projectId, onClose, zIndex }: Codeboo
           </div>
         </div>
 
-        <CodebookFrozenWarningDialog
-          open={warnOpen}
-          onProceed={onFreezeProceed}
-          onCancel={onFreezeCancel}
-        />
+        {codeEdit?.kind === 'rename' && (
+          <RenameCodeDialog projectId={projectId} code={codeEdit.code} onClose={() => setCodeEdit(null)} />
+        )}
+        {codeEdit?.kind === 'delete' && (
+          <DeleteCodeDialog projectId={projectId} code={codeEdit.code} onClose={() => setCodeEdit(null)} />
+        )}
 
         {/* ---- Search ---- */}
         <div className="px-3 py-2 border-b border-mm-border-subtle flex-shrink-0">

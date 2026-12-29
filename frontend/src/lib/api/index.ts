@@ -70,12 +70,17 @@ export type {
   LinkableRowsPage,
   WithdrawalReport,
   WithdrawalOutcome,
+  PassageCounts,
+  ParticipantCodes,
+  ParticipantCodeCounts,
+  CodeGroupCounts,
 } from './participants'
 
 // Notes
 export { notesApi, allNotesApi } from './notes'
 export type {
   Note,
+  ListedNote,
   ObservationNote,
   AllNotesConvNote,
   AllNotesSpeaker,
@@ -109,6 +114,7 @@ export type {
   DatasetColumnSummary,
   DatasetColumnsResponse,
   DatasetPreviewResponse,
+  ExtraHeadingRows,
   OverlongRecord,
   OverlongRecords,
   DatasetColumnConfig,
@@ -134,6 +140,7 @@ export type {
   DatasetValueCell,
   DatasetDataRow,
   DatasetDataResponse,
+  DatasetFilterOffer,
   LinkParticipantResponse,
   BulkLinkResultItem,
   BulkLinkSkippedItem,
@@ -251,6 +258,8 @@ export type {
 // Comparisons
 export { comparisonsApi } from './comparisons'
 export type {
+  ComparableDataset,
+  ComparableDatasets,
   GroupStat,
   TestResult,
   ComparisonRow,
@@ -389,6 +398,9 @@ export type {
   ObservationSearchResult,
   TextSearchResult,
   CanvasSearchResult,
+  ParticipantSearchResult,
+  DatasetSearchResult,
+  VariableSearchResult,
   SearchResults,
   SearchResponse,
   SearchEntityType,
@@ -522,6 +534,23 @@ export type {
   JointDisplayCase,
   JointDisplayInactiveCode,
 } from './joint-display'
+
+// The audit-trail page (ROADMAP row 65)
+export { auditTrailApi, AUDIT_TRAIL_KINDS } from './audit-trail'
+export type {
+  AuditTrailFilters, AuditTrailKind, AuditTrailLine, AuditTrailPage, AuditTrailPerson, AuditTrailStart, TrailThing,
+} from './audit-trail'
+
+// The "fully coded" mark (#1629)
+export { codingMarksApi } from './coding-marks'
+export type { CodingMark, CodingMarkSource, CodingMarkSourceType, CodingMarksResponse } from './coding-marks'
+
+// Codes as participant variables (ROADMAP row 62)
+export { codeVariablesApi } from './code-variables'
+export type {
+  CodeVariableBasis, CodeVariableProgress, CodeVariablesChoice, CodeVariableSource,
+  CodeVariablesPreview, CodeVariablesSaved, CodeVariablesState,
+} from './code-variables'
 
 // Code sets (row 48) — a mutually exclusive group of codes read as one variable
 export { codeSetsApi } from './code-sets'

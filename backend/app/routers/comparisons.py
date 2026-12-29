@@ -2,7 +2,7 @@
 
 import csv
 import io
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -21,10 +21,23 @@ from .helpers import (
     sanitize_content_disposition,
 )
 from ..services.participant_scores import RATING_COLUMNS_WITHHELD_NOTE
+from ..services.participant_table_freshness import reads_out_of_date_table
+from ..services.people_grouping import left_out_note
 from ..services.rating_withholding import RatingWithholding, rating_withholding
+from ..services.comparable_scores import comparable_datasets
+from ..services.comparison_basis import CORRECTION_CSV_LABEL
+from ..services.groupings_tried import sent_sentence
+from ..services.multiplicity import CORRECTION_NONE, DEFAULT_LIST_CORRECTION
 from ..services.undefined_stats import RATING_WITHHELD_BLIND
 from .export_helpers import csv_safe
-from ..schemas.comparison import GroupComparisonRequest, GroupComparisonResponse
+from ..schemas.comparison import (
+    COMPARISON_CORRECTION_PATTERN,
+    ComparableDataset,
+    ComparableDatasetsResponse,
+    ComparableGroup,
+    GroupComparisonRequest,
+    GroupComparisonResponse,
+)
 # `_resolve_test_type` is imported rather than mirrored ON PURPOSE: the CSV has
 # to label its columns for the same test the service actually ran, and a second
 # copy of "which test does this group count get?" is the shape of defect this
@@ -34,6 +47,7 @@ from ..services.comparisons import (
     TEST_OMITTED_CSV_TEXT,
     _no_comparison,
     _resolve_test_type,
+    comparison_method_note,
     compute_group_comparison,
     untested_groups_note,
 )
@@ -44,7 +58,7 @@ router = APIRouter(tags=["comparisons"])
 def _comparison_without_ratings(
     db: Session, project_id: int, withholding: RatingWithholding, *,
     column_ids: list[int], domain_ids: list[int],
-    grouping_column_id: int, grouping_column_id_2: int | None, **kwargs,
+    grouping_column_id: int, grouping_column_id_2: int | None, correction: str, **kwargs,
 ) -> dict:
     """#1615 — the comparison a blind viewer may see: every variable that is a
     participant rating score (or a variable group holding one) left out and
@@ -56,13 +70,18 @@ def _comparison_without_ratings(
     n_grouping = withholding.column(grouping_column_id) + withholding.column(grouping_column_id_2)
     withheld = n_cols + n_doms + n_grouping
     if n_grouping or (withheld and not cols and not doms):
-        return {**_no_comparison(RATING_WITHHELD_BLIND), "withheld_rating_variables": withheld}
+        return {**_no_comparison(RATING_WITHHELD_BLIND, correction=correction),
+                "withheld_rating_variables": withheld}
     result = compute_group_comparison(
         db=db, project_id=project_id, column_ids=cols, domain_ids=doms,
         grouping_column_id=grouping_column_id, grouping_column_id_2=grouping_column_id_2,
-        **kwargs,
+        correction=correction, **kwargs,
     )
-    return {**result, "withheld_rating_variables": withheld}
+    # #2036 — asked of what was READ: what blind mode left out is not.
+    out_of_date = reads_out_of_date_table(
+        db, project_id, column_ids=[*cols, grouping_column_id, grouping_column_id_2], domain_ids=doms)
+    return {**result, "withheld_rating_variables": withheld,
+            "participant_table_out_of_date": out_of_date}
 
 
 @router.post(
@@ -99,12 +118,45 @@ async def group_comparison(
             include_effect_size_ci=body.include_effect_size_ci,
             exclude_groups=body.exclude_groups,
             nonparametric=body.nonparametric,
+            correction=body.correction,
             include_qq=body.include_qq,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     return result
+
+
+@router.get(
+    "/api/projects/{project_id}/metrics/group-comparison/datasets",
+    response_model=ComparableDatasetsResponse,
+)
+def group_comparison_datasets(
+    project_id: int,
+    grouping_column_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    grouping_column_id_2: int | None = None,
+    # #1615 — bare default, LAST (direct-call tests); the client sends it while blind.
+    coder_ids: str | None = None,
+):
+    """Which datasets' scores this variable can compare, its groups in each, and why not."""
+    _get_project_or_404(db, project_id, user.id)
+    withheld = rating_withholding(db, project_id, parse_int_list(coder_ids)).columns
+    if withheld & {grouping_column_id, grouping_column_id_2}:
+        return ComparableDatasetsResponse(withheld=True)
+    found = comparable_datasets(
+        db, project_id, grouping_column_id, grouping_column_id_2, withheld)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Grouping variable not found")
+    return ComparableDatasetsResponse(datasets=[
+        ComparableDataset(
+            dataset_id=d.dataset_id, score_ids=d.score_ids, reason=d.reason,
+            groups=[ComparableGroup(name=name, records=n) for name, n in d.groups],
+            group_count=d.group_count, single=d.single,
+        )
+        for d in found
+    ])
 
 
 # ── CSV Export ───────────────────────────────────────────────────────────────
@@ -149,7 +201,8 @@ def _row_note(row) -> str:
     return " ".join(p for p in parts if p)
 
 
-def _test_columns(effective_test: str, is_two_group: bool, groups: list[str]):
+def _test_columns(effective_test: str, is_two_group: bool, groups: list[str],
+                  correction: str, family_size: int):
     """The test-result columns: header label and cell value defined TOGETHER.
 
     These used to live thirty lines apart — a header branch that named the
@@ -194,6 +247,10 @@ def _test_columns(effective_test: str, is_two_group: bool, groups: list[str]):
         cols.append(("df", lambda row, test: _fmt_df(test.get("df"))))
 
     cols.append(("p", lambda row, test: _fmt_p(test["p"])))
+    # #1859: what Sig reads. No second column where it would repeat the first.
+    if correction != CORRECTION_NONE and family_size > 1:
+        cols.append((f"p (adjusted, {CORRECTION_CSV_LABEL[correction]})",
+                     lambda row, test: _fmt_p(test["p_adjusted"])))
     if effective_test == "mann_whitney_u":
         # #1326 STAT-12 (D58): the data chooses this p's method, per row, so the
         # file says which — in words (`P_METHOD_CSV_LABEL`), never the wire key.
@@ -225,7 +282,7 @@ def _test_columns(effective_test: str, is_two_group: bool, groups: list[str]):
         cols.append(("d_CI_lower", lambda row, test: _fmt_stat(test.get("effect_size_ci_lower"))))
         cols.append(("d_CI_upper", lambda row, test: _fmt_stat(test.get("effect_size_ci_upper"))))
 
-    cols.append(("Sig", lambda row, test: _significance_stars(test["p"])))
+    cols.append(("Sig", lambda row, test: _significance_stars(test["p_adjusted"])))
     return cols
 
 
@@ -237,14 +294,21 @@ async def group_comparison_csv(
     grouping_column_id: int = Query(...),
     grouping_column_id_2: Optional[int] = Query(None),
     test_type: str = Query("auto"),
-    exclude_groups: Optional[str] = Query(None),
+    # #2023: one parameter per group. Joined text split a name that holds a comma ("Lee, A")
+    # into two names no group has, so the group stayed in and the Scope line said it was out.
+    exclude_groups: Annotated[list[str] | None, Query()] = None,
     nonparametric: bool = Query(False),
+    # `Annotated`, so a direct-call test gets the word and not a Query object.
+    correction: Annotated[str, Query(pattern=COMPARISON_CORRECTION_PATTERN)] = DEFAULT_LIST_CORRECTION,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     # #1615 — bare default, LAST (direct-call tests); the client sends it while blind.
     coder_ids: str | None = None,
+    # #1607 E-2 (D416): the page's visit, as a saved chart keeps it (JSON). Bare default, last.
+    groupings_tried: str | None = None,
 ):
-    """Export group comparison as CSV."""
+    """Export group comparison as CSV. A line above the table names the correction and how
+    many variables it covers (#1859), and one the groupings the page's visit tried (#1607 E-2)."""
     _get_project_or_404(db, project_id, user.id)
     scope = parse_int_list(coder_ids)
     withholding = rating_withholding(db, project_id, scope)
@@ -254,7 +318,7 @@ async def group_comparison_csv(
     if not col_ids and not dom_ids:
         raise HTTPException(status_code=400, detail="Provide column_ids or domain_ids")
 
-    excl = [g.strip() for g in exclude_groups.split(',') if g.strip()] if exclude_groups else []
+    excl = [g for g in exclude_groups or [] if g]
 
     try:
         result = _comparison_without_ratings(
@@ -266,6 +330,7 @@ async def group_comparison_csv(
             include_effect_size_ci=True,
             exclude_groups=excl,
             nonparametric=nonparametric,
+            correction=correction,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -277,7 +342,7 @@ async def group_comparison_csv(
     # from the first row that happens to carry a test. An export whose every row
     # failed to compute still has to label its columns correctly.
     effective_test = _resolve_test_type(test_type, len(groups), nonparametric=nonparametric)
-    test_cols = _test_columns(effective_test, is_two_group, groups)
+    test_cols = _test_columns(effective_test, is_two_group, groups, correction, result["family_size"])
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -291,19 +356,30 @@ async def group_comparison_csv(
     # file says so rather than silently differing from the screen beside it.
     # #1543: the excluded groups — the comment above said they were disclosed in a
     # `Scope:` line, and none was written, so a group left out by choice vanished from
-    # the file without a word.
+    # the file without a word. Semicolons, as the page has them: a name can hold a comma (#2197).
     if excl:
-        writer.writerow([csv_safe(f"Scope: groups excluded: {', '.join(excl)}")])
+        writer.writerow([csv_safe(f"Scope: groups excluded: {'; '.join(excl)}")])
     if result.get("withheld_rating_variables"):
         # #1615: the variables left out while blind, in the file's own Scope line.
         writer.writerow([csv_safe(
-            f"Scope: {result['withheld_rating_variables']} rating variable(s) left out. "
+            f"Scope: {result['withheld_rating_variables']} variable(s) left out. "
             f"{RATING_COLUMNS_WITHHELD_NOTE}"
         )])
+    if note := left_out_note(result.get("left_out")):
+        writer.writerow([csv_safe(f"Scope: {note}")])
     writer.writerow([csv_safe(
         "Significance: * p < .05, ** p < .01, *** p < .001 "
         "(full ladder; the screen's display settings are not applied)"
     )])
+    # A file of one variable has nothing to say about a set.
+    if len(rows) > 1 and (note := comparison_method_note(
+            correction, result["family_size"],
+            with_d_interval=effective_test == "independent_t_test")):
+        writer.writerow([csv_safe(note)])
+    # #1607 E-2 (D416): the groupings the visit tried, as the page said it beside this result (a
+    # star reads the same whichever grouping it is found on, so the file says which this was).
+    if tried := sent_sentence(groupings_tried, "variables"):
+        writer.writerow([csv_safe(tried)])
 
     # Build header — adapt for non-parametric. Group names come from user-typed
     # column values; defang the header cells that lead with them.
@@ -351,7 +427,9 @@ async def group_comparison_csv(
             ph = test["post_hoc"]
             method = ph.get("post_hoc_method", "tukey_hsd")
             n_cols = len(header)
-            writer.writerow([f"Post-hoc ({method})"] + [""] * (n_cols - 1))
+            # #1859: a pair's p and Sig are Tukey's own, beside a Sig that covers the variables.
+            writer.writerow([f"Post-hoc ({method}): p adjusted for this variable's pairs only"]
+                            + [""] * (n_cols - 1))
             ph_header = ["Pair", "Mean Diff", "p", "CI Lower", "CI Upper", "Sig"]
             writer.writerow(ph_header + [""] * max(0, n_cols - len(ph_header)))
             for comp in ph["comparisons"]:

@@ -35,7 +35,7 @@ import { estimatedMergeSeconds } from '@/lib/merge-estimate'
 import { describeScaleCrossing, scaleRange } from '@/lib/magnitude'
 import {
   defaultDecisions, decisionToValue, parseDecisionValue, buildCoderMapping,
-  newCoderCounts, nameInUseNote, confirmBlocker, matchNote, agreementNote,
+  newCoderCounts, nameInUseNote, confirmBlocker, matchNote, agreementNote, fileCoderWork,
 } from '@/lib/merge-coder-mapping'
 import {
   defaultCodeDecisions, applyBulkCode, buildCodeMapping, codeDecisionSummary,
@@ -673,7 +673,8 @@ export function ConfirmStep(p: ConfirmStepProps) {
                       <CoderChip name={c.username} colorSeed={c.original_id} />
                       <span className="font-medium text-mm-text">{c.username}</span>
                     </div>
-                    <div className="mt-1 ml-7 text-xs text-mm-text-muted">{codings(c.file_app_count)}</div>
+                    {/* #2017 — a person can bring "fully coded" marks and no coding. */}
+                    <div className="mt-1 ml-7 text-xs text-mm-text-muted">{fileCoderWork(c)}</div>
                     {machine && (
                       <div className="mt-1 ml-7 inline-flex items-start gap-1 text-xs text-mm-text-muted">
                         <Bot className="w-3.5 h-3.5 mt-px flex-none" aria-hidden="true" />
@@ -757,7 +758,7 @@ export function ConfirmStep(p: ConfirmStepProps) {
       {/* The tooltip counts PEOPLE, as the sentence beside it has since #1034 —
           it still said "two coders" / "every coder", so a model read as a
           voter here (a11y-name-sweep run 9). */}
-      <div className="inline-flex items-center gap-1.5 text-xs text-mm-text-muted" title="Consensus + agreement (IRR) need at least two people. A model coder is compared on the Model comparison tab and never counts toward them.">
+      <div className="inline-flex items-center gap-1.5 text-xs text-mm-text-muted" title="Consensus + agreement (IRR) need at least two people who have coded. A model coder is compared on the Model comparison tab and never counts toward them.">
         <Info className="w-3.5 h-3.5 flex-none" aria-hidden="true" />
         {p.agreement}
         {p.newCoders.models > 0 && ` ${p.newCoders.models} new model coder${p.newCoders.models === 1 ? '' : 's'} — compared on the Model comparison tab, never in agreement figures.`}

@@ -28,10 +28,12 @@ import { columnDisplayLabel, swapNameLabelValues } from '@/lib/dataset-column-la
 import RederiveDependentsDialog from '@/components/RederiveDependentsDialog'
 import DeriveVariableDialog from '@/components/DeriveVariableDialog'
 import AddVariableMenu from '@/components/AddVariableMenu'
+import CodeVariablesDialog from '@/components/code-variables/CodeVariablesDialog'
 import PickRuleToDeriveDialog from '@/components/PickRuleToDeriveDialog'
 import ApplyRuleDialog from '@/components/ApplyRuleDialog'
 import { dataViewPath, variableViewPath } from '@/lib/dataset-routes'
-import { managedDatasetRefusal } from '@/lib/managed-dataset'
+import { keptRecordView } from '@/lib/record-view'
+import { isManagedDataset, managedDatasetRefusal } from '@/lib/managed-dataset'
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle, useDefaultLayout } from 'react-resizable-panels'
 import { useAddRecord } from '@/hooks/useAddRecord'
 import { useCreateVariable } from '@/hooks/useCreateVariable'
@@ -775,7 +777,10 @@ export function DefinitionCard({
             // name; the icon is decorative (lucide hides it by default) and the
             // `title` carries the longer explanation, as it does on the sibling
             // state below.
-            title="In effect — this rule drives the stored numbers"
+            // #2085 — a category rule stores no number: its groups reach the data grid alone.
+            title={definition.recode_type === 'category_group'
+              ? 'In effect — the data grid shows this rule’s groups. Charts, tables and statistics use the original answers.'
+              : 'In effect — this rule drives the stored numbers'}
             className="flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400"
           >
             <Star className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
@@ -788,7 +793,9 @@ export function DefinitionCard({
             // Decision C added this state deliberately (it replaced a bare star
             // icon with no accessible name); a surface fill keeps it a chip.
             className="text-[11px] px-1.5 py-0.5 rounded border bg-mm-surface text-mm-text-muted"
-            title="Saved, but not applied — this rule does not affect any chart, table or statistic until it is in effect."
+            title={definition.recode_type === 'category_group'
+              ? 'Saved, but not applied. To use its groups in charts, tables and statistics, create a new variable from it.'
+              : 'Saved, but not applied — this rule does not affect any chart, table or statistic until it is in effect.'}
           >
             Not applied
           </span>
@@ -868,8 +875,14 @@ export function DefinitionCard({
             />
           )}
 
-          {/* Unmapped values warning */}
-          {definition.unmapped_values.length > 0 && (
+          {/* Unmapped values warning. A category rule leaves such a value its own words, which
+              is what an empty group box is for: said, and not as a warning (#2125). */}
+          {definition.unmapped_values.length > 0 && definition.recode_type === 'category_group' && (
+            <p className="mt-3 text-xs text-mm-text-muted">
+              No group, so they keep their own words: {definition.unmapped_values.join(', ')}
+            </p>
+          )}
+          {definition.unmapped_values.length > 0 && definition.recode_type !== 'category_group' && (
             <div className="mt-3 p-2 bg-amber-50 dark:bg-amber-950/30 rounded text-xs text-amber-700 dark:text-amber-300">
               <strong>Unmapped values:</strong> {definition.unmapped_values.join(', ')}
             </div>
@@ -1342,8 +1355,9 @@ export default function RecodeWorkbench() {
   // on `!!did`), and the page says so before render.
   const parsedDatasetId = parseRouteId(datasetId)
   const did = parsedDatasetId ?? 0
-  const { setBreadcrumbLabel } = useProjectLayout()
+  const { setBreadcrumbLabel, project } = useProjectLayout()
   const navigate = useNavigate()
+  const [codeVariablesOpen, setCodeVariablesOpen] = useState(false)
 
   const queryClient = useQueryClient()
 
@@ -1381,8 +1395,12 @@ export default function RecodeWorkbench() {
   // Selected column
   const selectedColumnId = searchParams.get('column') ? parseInt(searchParams.get('column')!) : null
   const setSelectedColumn = useCallback((id: number | null) => {
-    if (id) setSearchParamsRef.current({ column: String(id) })
-    else setSearchParamsRef.current({})
+    // #1627 (D444) — the Data view's sort and search ride along, for its tab to go back to.
+    setSearchParamsRef.current(prev => {
+      const next = new URLSearchParams(keptRecordView(prev))
+      if (id) next.set('column', String(id))
+      return next
+    })
   }, [])
 
   // UI state
@@ -1953,10 +1971,10 @@ export default function RecodeWorkbench() {
   })
 
   const [pendingDelete, setPendingDelete] = useState<
-    { defId: number; name: string; dependents: RecodeDependentInfo[]; inEffect: boolean } | null
+    { defId: number; name: string; dependents: RecodeDependentInfo[]; inEffect: boolean; namesGroups: boolean } | null
   >(null)
 
-  const requestDelete = useCallback(async (def: { id: number; name: string; is_primary: boolean }) => {
+  const requestDelete = useCallback(async (def: { id: number; name: string; is_primary: boolean; recode_type: string }) => {
     // 🔴 A rule IN EFFECT now confirms even with no dependents (2026-08-24).
     //
     // Deleting it used to do one of two silent things — promote another rule
@@ -1980,6 +1998,7 @@ export default function RecodeWorkbench() {
     }
     setPendingDelete({
       defId: def.id, name: def.name, dependents, inEffect: def.is_primary,
+      namesGroups: def.recode_type === 'category_group',
     })
   }, [pid, did, selectedColumnId, deleteMutation])
 
@@ -2196,6 +2215,7 @@ export default function RecodeWorkbench() {
           onAddVariable={() => createVariable.open('manual')}
           onAddComputed={() => createVariable.open('computed')}
           onAddRecoded={() => createVariable.open('recoded')}
+          onCodeVariables={isManagedDataset(dataset) ? () => setCodeVariablesOpen(true) : null}
           onAppendRecords={() => navigate(`/projects/${pid}/datasets/${did}/append`)}
           appendRefusal={managedDatasetRefusal(dataset, 'append')}
           onAddRecord={addRecord}
@@ -2877,10 +2897,14 @@ export default function RecodeWorkbench() {
               {pendingDelete?.inEffect && (
                 <span className="block mb-2">
                   <strong>&ldquo;{pendingDelete?.name}&rdquo; is currently in effect.</strong>{' '}
-                  The numbers it produced will stay exactly as they are — deleting the rule
-                  does not restore what applying it replaced, because those values are not
-                  kept anywhere. The variable will simply no longer say which rule produced
-                  its numbers.
+                  {/* #2085: a category rule produced no numbers; the grid's groups go with it. */}
+                  {pendingDelete.namesGroups
+                    ? `The data grid will show the original answers again. If the variable had numbers
+                       when the rule was applied, deleting the rule does not bring them back.`
+                    : `The numbers it produced will stay exactly as they are — deleting the rule
+                       does not restore what applying it replaced, because those values are not
+                       kept anywhere. The variable will simply no longer say which rule produced
+                       its numbers.`}
                 </span>
               )}
               {pendingDelete?.dependents.length === 0 ? null : (<>
@@ -2979,6 +3003,12 @@ export default function RecodeWorkbench() {
         datasetId={did}
         availableColumns={allColumns}
       />
+      {isManagedDataset(dataset) && (
+        <CodeVariablesDialog
+          open={codeVariablesOpen} onOpenChange={setCodeVariablesOpen} projectId={pid}
+          observationCount={project?.observation_count}
+        />
+      )}
       <PickRuleToDeriveDialog
         open={createVariable.isRecodedPickerOpen}
         columns={allColumns}

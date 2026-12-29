@@ -1,6 +1,7 @@
 import csv
 import logging
 import shutil
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.concurrency import run_in_threadpool
@@ -23,12 +24,15 @@ from ..schemas.conversation import (
     ConversationListResponse,
     CSVPreviewResponse,
     CSVImportRequest,
+    SubtitlePreview,
     ConversationImportResponse
 )
 from ..auth import get_current_user
 from ..services import media_storage
 from ..services.audit import log_action
+from ..services.canvas_quote_sources import follow_rename, quoted_as  # #2128
 from ..services.deleted_source_audit import strip_deleted_conversation_words
+from ..services.participant_scores import mark_participant_scores_stale
 from ..services.csv_import import preview_csv, import_csv_to_segments
 from ..services.dataset_import import CsvReadError
 from ..services.subtitle_import import (
@@ -36,6 +40,7 @@ from ..services.subtitle_import import (
     is_subtitle_upload,
     subtitles_to_csv_bytes,
 )
+from ..services.uploaded_text import UnreadableTextError
 from ..services.coding_layers import layer_scope_filter
 from ..services.coding_counts import (
     coded_segment_count as coded_segment_count_fn,
@@ -43,7 +48,7 @@ from ..services.coding_counts import (
     participant_segment_count,
     participant_segment_counts,
 )
-from .helpers import _get_project_or_404, read_upload_with_limit, validate_encoding
+from .helpers import _get_project_or_404, read_upload_with_limit
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +56,8 @@ router = APIRouter(prefix="/api/projects/{project_id}/conversations", tags=["con
 
 
 def ensure_participant_for_speaker(
-    db: Session, project_id: int, speaker: Speaker, name: str
+    db: Session, project_id: int, speaker: Speaker, name: str,
+    *, confirmed_withdrawn: bool = False,
 ) -> str | None:
     """Auto-create or link Participant for non-facilitator speakers.
 
@@ -68,6 +74,10 @@ def ensure_participant_for_speaker(
     so, and says when capitals or spacing were ignored. Otherwise None. An existing
     participant holding the identifier is matched first, so someone reinstated
     under it (D12), or created by hand under one of her names, is linked.
+
+    ``confirmed_withdrawn`` is the researcher's own answer (#2053, `POST …/speakers`): they
+    were told the record remembers the name and said it is someone else. An import never
+    passes it — nobody was asked.
     """
     if speaker.is_facilitator or speaker.participant_id is not None:
         return None
@@ -87,7 +97,7 @@ def ensure_participant_for_speaker(
         from ..services import tombstones
         project_uuid = db.query(Project.project_uuid).filter(Project.id == project_id).scalar()
         match = tombstones.load(db, project_uuid).withdrawn_speaker_match(name)
-        if match is not None:
+        if match is not None and not confirmed_withdrawn:
             return match
         participant = Participant(
             project_id=project_id,
@@ -97,6 +107,9 @@ def ensure_participant_for_speaker(
         db.add(participant)
         db.flush()
         speaker.participant_id = participant.id
+        if confirmed_withdrawn:
+            # D12's marker, or every later merge would skip this person as her.
+            tombstones.reinstate_if_withdrawn(db, project_id, participant)
     return None
 
 
@@ -273,32 +286,41 @@ def list_conversations(  # def, not async: #1463 D67 — test_endpoint_event_loo
 async def preview_csv_upload(
     project_id: int,
     file: UploadFile = File(...),
-    encoding: str = Form("utf-8"),
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    subtitle_names: Annotated[list[str] | None, Form()] = None,
 ):
     """Preview a CSV file before importing."""
     _get_project_or_404(db, project_id, user.id)
 
-    validate_encoding(encoding)
     content = await read_upload_with_limit(file)
     # VTT/SRT transcripts (#524) convert to conversation-CSV at the boundary; the
-    # converter emits UTF-8 regardless of the upload's encoding.
+    # converter emits UTF-8, so the words to check (#1233) come from ITS reading.
+    subtitle = None
+    subtitle_words: list[str] = []
     if is_subtitle_upload(file.filename):
         try:
-            content = await run_in_threadpool(subtitles_to_csv_bytes, content, encoding)
+            converted = await run_in_threadpool(
+                subtitles_to_csv_bytes, content, subtitle_names or ())
         except SubtitleImportError as e:
             logger.warning("Subtitle parse failed: %s", e)
             raise HTTPException(status_code=400, detail=str(e))
-        encoding = "utf-8"
+        content, read = converted.csv, converted.read
+        subtitle = SubtitlePreview(
+            lines=len(read.cues),
+            unnamed_lines=sum(not c["named"] for c in read.cues),
+            possible_names=read.possible_names,
+            warnings=read.left_out,
+        )
+        subtitle_words = read.words_to_check
 
     try:
-        result = preview_csv(content, encoding)
-    except CsvReadError as e:
+        result = preview_csv(content)
+    except (CsvReadError, UnreadableTextError) as e:
         # #1127: the reader's own sentence — which line, and what to fix — never the
         # generic one below, which named neither (#1083's defect, on this side too).
         raise HTTPException(status_code=400, detail=str(e))
-    except (ValueError, csv.Error, UnicodeDecodeError) as e:
+    except (ValueError, csv.Error) as e:
         logger.warning("CSV parse failed: %s", e)
         raise HTTPException(status_code=400, detail="Unable to parse CSV file. Check the file format and try again.")
 
@@ -310,6 +332,8 @@ async def preview_csv_upload(
         detected_columns=result.detected_columns,
         unique_values_by_column=result.unique_values_by_column,
         overlong_records=result.overlong_records,
+        words_to_check=subtitle_words or result.words_to_check,
+        subtitle=subtitle,
     )
 
 
@@ -331,18 +355,18 @@ async def import_csv(
         logger.warning("Invalid import config: %s", e)
         raise HTTPException(status_code=400, detail="Invalid import configuration.")
 
-    validate_encoding(config.encoding)
     content = await read_upload_with_limit(file)
-    # VTT/SRT transcripts (#524): same boundary conversion as the preview; the
-    # converted bytes are UTF-8, so override the configured encoding downstream.
-    subtitle_encoding_override = False
+    # VTT/SRT transcripts (#524): same boundary conversion as the preview. A file read
+    # as Windows text (#1233) was said there, before the import; it is not said again.
+    subtitle_warnings: list[str] = []
     if is_subtitle_upload(file.filename):
         try:
-            content = await run_in_threadpool(subtitles_to_csv_bytes, content, config.encoding)
+            converted = await run_in_threadpool(
+                subtitles_to_csv_bytes, content, config.subtitle_names)
         except SubtitleImportError as e:
             logger.warning("Subtitle parse failed: %s", e)
             raise HTTPException(status_code=400, detail=str(e))
-        subtitle_encoding_override = True
+        content, subtitle_warnings = converted.csv, converted.read.left_out
 
     # Build speaker mapping dict
     speaker_mapping = {
@@ -364,16 +388,16 @@ async def import_csv(
             content,
             config.column_mapping,
             speaker_mapping,
-            "utf-8" if subtitle_encoding_override else config.encoding
         )
-    except CsvReadError as e:
+    except (CsvReadError, UnreadableTextError) as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except (ValueError, csv.Error, UnicodeDecodeError, KeyError) as e:
+    except (ValueError, csv.Error, KeyError) as e:
         logger.warning("CSV parse failed: %s", e)
         raise HTTPException(status_code=400, detail="Unable to parse CSV file. Check the file format and try again.")
 
     if not segments:
         raise HTTPException(status_code=400, detail="No segments found in CSV")
+    warnings = [*subtitle_warnings, *warnings]  # missing words outrank times out of order
 
     # Ensure universal codes exist
     ensure_universal_codes(db, project_id)
@@ -414,8 +438,7 @@ async def import_csv(
         else:
             speaker = Speaker(
                 project_id=project_id,
-                name=sm.normalized_name,
-                original_label=sm.original_label,
+                name=sm.normalized_name,  # never the file's own label beside it (#2052)
                 is_facilitator=1 if sm.is_facilitator else 0,
                 color_index=sm.color_index if sm.color_index else i,
                 color=sm.color,
@@ -444,9 +467,12 @@ async def import_csv(
             end_time=seg.end_time,
             text=seg.text,
             word_count=len(seg.text.split()) if seg.text and seg.text.strip() else 0,
-            original_speaker_label=seg.speaker_label
         )
         db.add(segment)
+
+    # D408 — more of these people's material, none of it finished.
+    if any(s.participant_id is not None for s in speaker_cache.values()):
+        mark_participant_scores_stale(db, project_id)
 
     log_action(
         db,
@@ -510,9 +536,11 @@ async def update_conversation(
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    was = quoted_as(conversation)
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(conversation, field, value)
+    follow_rename(db, project_id, conversation, was)
 
     log_action(
         db,
@@ -564,6 +592,7 @@ async def delete_conversation(
     )
 
     db.delete(conversation)
+    mark_participant_scores_stale(db, project_id)  # D408 — its codings went with it
     db.commit()
 
     # Clean up media files on disk (populated when audio/video is attached)

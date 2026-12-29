@@ -485,7 +485,7 @@ export default function VerticalBarChart({
                 />
               ))}
               {showCI && (
-                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} />
+                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} isAnimationActive={false} />
               )}
             </Bar>
             {labelLayer(chartData, [chartData.map(d => d.value)], display === 'count' ? '' : '%', ticks, {
@@ -559,7 +559,7 @@ export default function VerticalBarChart({
                 <Cell key={index} fill={entry.fill} />
               ))}
               {showCI && (
-                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} />
+                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} isAnimationActive={false} />
               )}
             </Bar>
             {labelLayer(chartData, [chartData.map(d => d.value)], suffix, ticks, {
@@ -639,7 +639,7 @@ export default function VerticalBarChart({
             )}
             {groupValues.map(gv => (
               <Bar key={gv} dataKey={gv} fill={pat.paint(groupFills[gv])} {...outlineProps(groupFills[gv])} barSize={fmt.barSize} isAnimationActive={false}>
-                {showCI && <ErrorBar dataKey={`_ciError_${gv}`} width={4} strokeWidth={1.5} stroke={colors.textDark} />}
+                {showCI && <ErrorBar dataKey={`_ciError_${gv}`} width={4} strokeWidth={1.5} stroke={colors.textDark} isAnimationActive={false} />}
               </Bar>
             ))}
             {labelLayer(chartData, groupValues.map(gv => chartData.map(r => r[gv] as number | null | undefined)), suffix, ticks, {

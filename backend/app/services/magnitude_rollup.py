@@ -120,7 +120,9 @@ from .consensus import (
     gather_target_votes,
 )
 from .metrics import _ci_mean
-from .participant_resolution import ParticipantRoute, resolve_participants
+from .participant_resolution import (
+    UNRESOLVED_NO_SPEAKER, UNRESOLVED_SPEAKER_UNLINKED, ParticipantRoute, resolve_participants,
+)
 from .segment_groups import (
     GROUP_RATING_CONFLICT,
     UNIT_TAG_GROUP,
@@ -239,6 +241,28 @@ class ParticipantCodeScore:
     basis: str = MAGNITUDE_ROLLUP_BASIS_MEAN_OF_TARGET_RATINGS
 
 
+#: #2164 — why a conversation's turn counts for nobody.
+_TURN_OF_NOBODY = frozenset({UNRESOLVED_NO_SPEAKER, UNRESOLVED_SPEAKER_UNLINKED})
+
+
+@dataclass(frozen=True)
+class CodeScope:
+    """Row 62 — what the participant table's CODE columns ask of this same scan.
+
+    One scan, never a second gather (D405): the code a passage carries is decided here by
+    the line that decides it for the scores, so a code column and a score column cannot
+    disagree about the same passage.
+    """
+
+    #: The EFFECTIVE codes wanted. Only these are kept.
+    codes: frozenset[int]
+    #: The open-text questions that count as a person's material (D406). Coding on any other
+    #: question is left out: it would show *Applied* for material nobody is asked to finish.
+    question_ids: frozenset[int]
+    #: None = the team's decision. An id = that coder's own codes, read from the same ballots.
+    coder_id: int | None = None
+
+
 @dataclass(frozen=True)
 class MagnitudeRollup:
     """Every participant score in one project, plus what was left out and why."""
@@ -248,9 +272,10 @@ class MagnitudeRollup:
     #: reasons with `participant_resolution`'s five. Empty when nothing was
     #: dropped; a reason is absent rather than zero.
     excluded_ratings: dict[str, int] = field(default_factory=dict)
-    #: Participants with usable coding but no score — "you can still rate
-    #: these". Distinct from a participant with no coding, who is absent
-    #: entirely, and from a score of zero, which does not exist.
+    #: Participants with no score and a passage where a code that has a scale stands
+    #: unrated — "you can still rate these" (#2120). Distinct from a participant with
+    #: no such coding, who is absent entirely; from one whose ratings were left out,
+    #: which ``excluded_ratings`` counts; and from a score of zero, which does not exist.
     participants_coded_unrated: frozenset[int] = frozenset()
     #: #1617 / #1623, D222 — every coder holding a rating (``is not None``: a ZERO
     #: is a rating) in a ballot this rollup READ, collected before any exclusion.
@@ -263,6 +288,18 @@ class MagnitudeRollup:
     #: two out of step). 🔴 It names which colleagues rated, so it never rides
     #: the wire (#964's fail-closed rule).
     rater_ids: frozenset[int] = frozenset()
+    #: Row 62 — effective code → the people whose material carries it, for a ``code_scope``'s
+    #: codes. Empty without one. ⚠️ A person missing here was NOT FOUND to carry the code;
+    #: *not applied* is a claim only a finished person supports (`services/code_variables.py`).
+    people_by_code: dict[int, set[int]] = field(default_factory=dict)
+    #: #2164 — effective code → the turns that carry it and count for nobody: a turn joined with
+    #: another person's, or one whose speaker is linked to nobody. Decided by the line that
+    #: decides ``people_by_code``. Whose words a joined one holds is
+    #: `combined_speakers.people_joined_in`'s to say.
+    nobodys_turns_by_code: dict[int, set[int]] = field(default_factory=dict)
+    #: Row 62 (D409) — every coder who voted in a ballot this rollup READ, `rater_ids`' rule
+    #: for codings and under its wire rule too. Empty without a ``code_scope``.
+    coder_ids: frozenset[int] = frozenset()
 
     def for_participant(self, participant_id: int) -> tuple[ParticipantCodeScore, ...]:
         return tuple(s for s in self.scores if s.participant_id == participant_id)
@@ -306,6 +343,7 @@ def _passage_interval(target_ratings: tuple[float, ...]) -> dict:
 
 def compute_magnitude_rollup(
     db: Session, project_id: int, *, coder_ids, code_ids=None,
+    code_scope: CodeScope | None = None,
 ) -> MagnitudeRollup:
     """Roll every rating in one project up to a per-participant, per-code score.
 
@@ -322,13 +360,20 @@ def compute_magnitude_rollup(
     **``code_ids`` (D168): None = every code — the participant table's refresh.**
     Code ids = the rollup RESTRICTED to those codes (each resolved to its effective
     code): their scores exactly as the whole rollup gives them, the ratings of those
-    codes it left out, and the participants a passage holding one of them reached
-    without a score on one. The gather reads only the passages holding an asked code,
+    codes it left out, and the participants still waiting for a rating on one of
+    them. The gather reads only the passages holding an asked code,
     so the cost follows the codes asked for, not the project (the joint display's
     rated cells: 61 s on D12 for one code, every coding read). Both halves of the
     exactness live here: the gather keeps each ballot whole (a passage's other codes
     are its other voters), and this function counts nothing but the asked codes.
+
+    **``code_scope`` (row 62): also say who carries each of its codes** (`people_by_code`),
+    rated or not, scaled or not. The participant table's refresh alone asks, over every coder
+    and every code, so a narrowed or scoped rollup refuses it: a passage it never read would
+    look like one without the code.
     """
+    if code_scope is not None and (coder_ids or code_ids is not None):
+        raise ValueError("code_scope needs the whole rollup: coder_ids=None and code_ids=None")
     # 🔴 The PROJECT scope, not the consensus writer's. A rollup that must SAY
     # what it excluded has to be able to SEE it: sourcing this from
     # `consensus_eligible` drops an UNFROZEN observation's clips before they
@@ -363,8 +408,10 @@ def compute_magnitude_rollup(
     excluded: dict[str, int] = {}
     # (participant, effective code) → the step-1 target ratings, in target order.
     collected: dict[tuple[int, int], list[dict]] = {}
-    # Participants any usable application reached, whether or not it was rated.
-    reached: set[int] = set()
+    # Participants with a passage where a code with a scale stands and nobody rated it.
+    # 🔴 Never everybody a coding reached (#2120): a code with no scale cannot be rated,
+    # and somebody whose rating was left out has one, counted in `excluded`.
+    waiting: set[int] = set()
 
     # 🔴 #1334 — A GROUP OF TURNS IS ONE PASSAGE. Its members are coded as one
     # (the apply and the rating fan out), so scoring each member made one
@@ -400,8 +447,34 @@ def compute_magnitude_rollup(
 
     # D222 — whose ratings this rollup read, before anything is excluded.
     raters: set[int] = set()
+    # D409 — and whose codings, by the same rule.
+    coders: set[int] = set()
+    # Row 62 — effective code → the people who carry it. Sets of people per code, never a
+    # set of pairs: 122,382 people by 30 codes is 3.7 million of them.
+    people_by_code: dict[int, set[int]] = (
+        {eff: set() for eff in code_scope.codes} if code_scope is not None else {}
+    )
+    # #2164 — effective code → the turns it stands on that count for nobody.
+    nobodys_turns: dict[int, set[int]] = {}
+
+    def _agreed_on(per_coder) -> set[int]:
+        if len(per_coder) >= 2:
+            # `decide_target`, never `_decide_consensus` alone: a code-set member
+            # is decided as a set VALUE, and the unsplit rule disagreed with the
+            # stored layer about it (#1018 — unanimous there, "no code
+            # consensus" here, on an exhaustive set).
+            return {d.code_id for d in decide_target(per_coder, votes.set_index)}
+        # One voter: no consensus is possible, and their judgement stands.
+        return {eff for codes in per_coder.values() for eff in codes}
+
+    def _carried(per_coder, agreed: set[int]):
+        """Row 62 — the codes a passage carries for the code columns. One chosen coder's own
+        come from the same ballot, whatever the others made of the passage."""
+        return agreed if code_scope.coder_id is None else per_coder.get(code_scope.coder_id, ())
 
     def _consume(ballot: TargetBallot, route: ParticipantRoute | None) -> None:
+        if code_scope is not None:
+            coders.update(ballot.per_coder)
         raters.update(
             uid for uid, by_code in ballot.ratings.items()
             if any(value is not None for value in by_code.values())
@@ -412,6 +485,10 @@ def compute_magnitude_rollup(
             return
         if route.participant_id is None:
             _exclude_target(ballot, route.unresolved_reason)
+            if code_scope is not None and route.unresolved_reason in _TURN_OF_NOBODY:
+                for eff in _carried(ballot.per_coder, _agreed_on(ballot.per_coder)):
+                    if eff in code_scope.codes:
+                        nobodys_turns.setdefault(eff, set()).add(ballot.target_id)
             return
         if route.via_facilitator:
             _exclude_target(ballot, EXCLUDED_FACILITATOR_TURN)
@@ -431,16 +508,21 @@ def compute_magnitude_rollup(
                     )
             return
         _decide(ballot.per_coder, ballot.ratings, route.participant_id,
-                (ballot.kind, ballot.target_id))
+                (ballot.kind, ballot.target_id),
+                counts_as_material=(
+                    ballot.kind != TARGET_VALUE
+                    or (code_scope is not None
+                        and route.dataset_column_id in code_scope.question_ids)
+                ))
 
-    def _decide(per_coder, ratings, participant_id: int, key: tuple[str, int]) -> None:
+    def _decide(per_coder, ratings, participant_id: int, key: tuple[str, int],
+                *, counts_as_material: bool = True) -> None:
         # How many coder judgements does this target carry at all? Counted up
         # front so an excluded target discloses its ratings rather than its
         # applications — the grain the docstring promises.
         def _n_ratings_for(eff: int) -> int:
             return sum(1 for v in _rating_values(ratings, per_coder, eff) if v is not None)
 
-        all_effs = {eff for codes in per_coder.values() for eff in codes}
         reported = _reported(per_coder)
         if not reported:
             # Reachable only when narrowed: a group spanning two people is gathered
@@ -448,17 +530,14 @@ def compute_magnitude_rollup(
             # other's does. That person was not reached by an asked code.
             return
 
-        reached.add(participant_id)
+        agreed = _agreed_on(per_coder)
 
-        if len(per_coder) >= 2:
-            # `decide_target`, never `_decide_consensus` alone: a code-set member
-            # is decided as a set VALUE, and the unsplit rule disagreed with the
-            # stored layer about it (#1018 — unanimous there, "no code
-            # consensus" here, on an exhaustive set).
-            agreed = {d.code_id for d in decide_target(per_coder, votes.set_index)}
-        else:
-            # One voter: no consensus is possible, and their judgement stands.
-            agreed = all_effs
+        # Row 62 — HERE, after the decision and before the scale: a code needs no rating and
+        # no scale to have been applied.
+        if code_scope is not None and counts_as_material:
+            for eff in _carried(per_coder, agreed):
+                if eff in people_by_code:
+                    people_by_code[eff].add(participant_id)
 
         for eff in reported:
             if eff not in agreed:
@@ -477,7 +556,10 @@ def compute_magnitude_rollup(
             # where a coder's codings differ between those turns.
             decision = _decide_magnitude(_rating_values(ratings, per_coder, eff), scale)
             if decision is None:
-                continue  # applied but nobody rated it — contributes nothing
+                # Applied and nobody rated it: contributes nothing, and says who waits. A
+                # segment group its one coder rated two ways has no rating either (D22).
+                waiting.add(participant_id)
+                continue
             collected.setdefault((participant_id, eff), []).append(
                 {"key": key, "decision": decision}
             )
@@ -534,6 +616,9 @@ def compute_magnitude_rollup(
     return MagnitudeRollup(
         scores=tuple(scores),
         excluded_ratings=excluded,
-        participants_coded_unrated=frozenset(reached - scored),
+        participants_coded_unrated=frozenset(waiting - scored),
         rater_ids=frozenset(raters),
+        people_by_code=people_by_code,
+        nobodys_turns_by_code=nobodys_turns,
+        coder_ids=frozenset(coders),
     )

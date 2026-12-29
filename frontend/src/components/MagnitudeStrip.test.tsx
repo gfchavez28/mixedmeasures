@@ -199,6 +199,220 @@ describe('MagnitudeStrip — a scale too fine to tick', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onCommit).not.toHaveBeenCalled()
   })
+
+  // #2167 — `Number('')` is 0, and 0 is in range. 200 was the only wrong entry ever tried here.
+  it('🔴 Enter in an EMPTY box saves nothing and says what to enter', () => {
+    const { onCommit } = setup({ min: 0, max: 100, step: 1, anchors: [] })
+    press('Enter')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a value between 0 and 100.')
+  })
+
+  it('🔴 emptying a rating of 40 and pressing Enter does not make it 0, nor do spaces', () => {
+    const { onCommit } = setup({ min: 0, max: 100, step: 1, anchors: [] }, 40)
+    for (const value of ['', '  ']) {
+      fireEvent.change(screen.getByRole('spinbutton'), { target: { value } })
+      press('Enter')
+    }
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it('a 0 that was TYPED is a rating', () => {
+    const { onCommit } = setup({ min: 0, max: 100, step: 1, anchors: [] })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
+    press('Enter')
+    expect(onCommit).toHaveBeenCalledWith(0)
+  })
+})
+
+/**
+ * #2168 — *10* is two keys. The 1 was saved as it was pressed, and the 0 went to whatever had the
+ * keyboard next: a rating of 0 on a passage nobody had read. A digit that begins a longer number on
+ * THIS scale waits; every other one still saves in one press.
+ */
+describe('MagnitudeStrip — a number of two digits (#2168)', () => {
+  const says = () => screen.queryByTestId('magnitude-waiting')?.textContent ?? null
+  const scale = (min: number, max: number, step = 1): MagnitudeScale => ({ min, max, step, anchors: [] })
+
+  it('🔴 1 then 0 is ONE rating of 10, and the 1 alone saves nothing', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    press('1')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(says()).toBe('Press Enter for 1, or go on typing for 10.')
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[10]])
+    expect(says()).toBeNull()
+  })
+
+  it('1 then Enter is 1, and Space does what Enter does', () => {
+    for (const key of ['Enter', ' ']) {
+      const { onCommit } = setup(ZERO_TEN)
+      press('1')
+      press(key)
+      expect(onCommit.mock.calls).toEqual([[1]])
+      expect(says()).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('every other digit of 0–10 still saves in one press', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    for (const key of '023456789') press(key)
+    expect(onCommit.mock.calls.flat()).toEqual([0, 2, 3, 4, 5, 6, 7, 8, 9])
+  })
+
+  it('🔴 a digit that cannot follow is refused with its reason: it is neither 5 here nor on the next one', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    press('1')
+    press('5')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(says()).toBe('15 is not on this scale. Press Enter for 1, or go on typing for 10.')
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[10]])
+  })
+
+  it('an arrow, a click, Home and Esc each end the wait, and the 1 is forgotten', () => {
+    const { onCommit, onSkip } = setup(ZERO_TEN)
+    press('1')
+    press('ArrowRight')
+    expect(says()).toBeNull()
+    expect(screen.getByRole('radiogroup')).toHaveAttribute('aria-activedescendant', screen.getByRole('radio', { name: '2' }).id)
+    press('0')
+    press('1')
+    fireEvent.click(screen.getByRole('radio', { name: '4' }))
+    expect(says()).toBeNull()
+    press('1')
+    press('Home')
+    expect(says()).toBeNull()
+    expect(onCommit.mock.calls).toEqual([[0], [4]])
+    press('1')
+    press('Escape')
+    expect(onSkip).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledTimes(2)
+  })
+
+  it('Backspace takes the 1 back: the cursor is where it began', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    const group = screen.getByRole('radiogroup')
+    const began = group.getAttribute('aria-activedescendant')
+    press('1')
+    expect(group).not.toHaveAttribute('aria-activedescendant', began)
+    press('Backspace')
+    expect(says()).toBeNull()
+    expect(group).toHaveAttribute('aria-activedescendant', began)
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[0]])
+  })
+
+  // 🔴 #2226 — six times on five pages, in both browsers: the 7 was refused, never held, and Backspace took the 1.
+  it('🔴 after a refused digit Backspace takes back the refusal alone: 1, 7, Backspace, 0 is 10', () => {
+    const { onCommit } = setup(ZERO_TEN, 3)
+    press('1')
+    press('7')
+    expect(says()).toMatch(/^17 is not on this scale/)
+    press('Backspace')
+    expect(says()).toBe('Press Enter for 1, or go on typing for 10.')
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[10]])
+  })
+
+  it('…a second Backspace takes the 1, and a digit then rates by itself', () => {
+    const { onCommit } = setup(ZERO_TEN)
+    for (const key of ['1', '7', 'Backspace', 'Backspace']) press(key)
+    expect(says()).toBeNull()
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[0]])
+  })
+
+  it('what Enter refused IS held (the 1 of 10 by tens), so there the first Backspace takes it', () => {
+    setup(scale(0, 100, 10))
+    press('1')
+    press('Enter')
+    expect(says()).toMatch(/^1 is not on this scale/)
+    press('Backspace')
+    expect(says()).toBeNull()
+  })
+
+  it('a key HELD down is typed once: 1 does not become 11, nor 7 a second rating', () => {
+    const { onCommit } = setup(scale(0, 20))
+    pressReturning('1')
+    pressReturning('1', { repeat: true })
+    expect(onCommit).not.toHaveBeenCalled()
+    pressReturning('Backspace')
+    pressReturning('7')
+    expect(pressReturning('7', { repeat: true }).defaultPrevented).toBe(true)
+    expect(onCommit.mock.calls).toEqual([[7]])
+  })
+
+  it('to 20, 1 and 2 both begin longer numbers', () => {
+    const { onCommit } = setup(scale(0, 20))
+    press('1')
+    expect(says()).toBe('Press Enter for 1, or go on typing for 10 to 19.')
+    press('7')
+    press('2')
+    expect(says()).toBe('Press Enter for 2, or go on typing for 20.')
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[17], [20]])
+  })
+
+  it('🔴 by tens: 5 then 0 is 50 (it saved 0), and Enter after a 1 that is no point saves NOTHING', () => {
+    const { onCommit } = setup(scale(0, 100, 10))
+    press('1')
+    expect(says()).toBe('Go on typing for 10 or 100.')
+    expect(screen.getByRole('radiogroup')).not.toHaveAttribute('aria-activedescendant')
+    press('Enter')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(says()).toBe('1 is not on this scale. Go on typing for 10 or 100.')
+    press('0')
+    expect(says()).toBe('Press Enter for 10, or go on typing for 100.')
+    press('0')
+    press('5')
+    press('0')
+    expect(onCommit.mock.calls).toEqual([[100], [50]])
+  })
+
+  it('🔴 −1 typed with its minus is −1 (it saved +1)', () => {
+    const { onCommit } = setup(scale(-2, 2))
+    press('-')
+    expect(says()).toBe('Go on typing for −2 or −1.')
+    press('Enter')
+    expect(onCommit).not.toHaveBeenCalled()
+    press('5')
+    expect(says()).toBe('−5 is not on this scale. Go on typing for −2 or −1.')
+    press('1')
+    press('1')
+    expect(onCommit.mock.calls).toEqual([[-1], [1]])
+  })
+
+  it('a scale by halves keeps its one press, and a minus means nothing where no point is below zero', () => {
+    const { onCommit } = setup(scale(0, 5, 0.5))
+    press('-')
+    expect(says()).toBeNull()
+    for (const key of '0125') press(key)
+    expect(onCommit.mock.calls.flat()).toEqual([0, 1, 2, 5])
+  })
+
+  it('the sweep has no cursor: a 1 waits there too, and Backspace leaves none again', () => {
+    const { onCommit } = setupNoPreselect(ZERO_TEN)
+    press('1')
+    expect(onCommit).not.toHaveBeenCalled()
+    press('Backspace')
+    press('Enter')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a value first')
+  })
+
+  it('the sentence stands in the anchors’ line, is no error, and is spoken by the line that was there', () => {
+    setup({ ...ZERO_TEN, anchors: [{ value: 0, label: 'none' }, { value: 10, label: 'complete' }] }, 7)
+    const live = screen.getByTestId('magnitude-strip').querySelector('[aria-live="polite"]')
+    press('1')
+    expect(screen.queryByTestId('magnitude-anchors')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(live).toHaveTextContent('Press Enter for 1, or go on typing for 10.')
+    press('Backspace')
+    expect(screen.getByTestId('magnitude-anchors')).toBeInTheDocument()
+    expect(live).toHaveTextContent('7 out of 10')
+  })
 })
 
 // ── #870 — the keys the strip CLAIMS, the cursor it ANNOUNCES, the hint it GIVES ──
@@ -458,6 +672,106 @@ describe('MagnitudeStrip — a rating between the points is named, not hidden (#
   it('a rating of ZERO between the points is still a rating (the falsy-zero rule)', () => {
     setup({ min: -1, max: 1, step: 2, anchors: [] }, 0)
     expect(screen.getByText(/rated 0, not a point on this scale/)).toBeInTheDocument()
+  })
+})
+
+/**
+ * #2113 — Esc writes nothing, so over a stored rating it KEEPS one. The strip said *Esc leave unrated* there, on
+ * all five pages that draw it.
+ */
+describe('MagnitudeStrip — what Esc does is said of what is stored (#2113)', () => {
+  const esc = () => screen.getByText('Esc').parentElement!.textContent
+
+  it('over nothing it leaves unrated; over a rating — ZERO too — it keeps it', () => {
+    setup()
+    expect(esc()).toMatch(/Esc leave unrated$/)
+    cleanup()
+    setup(BIPOLAR, 0)
+    expect(esc()).toMatch(/Esc keep 0$/)
+    cleanup()
+    setup(BIPOLAR, -0.5)
+    expect(esc()).toMatch(/Esc keep −0\.5$/)
+  })
+
+  it('a rating between the points is kept by its number, and Enter with no point chosen says so', () => {
+    render(<MagnitudeStrip codeName="A" scale={{ min: 0, max: 10, step: 2, anchors: [] }} value={3} onCommit={vi.fn()}
+      onSkip={vi.fn()} preselectMidpoint={false} />)
+    expect(esc()).toMatch(/Esc keep 3$/)
+    press('Enter')
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a value first, or press Esc to keep 3.')
+  })
+
+  it('a group holding two numbers has no one value: the page says what Esc keeps, and what it is rated', () => {
+    render(<MagnitudeStrip codeName="A" scale={BIPOLAR} value={null} escKeeps="−1 and 1" onCommit={vi.fn()} onSkip={vi.fn()} />)
+    expect(esc()).toMatch(/Esc keep −1 and 1$/)
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent('rated −1 and 1')
+  })
+})
+
+/**
+ * #2221 — the passage the scale is for, while it is not the one selected. In the header's one line (the height
+ * is budgeted), and a DESCRIPTION of the scale: its name must not change under a coder who is answering (#770).
+ */
+describe('MagnitudeStrip — which passage it is for (#2221)', () => {
+  const strip = (passage: string | undefined, s = ZERO_TEN, value: number | null = null) => (
+    <MagnitudeStrip codeName="Ten" scale={s} value={value} onCommit={vi.fn()} onSkip={vi.fn()} passage={passage} />)
+  const header = () => screen.getByText('Ten').parentElement!.textContent
+
+  it('says it in place of the question, describes the scale with it, and leaves the name and the cursor alone', () => {
+    const { rerender } = render(strip(undefined))
+    const group = screen.getByRole('radiogroup')
+    press('ArrowRight')
+    const [name, at] = [group.getAttribute('aria-label'), group.getAttribute('aria-activedescendant')]
+    expect(header()).toBe('Ten — how much?')
+    expect(group).not.toHaveAttribute('aria-describedby')
+
+    rerender(strip('Ana: “Turn 1 of the talk”'))   // the recording moves on
+    expect(header()).toBe('Ten — for Ana: “Turn 1 of the talk”')
+    expect(screen.getByRole('radiogroup')).toBe(group)
+    expect(group).toHaveAccessibleDescription('Ana: “Turn 1 of the talk”')
+    expect(group.getAttribute('aria-label')).toBe(name)
+    expect(group.getAttribute('aria-activedescendant')).toBe(at)
+    expect(group).toHaveFocus()
+  })
+
+  it('beside a rating that is no point of the scale it says both', () => {
+    render(strip('“A paragraph”', { min: 0, max: 10, step: 2, anchors: [] }, 3))
+    expect(header()).toBe('Ten — rated 3, not a point on this scale — for “A paragraph”')
+  })
+
+  it('the box of a fine scale is described by it too, together with its own refusal', () => {
+    render(strip('R0002: “…”', { min: 0, max: 100, step: 1, anchors: [] }))
+    const box = screen.getByRole('spinbutton')
+    expect(box).toHaveAccessibleDescription('R0002: “…”')
+    fireEvent.change(box, { target: { value: '900' } })
+    press('Enter')
+    expect(box).toHaveAccessibleDescription('R0002: “…” Enter a value between 0 and 100.')
+  })
+
+  it('#2270 — words already on the page describe both kinds of scale, and the header prints none of them', () => {
+    const page = (s: MagnitudeScale) => (
+      <>
+        <blockquote id="words">All they said.</blockquote>
+        <MagnitudeStrip codeName="Ten" scale={s} value={null} onCommit={vi.fn()} onSkip={vi.fn()} passageElementId="words" />
+      </>)
+    render(page(ZERO_TEN))
+    expect(screen.getByRole('radiogroup')).toHaveAccessibleDescription('All they said.')
+    expect(header()).toBe('Ten — how much?')
+    cleanup()
+
+    render(page({ min: 0, max: 100, step: 1, anchors: [] }))
+    const box = screen.getByRole('spinbutton')
+    fireEvent.change(box, { target: { value: '900' } })
+    press('Enter')
+    expect(box).toHaveAccessibleDescription('All they said. Enter a value between 0 and 100.')
+  })
+})
+
+/** #1949 — a page where the researcher may be typing elsewhere is asked, as the strip mounts. */
+describe('MagnitudeStrip — a page can keep the keyboard', () => {
+  it.each([[true, true], [false, false]])('asked, and answered %s', (answer, takes) => {
+    render(<MagnitudeStrip codeName="A" scale={BIPOLAR} value={null} onCommit={vi.fn()} onSkip={vi.fn()} autoFocus={() => answer} />)
+    expect(document.activeElement === screen.getByRole('radiogroup')).toBe(takes)
   })
 })
 

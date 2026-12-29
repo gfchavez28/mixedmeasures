@@ -101,6 +101,7 @@ describe('SuggestionGhostRow', () => {
     expect(screen.getByTestId('suggestion-ghost-1')).toHaveAttribute('data-state', 'unpaired')
     expect(screen.getByText('Pair manually')).toBeInTheDocument()
     expect(screen.queryByText('Auto-paired')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Accept/ })).not.toBeInTheDocument()   // #2192
   })
 
   it('renders single-dataset state without pairing UI', () => {

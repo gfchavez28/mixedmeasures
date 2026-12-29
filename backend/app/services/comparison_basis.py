@@ -56,8 +56,24 @@ CORRECTION_CSV_LABEL = {
     mt.CORRECTION_HOLM: "Holm",
     mt.CORRECTION_BH: "Benjamini-Hochberg",
     mt.CORRECTION_NONE: "no correction",
+    mt.CORRECTION_BONFERRONI: "Bonferroni",
 }
 assert set(CORRECTION_CSV_LABEL) == mt.CORRECTIONS
+
+
+def list_correction_note(correction: str, family_size: int, one: str, many: str) -> str | None:
+    """A file's sentence about the p-values of a LIST of tests (#1859), without its full
+    stop; ``None`` when no test ran. ``one`` / ``many`` name what was tested (a pair, a
+    variable). The screen's are `lib/list-correction.ts`'s `pairsMethodNote` and `variablesMethodNote`."""
+    if family_size < 1:
+        return None
+    if family_size == 1:
+        return f"1 {one} was tested, so there is nothing to correct for"
+    if correction == mt.CORRECTION_NONE:
+        return f"p values are not corrected for the {family_size} {many} tested"
+    return (f"p values are adjusted across the {family_size} {many} tested "
+            f"({CORRECTION_CSV_LABEL[correction]})")
+
 
 #: The level the stars and ``significant`` are read at — on the ADJUSTED p.
 COMPARISON_ALPHA = 0.05
@@ -368,7 +384,7 @@ def presence_test(successes: list[int], sizes: list[int]) -> dict | None:
 
 
 # ── #1626 (D244): participants with no coding in scope — the words ──────────────
-# A participant with material and NO coding counts as "did not use" every code, which
+# A participant with material and NO coding counts as "not applied" for every code, which
 # is true only once their material has been coded. The result says how many there are
 # per group (`group_totals[g].without_coding`); the client renders the sentence through
 # `frontend/src/lib/coding-completeness.ts`, and the server's CSV writes the SAME
@@ -386,8 +402,8 @@ NO_CODING_PHRASES = {
     NO_CODING_SCOPE_MACHINE: "no coding by the model",
 }
 NO_CODING_NOTE_TAIL = (
-    "They count as not using any code. If their material has not been coded yet, these "
-    "shares are too low, and a group coded less far will look as if it uses codes less."
+    "They count as “not applied” for every code. If their material has not been coded yet, "
+    "these shares are too low, and a group coded less far will look as if codes apply to it less."
 )
 
 
@@ -414,3 +430,34 @@ def no_coding_note(counts: list[tuple[str, int]], scope: str) -> str | None:
     # corpus a group held 74,611 such participants.
     listed = ", ".join(f"{g}: {k:,}" for g, k in counts)
     return f"Some participants have {NO_CODING_PHRASES[scope]} here ({listed}). {NO_CODING_NOTE_TAIL}"
+
+
+# ── #1607: which codes the correction covers — the CSV's words ──────────────────
+# The client says both through `lib/comparison-basis.ts`; `tests/test_comparison_family_1607.py`
+# reads the TS and holds the two to the same words. Straight quotes: a CSV is opened in tools
+# that guess its encoding.
+GROUPING_CODE_LEFT_OUT = "is left out because its coding forms these groups."
+GROUPING_CODES_LEFT_OUT = "are left out because their coding forms these groups."
+
+
+def grouping_codes_note(names: list[str]) -> str | None:
+    """The codes this comparison leaves out, or ``None`` when its groups come from no code."""
+    if not names:
+        return None
+    quoted = [f'"{name}"' for name in names]
+    if len(quoted) == 1:
+        return f"{quoted[0]} {GROUPING_CODE_LEFT_OUT}"
+    return f"{', '.join(quoted[:-1])} and {quoted[-1]} {GROUPING_CODES_LEFT_OUT}"
+
+
+def family_note(basis: dict) -> str | None:
+    """Said when the rows are not the whole family, so a reader counting the p-values in the
+    file does not take that for how many the correction covers. ``None`` when they are, and
+    when no row shown was tested."""
+    if not 0 < basis["family_shown"] < basis["family_size"]:
+        return None
+    tested = f"{basis['family_size']} codes tested"
+    if basis["correction"] == mt.CORRECTION_NONE:
+        return f"p is not corrected for the {tested}, {basis['family_shown']} shown."
+    return (f"p is adjusted across the {tested}, {basis['family_shown']} shown "
+            f"({CORRECTION_CSV_LABEL[basis['correction']]}).")

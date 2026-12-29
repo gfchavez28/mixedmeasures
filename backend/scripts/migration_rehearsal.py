@@ -5,6 +5,12 @@ Build a database at the PREVIOUS release's Alembic revision, fill it with the
 rows this release's migrations put at risk, encrypt it with SQLCipher, run
 `alembic upgrade head`, and assert that every row and every parent link survived.
 
+Then the FIRST START, on a second copy of the same file (2026-12-28): the app's own
+startup opens it, so the copy taken before the update, the migrations and the start's
+data repairs (`services/data_repairs.py`) run as they do for a researcher. What may
+change is a list written by hand (`FIRST_START`); every other value of every table
+must be as it was. A repair never raises, so nothing else would say that one failed.
+
 Why it exists (the gap it closes, found at the v1.3.0 cut, 2026-08-02):
 
   * `dev.db` and the whole test suite run **plaintext SQLite**. The packaged
@@ -27,7 +33,7 @@ migrations (RELEASING §4c).
 
 Usage (from backend/, venv active, sqlcipher3 installed):
 
-    python scripts/migration_rehearsal.py --from-revision d4e8a1c7b2f6   # v1.6.0
+    python scripts/migration_rehearsal.py --from-revision bdf1ffd93239   # v1.9.0
 
 `--from-revision` is the Alembic head of the PREVIOUS release. Find it with:
 
@@ -129,12 +135,46 @@ def _checks(sql: str) -> list[str]:
 
 
 def _structure(conn, table: str) -> dict:
-    """What a rebuild must carry across: the columns (name, type, NOT NULL, default, key —
-    in order) and the CHECK constraints."""
+    """What an upgrade must carry across: the columns (name, type, NOT NULL, default, key —
+    in order), the CHECK constraints, and whether the table never reuses an id."""
+    sql = _table_sql(conn, table)
     return {
         "columns": [tuple(r[1:6]) for r in conn.execute(f"PRAGMA table_xinfo({table})")],
-        "checks": _checks(_table_sql(conn, table)),
+        "checks": _checks(sql),
+        "autoincrement": "AUTOINCREMENT" in sql.upper(),
     }
+
+
+def _sequences(conn) -> dict[str, int]:
+    return dict(conn.execute("SELECT name, seq FROM sqlite_sequence").fetchall()) \
+        if "sqlite_sequence" in _tables(conn) else {}
+
+
+def _rows(conn, table: str) -> dict:
+    """Every row of `table`, id -> {column: value}, as stored."""
+    cur = conn.execute(f"SELECT * FROM {table}")
+    names = [d[0] for d in cur.description]
+    rows = [dict(zip(names, r)) for r in cur]
+    return {r["id"]: r for r in rows}
+
+
+def _data(value):
+    """A stored value with the JSON in it read, at every depth: a saved version holds a section
+    as a string, and that section a chart's settings as another. Spacing is not a difference."""
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return value
+    if isinstance(value, dict):
+        return {k: _data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_data(v) for v in value]
+    return value
+
+
+def _agrees(stored, wanted) -> bool:
+    return _data(stored) == _data(wanted)
 
 
 def _full_rows(conn, table: str, cols: list[str]) -> list[list[str]]:
@@ -167,67 +207,40 @@ def _expected_after(table: str, cols: list[str], rows: list[list[str]]) -> list[
 # correctness. A DATA-REPAIR migration inverts that — the rows it is supposed to
 # rewrite MUST move, and a corpus on which it no-ops proves nothing while exiting 0.
 #
-# ── 1.7.0 (rehearsed 2026-11-19) — TEN table REBUILDS, a data REPAIR, a column + an index ──
+# ── The release after 1.9.0 (rehearsed 2026-12-28) — a table, two columns, TWO DROPPED, NO rebuild ──
 #
-# `--from-revision d4e8a1c7b2f6` — v1.6.0's head (`b72a43c4`). FIVE migrations:
+# `--from-revision bdf1ffd93239` — v1.9.0's head (`ea94f716`; 1.7.0 to 1.9.0 share it).
+# FOUR migrations:
 #
-#   e7b3c5a9d2f4  the joint display's version fence: does nothing, exists to be unknown
-#   f2a6c8d4b1e7  datasets.managed_rater_ids (NULL: no backfill) + ix_code_applications_rated
-#                 on (code_id, user_id, magnitude) WHERE magnitude IS NOT NULL   (#1617/#1623)
-#   b8d4f2a6c0e9  removal_tombstones += each withdrawal's ID in composed (NFC) form and as a
-#                 FOLDED name, rebuilt from the `withdrawn` audit entry           (#1605)
-#   c3a7e1f9b5d8  NINE tables rebuilt with AUTOINCREMENT, each sequence raised to the
-#                 highest id the audit trail names for it                         (#1639)
-#   bdf1ffd93239  `analysis_domains` rebuilt the same way                         (#1678)
+#   c7e2a94d5f16  the `coding_marks` table, empty: one source each (a CHECK), one mark for a
+#                 source and a coder (three partial UNIQUE indexes)                 (#1629)
+#   a4f7d2c8e1b6  datasets.managed_settings + managed_coder_ids, NULL everywhere    (row 62)
+#   d6b1e9f4a7c3  DROPS speakers.original_label and segments.original_speaker_label (#2052)
+#   e3b8c6d1f4a9  coding_marks.non_answers                                          (#2175)
 #
-# 🔴 **The rebuilds are the dangerous half** — the first since the code sets' rebuild of
-# `codes` (`e4a9c7b21f68`, shipped in 1.5.4). A DROP +
-# RENAME with foreign keys ON would CASCADE out of `codes` into the coding, out of the
-# three source tables into every segment and its coding, out of `excerpt` into a note's
-# link (SET NULL), out of `participants` into speakers and dataset rows (SET NULL), and
-# out of `analysis_domains` into its members. Every one of those children is seeded and
-# compared whole, BY ID (`FULL_ROW_TABLES`); each rebuilt table's columns, CHECK
-# constraints, indexes and FKs are compared before and after (`REBUILT_TABLES`); and
-# AUTOINCREMENT must be ABSENT before and PRESENT after, or its arrival proves nothing.
+# 🔴 **The drops are the dangerous half, and so is a column ADDED the wrong way.** Each is a
+# plain ALTER. A batch would rebuild `segments`, which every coding hangs from, or `datasets`,
+# which would lose AUTOINCREMENT and its counter (it did, on the way back: `alembic/the internal design notes).
+# So no table may be rebuilt here: every table's columns, CHECKs, indexes, FKs, AUTOINCREMENT and
+# counter are compared before and after, and every row of every table by id. The two columns are
+# seeded with a real name in them and must be GONE; any other column that goes is a loss.
 #
-# 🔴 **The sequence seed is a claim about NUMBERS, so it is asserted against literals**
-# (`SEQ_EXPECTED`, not the revision's formula): the audit trail names a code, a
-# conversation, a variable group and withdrawn participants ABOVE each table's highest
-# id (a deleted newest row), and a dataset column BELOW it; `materials` has no audit
-# kind. The behavioural checks then insert a code and a variable group with no id and
-# require the id after the seeded sequence — the reuse #1639/#1678 end.
+# 🔴 **Most of what this release does to old data is NOT in a migration.** Nine repairs join the
+# app's start: names (#2091) and prose (#2094) out of the activity log, saved charts' types
+# (#1823) and names (#2248), grouped results (#2029), unused joined speakers (#2057), Windows text
+# (#2104), Canvas quotes (#2128, #2133), kept names and jottings (#2183, #2185). Each swallows its
+# own failure, so a start that repaired nothing looks like one that did. `FIRST_START` is what they
+# must leave, worked out by hand from the upgrade notes, never from their code; each has a row
+# beside it that must stay. Several write ONE Canvas section, so their order is under test too.
 #
-# 🔴 **The withdrawal repair MUST add rows** (RELEASING §4c). `TOMBSTONES_ADDED` is the
-# set it must add and nothing else: a DECOMPOSED ID (`W_NFD_ID`, which reads the same on
-# screen) gains its composed hash and its folded name; an ASCII ID gains only its folded
-# name (its composed hash IS the stored one); the same ID withdrawn twice adds one row;
-# an unreadable entry, an entry in a project with no uuid and a non-withdrawal entry add
-# nothing. The rows seeded before it must come through unchanged.
+# ── 1.7.0's, 1.6.0's and 1.5.8's fixtures CHANGE SIDES ────────────────────────
 #
-# The new column must arrive NULL on every dataset (`NEW_COLUMNS` — "no record", so the
-# live rule answers), and the new index must not exist before, must cover exactly
-# `(code_id, user_id, magnitude)`, must be PARTIAL on `magnitude IS NOT NULL` and must NOT
-# be unique. The fence has nothing to assert beyond the revision reaching head.
-#
-# ── 1.6.0's fixtures CHANGE SIDES ─────────────────────────────────────────────
-#
-# 🔴 `d4e8a1c7b2f6` IS `--from-revision`, so #1597's queue repair and #1463's index ran
-# BELOW this cut, on the empty database the build makes, and 1.6.0's "QUEUE_EXPECTED
-# arrives queued" would pass VACUOUSLY. The queue is seeded as that repair LEFT it (both
-# of `G_SPLIT`'s turns marked, nothing else) and asserted invariant: 1.7.0 must queue no
-# turn and rewrite no marker. `ix_code_applications_code_user` is compared as an existing
-# index of `code_applications` (`INDEXED_TABLES`).
-#
-# ── 1.5.8's fixtures CHANGE SIDES ─────────────────────────────────────────────
-#
-# 🔴 `b5d1f7a3c9e2` IS `--from-revision`, so `users.uuid`, `removal_tombstones` and #1368
-# D4's repair all ran BELOW this cut, on the empty database the build makes — and the 1.5.8
-# block's "arrives SET / EMPTY / MARKED" would pass VACUOUSLY (an IDENTITY check over
-# NULL uuids would even FAIL for the wrong reason: raw SQL writes none). They are seeded
-# at REAL values instead and asserted invariant: every coder with a distinct uuid, one
-# withdrawal record, and the four computed columns at their POST-repair `stale` flags.
-# The 1.5.8 behavioural checks (two coders cannot share a uuid, two may hold none, a
-# project takes many withdrawals) stay, as coverage of the BUILT database.
+# 🔴 Their migrations sit AT or BELOW `--from-revision` now, so they run on the empty database
+# the build makes, and "arrives with AUTOINCREMENT / queued / marked" would pass VACUOUSLY. Each is
+# seeded as that release LEFT it and asserted invariant: the ten AUTOINCREMENT tables with their
+# counters above deleted rows (`SEQ_EXPECTED`), the withdrawal record with the forms #1605 added
+# (`TOMBSTONES_REPAIRED`), `managed_rater_ids` at a real value, #1597's queue, every coder's uuid,
+# #1368 D4's flags. Their behavioural checks stay, as coverage of the BUILT database.
 #
 # ── v1.5.3's fixtures ─────────────────────────────────────────────────────────
 #
@@ -380,51 +393,50 @@ SEG_SPLIT_A, SEG_ALREADY_QUEUED, SEG_ONE_A, SEG_ONE_B, SEG_UNGROUPED = 40, 41, 4
 APP_SPLIT_A, APP_SPLIT_B, APP_ONE_A, APP_ONE_B = 21, 22, 23, 24
 APP_UNGROUPED_LEAD, APP_UNGROUPED_TEAM, APP_UNGROUPED_CONSENSUS = 25, 26, 27
 MARKER_SEEDED = 5
-# 1.7.0: the repair is BELOW this cut, so the seed holds what it LEFT — a marker on every
+# The repair is BELOW this cut, so the seed holds what it LEFT — a marker on every
 # turn of G_SPLIT (the one from before it, and the one it added) — and the upgrade must
 # leave exactly these, as the same rows.
 MARKER_SPLIT_A = 6
 QUEUE_EXPECTED = (SEG_SPLIT_A, SEG_ALREADY_QUEUED)
 
-# ── 1.7.0's rebuilds (`c3a7e1f9b5d8` #1639, `bdf1ffd93239` #1678) ──────────────
+# ── 1.7.0's rebuilds (`c3a7e1f9b5d8` #1639, `bdf1ffd93239` #1678), BELOW this cut ──
 #
-# The ten tables rebuilt with AUTOINCREMENT, and the sequence each must arrive holding —
-# LITERALS, worked by hand from the seed: the highest id the table holds, raised to the
-# highest id the audit trail names for its kind when that is higher.
-#   codes             ids 1 2 7 12; a code 15 was created and deleted (audit)   → 15
-#   dataset_columns   highest 83; the audit names 50, BELOW it                    → 83
-#   conversations     id 1; conversation 6 was deleted (audit)                    → 6
-#   documents, observations   id 1 each, no audit                                 → 1
-#   datasets          ids 1 5 9                                                    → 9
-#   materials         ids 3 8; materials have no audit kind                       → 8
-#   excerpt           ids 1 2 3                                                    → 3
-#   participants      ids 7 11; withdrawn participants 13 14 16 17 (audit)        → 17
-#   analysis_domains  ids 2 4; variable group 9 was deleted (audit)               → 9
+# The ten tables that never reuse an id, and the counter each is SEEDED with and must keep —
+# LITERALS, worked by hand: the highest id the table holds, or a deleted row's above it.
+#   codes             ids 1 2 7 12; code 15 was created and deleted                → 15
+#   dataset_columns   highest 166                                                  → 166
+#   conversations     ids 1 31; conversation 36 was deleted                        → 36
+#   documents         ids 1 41 42 43 44                                            → 44
+#   observations      id 1                                                         → 1
+#   datasets          ids 1 5 9 61 62 63                                           → 63
+#   materials         ids 3 8 101 102                                              → 102
+#   excerpt           ids 1 2 3 201 to 204; quote 299 was deleted                  → 299
+#   participants      ids 7 11 57 58; participant 59 was deleted                   → 59
+#   analysis_domains  ids 2 4 21; variable group 24 was deleted                    → 24
 SEQ_EXPECTED = {
-    "codes": 15, "dataset_columns": 83, "conversations": 6, "documents": 1,
-    "observations": 1, "datasets": 9, "materials": 8, "excerpt": 3, "participants": 17,
-    "analysis_domains": 9,
+    "codes": 15, "dataset_columns": 166, "conversations": 36, "documents": 44,
+    "observations": 1, "datasets": 63, "materials": 102, "excerpt": 299, "participants": 59,
+    "analysis_domains": 24,
 }
-REBUILT_TABLES = tuple(SEQ_EXPECTED)
-# The sequences the AUDIT must raise above the table's own highest id: if the seed ever
-# stops putting one above, its check is inert against a revision that seeds nothing.
-SEQ_RAISED_BY_AUDIT = ("codes", "conversations", "participants", "analysis_domains")
+# The counters that stand ABOVE the table's own highest id: a rebuild that starts a counter
+# from the rows again gives a deleted row's id to the next one, and only these can tell.
+SEQ_ABOVE_ITS_ROWS = ("codes", "conversations", "excerpt", "participants", "analysis_domains")
 # (id, entity_type, entity_id, action) — create and delete entries as the doors log them.
 SEQ_AUDIT = (
     (90, "code", 15, "created"), (91, "code", 15, "deleted"),
     (92, "dataset_column", 50, "deleted"),
-    (93, "conversation", 6, "deleted"),
-    (94, "analysis_domain", 9, "deleted"),
+    (93, "conversation", 36, "deleted"),
+    (94, "analysis_domain", 24, "deleted"),
 )
 MATERIAL_COLLECTION, MATERIAL_A, MATERIAL_B = 2, 3, 8
 DOMAIN_A, DOMAIN_B = 2, 4
 SPEAKER_LINKED = 3
 NOTE_ON_EXCERPT, EXCERPT_NOTED = 5, 2
 
-# ── 1.7.0's withdrawal repair (`b8d4f2a6c0e9`, #1605) ──────────────────────────
+# ── 1.7.0's withdrawal repair (`b8d4f2a6c0e9`, #1605), BELOW this cut ───────────
 #
 # Project 1 carries a uuid (the tombstones are keyed by it); `PROJECT_OTHER` carries none,
-# so its withdrawal cannot be keyed and must be skipped.
+# so its withdrawal could not be keyed and has no record.
 PROJECT_UUID_MAIN = "7b0a7b0a-0000-4000-8000-000000000001"
 # The DECOMPOSED form (an `i` + a combining acute): it reads as "María López" on screen,
 # and 1.6.0 hashed it as written, so a transcript writing the composed form brought her back.
@@ -470,56 +482,37 @@ def _name_folded(name: str) -> str:             # 1.7.0: spacing, capitals and e
         "NFD", unicodedata.normalize("NFD", spaced).casefold()))
 
 
-# What the repair must ADD, as (project_uuid, kind, hash) — and nothing else.
-TOMBSTONES_ADDED = {
-    (PROJECT_UUID_MAIN, "participant", _id_composed(W_NFD_ID)),
-    (PROJECT_UUID_MAIN, "participant_name", _name_folded(W_NFD_ID)),
-    (PROJECT_UUID_MAIN, "participant_name", _name_folded(W_ASCII_ID)),
-}
+# What that repair ADDED, as (id, project_uuid, kind, hash): seeded, and compared whole.
+TOMBSTONES_REPAIRED = (
+    (9, PROJECT_UUID_MAIN, "participant", _id_composed(W_NFD_ID)),
+    (10, PROJECT_UUID_MAIN, "participant_name", _name_folded(W_NFD_ID)),
+    (11, PROJECT_UUID_MAIN, "participant_name", _name_folded(W_ASCII_ID)),
+)
+# 1.7.0's `datasets.managed_rater_ids`, as a refresh leaves it on the participant table.
+MANAGED_RATER_IDS = json.dumps([LEAD_CODER, TEAM_CODER])
 
-# 1.7.0 rebuilds the ten `REBUILT_TABLES`. Every index on these is compared with its
-# CREATE statement — a dropped UNIQUE index leaves a constraint unenforced and nothing
-# else looks wrong, and batch reflection is what re-creates a rebuilt table's indexes
-# (the partial ones on `datasets`, `dataset_columns` and `excerpt` included).
-INDEXED_TABLES = (
-    "codes", "code_applications", "code_category_memberships", "code_sets", "users",
-    "documents", "datasets", "dataset_columns", "removal_tombstones",
-    "consensus_stale_targets", "segment_groups", "segments",
-    "conversations", "observations", "materials", "excerpt", "participants",
-    "analysis_domains", "analysis_domain_members", "speakers", "notes",
-)
-# `PRAGMA foreign_key_list` before and after: each rebuilt table's own FKs (the batch
-# re-declares them) and its children's.
-FK_TABLES = (
-    "codes", "code_applications", "code_category_memberships", "code_sets",
-    *REBUILT_TABLES, "segments", "notes", "speakers", "dataset_rows", "dataset_values",
-    "analysis_domain_members", "recode_definitions",
-)
-# Every PRE-EXISTING column of every seeded row, compared whole — against what it must
-# hold AFTER, which is what it held before except `EXPECTED_REWRITES`. Listing columns
-# by hand is how a column added later goes unchecked, so the column list is read from
-# the database at seed time. 1.7.0: the ten rebuilt tables and every child a CASCADE or
-# SET NULL out of them would reach.
-FULL_ROW_TABLES = (
-    "codes", "users", "code_applications", "code_category_memberships",
-    "code_categories", "code_equivalence_groups", "code_sets",
-    "documents", "datasets", "dataset_columns", "dataset_rows",
-    "removal_tombstones", "segment_groups", "segments",
-    "projects", "conversations", "observations", "materials", "material_collections",
-    "excerpt", "participants", "analysis_domains", "analysis_domain_members",
-    "speakers", "notes", "dataset_values", "recode_definitions", "audit_entries",
-    "equivalence_groups",
-)
+# EVERY table the old revision has is compared: each row whole and by id, its columns, CHECKs,
+# indexes (by their CREATE statement) and FKs. The lists that stood here until 2026-12-28 named
+# the tables a rebuild could reach, and left out those that hold Canvases, memos, jottings,
+# saved tests and results. These two are read on their own.
+NOT_ROWS = ("alembic_version", "sqlite_sequence")
 # Tables this cut ADDS rows to: the full-row comparison reads only the rows seeded before
-# the upgrade, and what was added is asserted on its own (`TOMBSTONES_ADDED`).
-GROWING_TABLES = ("removal_tombstones",)
+# the upgrade, and what was added is asserted on its own. None this cut.
+GROWING_TABLES: tuple = ()
 # (table, column) -> {row id: the value the repair must leave there}. The full-row
 # comparison expects these too, so a repair that moved nothing — or moved a row it
-# must not — fails there as well as in its own check below. 1.7.0's repair rewrites no
-# existing row (it only ADDS tombstones), and #1368 D4's flags are seeded post-repair,
-# so nothing here moves this cut.
+# must not — fails there as well as in its own check below. No migration of this cut
+# rewrites a row, and #1368 D4's flags are seeded post-repair, so nothing here moves.
 EXPECTED_REWRITES = {
     ("dataset_columns", "stale"): {cid: after for cid, (_, _, after) in REPAIR_STALE.items()},
+}
+# (table, column) -> why it must be GONE after the upgrade. Any other column that goes is a
+# loss, and one of these that stays is a failure too. The rest of the row is compared whole.
+DROPPED_COLUMNS = {
+    ("speakers", "original_label"):
+        "#2052 (`d6b1e9f4a7c3`): it kept the name a researcher typed an ID over",
+    ("segments", "original_speaker_label"):
+        "#2052 (`d6b1e9f4a7c3`): it kept, on every turn, a name a later rename replaced",
 }
 
 # ── What this cut must ADD, per column: the value it must arrive HOLDING, and why ──
@@ -528,30 +521,359 @@ EXPECTED_REWRITES = {
 # identity — `project_portability._file_coder_uuid` takes a non-empty string of at most
 # 36 characters and treats anything else as NO identity.
 IDENTITY = object()
-# 1.7.0 adds one (`f2a6c8d4b1e7`); 1.5.8's `users.uuid` is seeded at real values above.
+# Row 62 adds two (`a4f7d2c8e1b6`).
 NEW_COLUMNS: dict = {
     "datasets": {
-        "managed_rater_ids": (
-            None, "it records whose ratings a participant table's snapshot holds, which only "
-            "a refresh can know; NULL is 'no record', so the live rule answers (D222)"),
+        "managed_settings": (
+            None, "whose coding a participant table's code columns state; no table holds one yet"),
+        "managed_coder_ids": (
+            None, "whose codings its cells hold, which blind mode asks; NULL is 'no record', "
+            "which only a refresh can end"),
     },
 }
-# New tables that must arrive EMPTY, and why. This cut adds none (1.5.8's
-# `removal_tombstones` is seeded with a real withdrawal above).
-NEW_TABLES_EMPTY: dict = {}
-# New FKs: (table, column) -> (referenced table, ON DELETE). This cut adds none.
-NEW_FKS: dict = {}
+# New tables that must arrive EMPTY, and why.
+NEW_TABLES_EMPTY: dict = {
+    "coding_marks": "nobody has said they finished a source, and codings cannot tell who read what",
+}
+# New FKs: (table, column) -> (referenced table, ON DELETE).
+NEW_FKS: dict = {
+    ("coding_marks", column): (parent, "CASCADE") for column, parent in (
+        ("project_id", "projects"), ("conversation_id", "conversations"),
+        ("document_id", "documents"), ("dataset_column_id", "dataset_columns"),
+        ("user_id", "users"))
+}
 # Indexes this cut must CREATE: name -> (table, columns, must it be UNIQUE?, its partial
 # WHERE or None, why). Each must also be ABSENT before the upgrade, or its arrival proves
-# nothing. (1.6.0's `ix_code_applications_code_user` is below this cut: an existing index
-# of `code_applications`, compared by `INDEXED_TABLES`.)
+# nothing.
 NEW_INDEXES = {
-    "ix_code_applications_rated": (
-        "code_applications", ("code_id", "user_id", "magnitude"), False,
-        "magnitude IS NOT NULL",
-        "many coders rate one code, so a unique index would refuse the second rating; and "
-        "without the predicate it indexes every unrated coding the live rule must skip"),
+    "ix_coding_marks_project_id": (
+        "coding_marks", ("project_id",), False, None, "a project holds many marks"),
+    **{f"ix_coding_mark_{kind}_user_unique": (
+        "coding_marks", (column, "user_id"), True, f"{column} IS NOT NULL",
+        "marking a source again must update the coder's one mark, never add a second")
+       for kind, column in (("conversation", "conversation_id"), ("document", "document_id"),
+                            ("column", "dataset_column_id"))},
 }
+
+
+# ══ THE FIRST START: a third study, whose names were replaced with IDs in 1.9.0 ══════════
+#
+# Maria Lopez is P-07 here, the dataset *Pay records* is DS-01, and an interview with Kai was
+# deleted. What 1.9.0 left behind is seeded as it wrote it (its own code, `ea94f716`), beside a row
+# of each kind that is right already and must stay.
+PROJECT_NAMES = 3
+CONV_RENAMED, CONV_DELETED = 31, 30
+MARIA, P07 = "Maria Lopez interview", "P-07 interview"
+SPEAKER_RENAMED, SPEAKER_UNUSED, SPEAKER_HIDDEN, SPEAKER_LINKED_PAIR = 51, 52, 53, 54
+# Text documents: one from Windows, as 1.9.0 read it; and three that hold the same characters and
+# must stay: a Word file, one with a character Windows has no letter for (another alphabet), and
+# one whose kept original is UTF-8 and really holds a U+0085.
+DOC_WINDOWS, DOC_WORD, DOC_OTHER_ALPHABET, DOC_UTF8 = 41, 42, 43, 44
+WINDOWS_TEXT = "\x93It\x92s fine\x94 \x96 wait\x85then go"
+WINDOWS_TEXT_REPAIRED = "“It’s fine” – wait…then go"
+DS_RENAMED, DS_WAVE_2, DS_PEOPLE = 61, 62, 63
+COL_PAY, COL_TEAM, COL_PAY_2, COL_TEAM_2, COL_ROLE, COL_WHY = 161, 162, 163, 164, 165, 166
+CHART, CHART_WITH_A_TYPE, CHART_DELETED = 101, 102, 99
+CHART_CONFIG = {"title": "Pay", "metric_type": "mean", "column_ids": [COL_PAY], "domain_ids": [],
+                "grouping_column_id": COL_TEAM}
+CANVAS, SECTION, SECTION_PLAIN, SAVED_VERSION = 81, 91, 92, 95
+# Metrics, by what their grouping reads: one dataset (its numbers stand), a variable two surveys
+# share, a variable of the participant table (both: computed again), and no grouping at all.
+METRIC_ONE_SURVEY, METRIC_SHARED, METRIC_PERSON, METRIC_PLAIN = 11, 12, 13, 14
+
+
+def _section(after: bool) -> dict:
+    """The Canvas section that five repairs write, as 1.9.0 left it and as it must read after."""
+    def was_now(was, now):
+        return now if after else was
+
+    def chart(material: int, config: dict, title: str) -> dict:
+        return {"type": "chart-embed", "attrs": {
+            "materialId": material, "config": json.dumps(config), "title": title, "materialTag": None}}
+
+    def quote(quote_id: int, words: str, line: str, conversation: int | None = None) -> dict:
+        return {"type": "excerpt-embed", "attrs": {
+            "excerptId": quote_id, "displayText": words, "sourceContext": line,
+            "conversationId": conversation, "observationId": None}}
+
+    config = was_now(CHART_CONFIG, {**CHART_CONFIG, "chart_type": "vertical_bar"})
+    interview = was_now(MARIA, P07)
+    return {"type": "doc", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Pay and work"}]},
+        chart(CHART, config, was_now("Mean · Pay records: Pay by Team", "Mean · DS-01: Pay by Team")),
+        chart(CHART, config, "What they earn"),                # a title of the researcher's own
+        chart(CHART_DELETED, CHART_CONFIG, "An old chart"),    # nothing says what it was drawn as
+        quote(201, "I like the work here.", interview, CONV_RENAMED),
+        # Its turn was corrected in 1.9.0. The words are too unlike for anything but the activity
+        # log to say that this quote once said them, and the repairs before it clear that log.
+        quote(202, was_now("Ask Maria about that, she knows.", "Ask my manager about that."),
+              interview, CONV_RENAMED),
+        quote(203, was_now("It\x92s fine", "It’s fine"), "Field notes"),
+        quote(204, "Too low", was_now("Pay records › Why", "DS-01 › Why")),
+        quote(299, "I like the work here.", interview, CONV_RENAMED),    # the quote was deleted
+        quote(298, "We left early.", "Kai interview", CONV_DELETED),     # its interview was: stays
+    ]}
+
+
+SECTION_SEARCH_WAS = (
+    "Pay and work Mean · Pay records: Pay by Team What they earn An old chart I like the work here. "
+    "Ask Maria about that, she knows. It\x92s fine Too low I like the work here. We left early.")
+SECTION_SEARCH = (
+    "Pay and work Mean · DS-01: Pay by Team What they earn An old chart I like the work here. "
+    "Ask my manager about that. It’s fine Too low I like the work here. We left early.")
+SECTION_REFS = json.dumps([{"type": "material", "id": i} for i in (CHART, CHART, CHART_DELETED)]
+                          + [{"type": "excerpt", "id": i} for i in (201, 202, 203, 204, 299, 298)])
+
+
+def _saved_version(after: bool) -> dict:
+    return {
+        "format_version": 1, "introduction": None, "relationships": [], "pending_items": [],
+        "themes": [{
+            "id": SECTION, "name": "Findings", "section_type": "theme", "description": None,
+            "color": None, "doc_order": 0, "table_column_order": 0, "viz_x": None, "viz_y": None,
+            "content": json.dumps(_section(after)),
+            "searchable_text": SECTION_SEARCH if after else SECTION_SEARCH_WAS,
+            "referenced_source_ids": SECTION_REFS, "parent_theme_id": None}]}
+
+
+def _turn(old: str, new: str) -> dict:
+    return {"old_text": old, "new_text": new, "quote_rebase": []}
+
+
+# (id, action, entity_type, entity_id, details, details after the first start or None: they stay)
+FIRST_START_AUDIT = (
+    (201, "imported", "conversation", CONV_DELETED, {"name": "Kai interview", "segment_count": 1}, None),
+    (202, "created", "excerpt", 298, {"segment_id": 129, "dataset_value_id": None}, None),
+    (203, "deleted", "conversation", CONV_DELETED, {"name": "Kai interview"}, None),
+    (204, "imported", "conversation", CONV_RENAMED, {"name": MARIA, "segment_count": 4}, None),
+    (205, "imported", "document", DOC_WINDOWS, {"name": "Field notes", "format": "txt", "segments": 2}, None),
+    (206, "imported", "dataset", DS_RENAMED, {"name": "Pay records", "columns_created": 3}, None),
+    (207, "created", "excerpt", 201, {"segment_id": 131, "dataset_value_id": None}, None),
+    (208, "created", "excerpt", 202, {"segment_id": 132, "dataset_value_id": None}, None),
+    (209, "created", "excerpt", 203, {"segment_id": 141, "dataset_value_id": None}, None),
+    (210, "created", "excerpt", 204, {"segment_id": None, "dataset_value_id": 401}, None),
+    (211, "created", "excerpt", 299, {"segment_id": 131, "dataset_value_id": None}, None),
+    (212, "deleted", "excerpt", 299, {"segment_id": 131}, None),
+    # A turn's old words stay: a withdrawal finds a person's quotes by them (#2093).
+    (213, "segment_updated", "segment", 132,
+     _turn("Ask Maria about that, she knows.", "Ask my manager about that."), None),
+    (214, "merged", "segment", 135, {"merged_segment_ids": [133, 134], "soft_deleted_count": 2}, None),
+    (215, "updated", "conversation", CONV_RENAMED, {"name": P07}, None),
+    (216, "dataset_updated", "dataset", DS_RENAMED, None, None),
+    # #2091: who it is stays (the entry's id), and so does what changed beside the name.
+    (217, "speaker_role_updated", "speaker", SPEAKER_RENAMED,
+     {"speaker_name": "Maria Lopez", "is_facilitator": True},
+     {"speaker_name": None, "is_facilitator": True, "redacted": "names_not_kept"}),
+    (218, "created", "participant", 57, {"identifier": "Maria Lopez"},
+     {"identifier": None, "redacted": "names_not_kept"}),
+    (219, "updated", "participant", 57,
+     {"identifier": "P-07", "display_name": "Maria L.", "role": "Nurse"},
+     {"identifier": None, "display_name": None, "role": "Nurse", "redacted": "names_not_kept"}),
+    # Nothing else says who was deleted, so that entry keeps it.
+    (220, "deleted", "participant", 59, {"identifier": "P-21"}, None),
+    # #2094
+    (221, "created", "memo", 131, {"entity_type": "project", "entity_id": 3, "title": "On Maria"},
+     {"entity_type": "project", "entity_id": 3, "title": None, "redacted": "words_not_kept"}),
+    (222, "updated", "memo", 131, {"title": "On P-07", "content": "Maria sounded tired."},
+     {"title": None, "content": None, "redacted": "words_not_kept"}),
+    (223, "updated", "note", 71, {"content": "Maria again"},
+     {"content": None, "redacted": "words_not_kept"}),
+)
+
+#: A row the first start must delete.
+GONE = object()
+#: (table, id) -> why, and GONE or {column: what it must hold after}. JSON is written as Python and
+#: compared as data, at every depth. Everything NOT here must be as it was.
+FIRST_START: dict = {
+    **{("audit_entries", i): ("#2094" if kind in ("memo", "note") else "#2091", {"details": after})
+       for i, _, kind, _, _, after in FIRST_START_AUDIT if after is not None},
+    # The older fixture's *created* entry names a participant too.
+    ("audit_entries", 106): ("#2091", {"details": {"identifier": None, "redacted": "names_not_kept"}}),
+    ("materials", CHART): ("#1823 and #2248", {
+        "config": {**CHART_CONFIG, "chart_type": "vertical_bar"},
+        "auto_name": "Mean · DS-01: Pay by Team"}),
+    ("computed_results", 301): ("#2029", {
+        "result_data": {"mean": 2.0, "std": 1.0, "grouping_rule": "person_and_shared"}}),
+    ("metric_definitions", METRIC_SHARED): ("#2029", {"stale": 1}),
+    ("metric_definitions", METRIC_PERSON): ("#2029", {"stale": 1}),
+    ("statistical_tests", 15): ("#2029", {"stale": 1}),
+    ("speakers", SPEAKER_UNUSED): ("#2057", GONE),
+    # The old ellipsis counted as a space, so *wait…then* was two words and is one.
+    ("segments", 141): ("#2104", {"text": WINDOWS_TEXT_REPAIRED, "word_count": 5}),
+    ("canvas_themes", SECTION): ("#2104, #2128, #2133, #1823 and #2248", {
+        "content": _section(after=True), "searchable_text": SECTION_SEARCH}),
+    ("canvas_snapshots", SAVED_VERSION): ("#2104, #2128, #2133, #1823 and #2248", {
+        "snapshot_data": _saved_version(after=True)}),
+    ("documents", DOC_WINDOWS): ("#2183", {"source_filename": "Field notes.txt"}),
+    ("documents", 1): ("#2183", {"source_filename": "Brief.pdf"}),
+    ("scratchpad_entries", 121): ("#2185", {"context_hint": "Conversations"}),
+    ("scratchpad_entries", 123): ("#2185", GONE),
+    ("scratchpad_entries", 126): ("#2185", {"context_hint": "Datasets"}),
+}
+#: Every repair the start runs, in its order (`data_repairs.run_data_repairs`). The first five,
+#: `repair_material_rc_keys`, `repair_record_scores` and the backfill ran at 1.9.0's own starts, so
+#: they must find nothing here; the other nine have their rows above. A repair that is not in this
+#: list fails the run: nine joined the start after 1.9.0 and nothing said no rehearsal knew them.
+REHEARSED_REPAIRS = (
+    "repair_reverse_recodes", "repair_missing_value_numbers", "repair_tool_column_rules",
+    "repair_deleted_project_audit", "repair_leftover_audit_words", "repair_logged_names",
+    "repair_logged_prose", "repair_material_rc_keys", "repair_saved_chart_types",
+    "repair_record_scores", "repair_grouped_results", "repair_unused_combined_speakers",
+    "repair_windows_text", "repair_quote_sources", "repair_kept_names", "repair_chart_names",
+    "run_media_duration_backfill",
+)
+#: Tables whose edit time may move with a repaired row: no screen shows it or sorts by it. Every other
+#: `updated_at` must stand. A document's is shown and sorts its list, and #2183's repair keeps it.
+UNSEEN_EDIT_TIMES = ("canvas_themes", "metric_definitions", "scratchpad_entries", "statistical_tests")
+#: `PRAGMA user_version` once #2128's repair has read every Canvas; 0 on a 1.9.0 database.
+QUOTES_SETTLED = 2
+
+
+def _seed_first_start(x, data_dir: Path) -> None:
+    """Project 3, and the two originals on disk that #2104's repair asks."""
+    def put(table: str, **row) -> None:
+        x(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+          tuple(row.values()))
+
+    made = {"created_at": NOW}
+    dated = {"created_at": NOW, "updated_at": NOW}
+    put("projects", id=PROJECT_NAMES, user_id=LEAD_CODER, name="Names replaced", status="active",
+        project_uuid="7b0a7b0a-0000-4000-8000-000000000003", **dated)
+    for pid, identifier in ((57, "P-07"), (58, "P-08")):
+        put("participants", id=pid, project_id=PROJECT_NAMES, identifier=identifier, **dated)
+    for sid, name, label, participant in (
+        (SPEAKER_RENAMED, "P-07", "Maria Lopez", 57),
+        (SPEAKER_UNUSED, "Maria & Sam", None, None),
+        (SPEAKER_HIDDEN, "Dana & Lee", None, None),          # worn by a turn hidden under a join
+        (SPEAKER_LINKED_PAIR, "Ana & Kim", None, 58),        # worn by none, but somebody's
+    ):
+        put("speakers", id=sid, project_id=PROJECT_NAMES, name=name, original_label=label,
+            is_facilitator=0, color_index=1, participant_id=participant, **made)
+
+    put("conversations", id=CONV_RENAMED, project_id=PROJECT_NAMES, name=P07, status="imported",
+        media_offset_seconds=0.0, **dated)
+    for did, name, filename, fmt in (
+        (DOC_WINDOWS, "Field notes", "Maria Lopez notes.txt", "txt"),
+        (DOC_WORD, "Memo to staff", "Memo to staff.docx", "docx"),
+        (DOC_OTHER_ALPHABET, "Old list", "Old list.txt", "txt"),
+        (DOC_UTF8, "Lines", "Lines.txt", "txt"),
+    ):
+        put("documents", id=did, project_id=PROJECT_NAMES, name=name, source_filename=filename,
+            source_format=fmt, segmentation_mode="paragraph", **dated)
+    for sid, conversation, document, text, words, extra in (
+        (131, CONV_RENAMED, None, "I like the work here.", 5, {"speaker_id": SPEAKER_RENAMED}),
+        (132, CONV_RENAMED, None, "Ask my manager about that.", 5, {"speaker_id": SPEAKER_RENAMED}),
+        (135, CONV_RENAMED, None, "We talked. A lot.", 4,
+         {"speaker_id": SPEAKER_RENAMED, "is_merge_result": 1}),
+        (133, CONV_RENAMED, None, "We talked.", 2, {"speaker_id": SPEAKER_HIDDEN, "merged_into_id": 135}),
+        (134, CONV_RENAMED, None, "A lot.", 2, {"speaker_id": SPEAKER_RENAMED, "merged_into_id": 135}),
+        (141, None, DOC_WINDOWS, WINDOWS_TEXT, 6, {}),
+        (142, None, DOC_WINDOWS, "No marks here.", 3, {}),
+        (143, None, DOC_WORD, "\x93quoted\x94", 1, {}),
+        (144, None, DOC_OTHER_ALPHABET, "\x81\x93x\x94", 1, {}),
+        (145, None, DOC_UTF8, "line\x85end", 2, {}),
+    ):
+        put("segments", id=sid, conversation_id=conversation, document_id=document,
+            sequence_order=sid, text=text, word_count=words,
+            original_speaker_label="Maria Lopez" if conversation else None, **made,
+            **{"is_starred": 0, "is_merge_result": 0, "is_split_result": 0, **extra})
+    # Not UTF-8, so 1.9.0 read it as latin-1; and one that is.
+    for did, original in ((DOC_WINDOWS, f"{WINDOWS_TEXT}\n\nNo marks here.".encode("latin-1")),
+                          (DOC_UTF8, "line\x85end".encode("utf-8"))):
+        kept = data_dir / "documents" / str(PROJECT_NAMES) / str(did) / "original.txt"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(original)
+
+    for did, name, extra in ((DS_RENAMED, "DS-01", {}), (DS_WAVE_2, "Wave 2", {}),
+                             (DS_PEOPLE, "Participants", {"managed_kind": "participants",
+                                                          "managed_synced_at": NOW, "managed_stale": 0})):
+        put("datasets", id=did, project_id=PROJECT_NAMES, name=name, **made, **extra)
+    put("equivalence_groups", id=71, project_id=PROJECT_NAMES, label="Pay", sequence_order=1, **dated)
+    for seq, (cid, dataset, name, kind, group) in enumerate((
+        (COL_PAY, DS_RENAMED, "Pay", "numeric", 71), (COL_TEAM, DS_RENAMED, "Team", "nominal", None),
+        (COL_WHY, DS_RENAMED, "Why", "open_text", None), (COL_PAY_2, DS_WAVE_2, "Pay", "numeric", 71),
+        (COL_TEAM_2, DS_WAVE_2, "Team", "nominal", None), (COL_ROLE, DS_PEOPLE, "Role", "nominal", None),
+    ), start=1):
+        put("dataset_columns", id=cid, dataset_id=dataset, column_text=name, column_name=name,
+            column_type=kind, sequence_order=seq, equivalence_group_id=group,
+            source="manual" if dataset == DS_PEOPLE else "imported")
+    put("dataset_rows", id=71, dataset_id=DS_RENAMED, participant_id=57, **made)
+    for vid, column, text, number in ((401, COL_WHY, "Too low", None), (402, COL_PAY, "2", 2.0),
+                                      (403, COL_TEAM, "North", None)):
+        put("dataset_values", id=vid, row_id=71, column_id=column, value_text=text, value_numeric=number)
+    put("analysis_domains", id=21, project_id=PROJECT_NAMES, name="Pay, both waves", sequence_order=1,
+        **dated)
+    for mid, column in ((211, COL_PAY), (212, COL_PAY_2)):
+        put("analysis_domain_members", id=mid, domain_id=21, member_type="column", member_id=column,
+            sequence_order=mid, **made)
+
+    for qid, segment, answer, start, end in (
+        (201, 131, None, None, None), (202, 132, None, None, None), (203, 141, None, 1, 10),
+        (204, None, 401, None, None),
+    ):
+        put("excerpt", id=qid, project_id=PROJECT_NAMES, segment_id=segment, dataset_value_id=answer,
+            start_offset=start, end_offset=end, **dated)
+
+    for mid, source, source_id, grouping, result in (
+        (METRIC_ONE_SURVEY, "dataset_column", COL_PAY, COL_TEAM, {}),
+        # 1.9.0 stamped every variable group's result with #1313's rule.
+        (METRIC_SHARED, "dataset_domain", 21, COL_TEAM, {"record_score_rule": "own_dataset_items"}),
+        (METRIC_PERSON, "dataset_column", COL_PAY, COL_ROLE, {}),
+        (METRIC_PLAIN, "dataset_column", COL_PAY, None, {}),
+    ):
+        put("metric_definitions", id=mid, project_id=PROJECT_NAMES, name=f"Mean {mid}",
+            metric_type="mean", config="{}", input_source_type=source, input_source_id=source_id,
+            grouping_column_id=grouping, sequence_order=mid, stale=0, **dated)
+        put("computed_results", id=290 + mid, metric_definition_id=mid,
+            group_value=None if grouping is None else "North",
+            result_data=json.dumps({"mean": 2.0, "std": 1.0, **result}), valid_n=3, total_n=3,
+            computed_at=NOW, **made)
+    for tid, metric in ((15, METRIC_SHARED), (16, METRIC_ONE_SURVEY)):
+        put("statistical_tests", id=tid, project_id=PROJECT_NAMES, test_type="independent_t_test",
+            config="{}", target_type="metric_definition", target_id=metric,
+            result_data='{"p_value": 0.04}', valid_n=6, stale=0, computed_at=NOW, **dated)
+
+    put("material_collections", id=7, project_id=PROJECT_NAMES, name="Saved", display_order=0, **made)
+    for mid, kind, config, name in (
+        (CHART, "vertical_bar", CHART_CONFIG, "Mean · Pay records: Pay by Team"),
+        # It names a type, right or wrong; and *Wages* was renamed since, so nothing can read it.
+        (CHART_WITH_A_TYPE, "horizontal_bar",
+         {"metric_type": "mean", "column_ids": [COL_PAY], "chart_type": "stacked_bar"},
+         "Mean · Pay records: Wages"),
+    ):
+        put("materials", id=mid, collection_id=7, material_type=kind, config=json.dumps(config),
+            auto_name=name, display_order=mid, source_tab="descriptives", **made)
+    put("canvases", id=CANVAS, project_id=PROJECT_NAMES, name="Report", display_order=0, is_archived=0,
+        **dated)
+    plain = {"type": "doc", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Maria Lopez spoke first."}]}]}
+    for order, (sid, content, search, refs) in enumerate((
+        (SECTION, _section(after=False), SECTION_SEARCH_WAS, SECTION_REFS),
+        (SECTION_PLAIN, plain, "Maria Lopez spoke first.", None),      # the researcher's own words
+    )):
+        put("canvas_themes", id=sid, canvas_id=CANVAS, name="Findings", section_type="theme",
+            doc_order=order, table_column_order=0, content=json.dumps(content), searchable_text=search,
+            referenced_source_ids=refs, **dated)
+    put("canvas_snapshots", id=SAVED_VERSION, canvas_id=CANVAS, name="Before",
+        snapshot_data=json.dumps(_saved_version(after=False)), theme_count=1, **made)
+
+    put("memos", id=131, project_id=PROJECT_NAMES, numeric_id=1, entity_type="project",
+        entity_id=PROJECT_NAMES, title="On P-07", content="Maria sounded tired.", is_archived=0, **dated)
+    for n, (jid, hint, into) in enumerate((
+        (121, f"Conversations › {MARIA}", None),
+        (122, f"Conversations › {P07}", None),
+        (123, "Project overview", "memo"),
+        (124, "Documents › Import", None),                              # a page, not a name
+        (125, "Project overview", "deleted"),
+        (126, "Datasets › Pay records › Variables", None),
+    ), start=1):
+        put("scratchpad_entries", id=jid, project_id=PROJECT_NAMES, numeric_id=n, content=f"Jot {n}",
+            context_hint=hint, resolved=int(into is not None), resolved_into_type=into,
+            resolved_into_id=131 if into == "memo" else None, **dated)
+    for aid, action, kind, entity, details, _ in FIRST_START_AUDIT:
+        put("audit_entries", id=aid, timestamp=NOW, user_id=LEAD_CODER, action=action,
+            entity_type=kind, entity_id=entity, project_id=PROJECT_NAMES,
+            details=None if details is None else json.dumps(details))
 
 
 def seed(db_path: Path) -> dict:
@@ -563,9 +885,8 @@ def seed(db_path: Path) -> dict:
     and a machine coder, a category membership, a category and an equivalence
     group it points at), excerpts in both pre-time-range shapes, and
     non-contiguous ids (a rebuild that renumbers instead of preserving ids breaks
-    every child FK). For this cut (1.7.0): a child under each of the ten tables it
-    rebuilds, audit entries the sequences must be raised to, and the withdrawals the
-    repair rebuilds its records from — beside the older fixtures, all at real values.
+    every child FK) — all at real values. For this cut: names in the two columns that go,
+    and the study the first start repairs (`_seed_first_start`).
 
     Tables absent at the given revision are skipped with a note rather than
     crashing — the seed has to survive a moving "from" revision.
@@ -622,7 +943,7 @@ def seed(db_path: Path) -> dict:
     else:
         skipped.append("project uuid")
     x("INSERT INTO conversations (id, project_id, name, status, created_at, updated_at, "
-      "media_offset_seconds) VALUES (1,1,'Interview 01','ready',?,?,0.0)", (NOW, NOW))
+      "media_offset_seconds) VALUES (1,1,'Interview 01','imported',?,?,0.0)", (NOW, NOW))
 
     # Row 46 needs somebody for a document to be ABOUT, and the `datasets` rebuild
     # needs a participant-linked row to carry across it. The SECOND project exists
@@ -815,17 +1136,20 @@ def seed(db_path: Path) -> dict:
           (TOMBSTONE_SEEDED_ID, "7b0a7b0a-0000-4000-8000-000000000158",
            "9a7e0003-0000-4000-8000-000000000003", NOW))
         # The two records a 1.6.0 install wrote for `WITHDRAWAL_AUDIT`'s withdrawals in
-        # project 1: the ID hashed as written. 1.7.0 must keep both and add beside them.
-        x("INSERT INTO removal_tombstones (id, project_uuid, entity_type, entity_uuid, "
-          "identifier_hash, reason, created_at) VALUES "
-          "(?,?,'participant',NULL,?,'withdrawal',?), (?,?,'participant',NULL,?,'withdrawal',?)",
-          (TOMBSTONE_NFD_ID, PROJECT_UUID_MAIN, _id_as_written(W_NFD_ID), NOW,
-           TOMBSTONE_ASCII_ID, PROJECT_UUID_MAIN, _id_as_written(W_ASCII_ID), NOW))
+        # project 1, the ID hashed as written, and the three forms 1.7.0 added beside them.
+        for tid, puuid, kind, code in (
+            (TOMBSTONE_NFD_ID, PROJECT_UUID_MAIN, "participant", _id_as_written(W_NFD_ID)),
+            (TOMBSTONE_ASCII_ID, PROJECT_UUID_MAIN, "participant", _id_as_written(W_ASCII_ID)),
+            *TOMBSTONES_REPAIRED,
+        ):
+            x("INSERT INTO removal_tombstones (id, project_uuid, entity_type, entity_uuid, "
+              "identifier_hash, reason, created_at) VALUES (?,?,?,NULL,?,'withdrawal',?)",
+              (tid, puuid, kind, code, NOW))
     else:
         skipped.append("withdrawal record")
 
-    # The audit trail 1.7.0's revisions READ: the withdrawals the repair rebuilds its rows
-    # from, and the create/delete entries the sequences are raised to.
+    # The audit trail: the withdrawals those records are of, and the entries of the rows the
+    # counters stand above.
     if "audit_entries" in have:
         for aid, pid, ent, action, details in WITHDRAWAL_AUDIT:
             x("INSERT INTO audit_entries (id, timestamp, user_id, action, entity_type, "
@@ -898,6 +1222,11 @@ def seed(db_path: Path) -> dict:
         if managed:
             x("UPDATE datasets SET managed_kind='participants', managed_synced_at=?, "
               "managed_stale=1 WHERE id=?", (NOW, PARTICIPANT_TABLE))
+            if "managed_rater_ids" in _cols(conn, "datasets"):
+                x("UPDATE datasets SET managed_rater_ids=? WHERE id=?",
+                  (MANAGED_RATER_IDS, PARTICIPANT_TABLE))
+            else:
+                skipped.append("managed rater ids")
         else:
             skipped.append("participant table")
     else:
@@ -1027,6 +1356,14 @@ def seed(db_path: Path) -> dict:
     else:
         skipped.append("analysis domains")
 
+    if "sqlite_sequence" not in have:
+        raise SystemExit("no table of this revision has AUTOINCREMENT, so it is from before 1.7.0 — "
+                         "is --from-revision 1.9.0's head?")
+    _seed_first_start(x, db_path.parent / "data")
+    # Each counter as 1.7.0 left it, the deleted rows above some tables' own ids included.
+    for t, counter in SEQ_EXPECTED.items():
+        x("UPDATE sqlite_sequence SET seq=? WHERE name=?", (counter, t))
+
     # The fixture has to be what NOTE_SEQ_INVARIANT SAYS it is. Without this the
     # constant is prose: the before/after comparison below would still pass by
     # comparing a drifted seed against itself, and the documented numbering
@@ -1061,33 +1398,37 @@ def seed(db_path: Path) -> dict:
             raise SystemExit(f"seed drift: consensus_stale_targets holds {queued}, not "
                              f"{sorted(QUEUE_EXPECTED)} — fix the seed, not this check")
 
-    # 1.7.0's sequences: every table at or below its literal, and the audit-raised ones
-    # strictly below it — or the seed check passes against a revision that seeds nothing.
+    # 1.7.0's counters: every table at or below its literal, and the ones a deleted row
+    # raised strictly below it — or a rebuild that starts them from the rows passes.
+    held = _sequences(conn)
     for t, want in SEQ_EXPECTED.items():
-        if t not in have:
-            skipped.append(f"sequence fixture for {t}")
-            continue
         top = conn.execute(f"SELECT MAX(id) FROM {t}").fetchone()[0] or 0
-        if top > want or (t in SEQ_RAISED_BY_AUDIT) != (top < want):
-            raise SystemExit(f"seed drift: `{t}`'s highest id is {top} against SEQ_EXPECTED "
-                             f"{want} — fix the seed or the literal, not this check")
-        if "AUTOINCREMENT" in _table_sql(conn, t).upper():
-            raise SystemExit(f"`{t}` already has AUTOINCREMENT at --from-revision, so its "
-                             "arrival proves nothing — is --from-revision 1.6.0's head?")
-    # 1.7.0's withdrawal repair must have work, and the decomposed ID must actually differ
-    # from its composed form, or the composed-hash check is inert.
-    if "withdrawal record" not in skipped and "audit trail" not in skipped:
-        if _id_as_written(W_NFD_ID) == _id_composed(W_NFD_ID):
-            raise SystemExit("W_NFD_ID is already composed, so the repair's composed hash is "
-                             "the stored one and its check proves nothing")
-        held = set(conn.execute("SELECT project_uuid, entity_type, identifier_hash "
-                                "FROM removal_tombstones").fetchall())
-        if held & TOMBSTONES_ADDED:
-            raise SystemExit(f"seed drift: the seed already holds {held & TOMBSTONES_ADDED}, "
-                             "which the repair is meant to add")
+        if top > want or (t in SEQ_ABOVE_ITS_ROWS) != (top < want) or held.get(t) != want:
+            raise SystemExit(f"seed drift: `{t}`'s highest id is {top} and its counter "
+                             f"{held.get(t)} against SEQ_EXPECTED {want} — fix the seed or the "
+                             "literal, not this check")
+        if "AUTOINCREMENT" not in _table_sql(conn, t).upper():
+            raise SystemExit(f"`{t}` has no AUTOINCREMENT at --from-revision, so keeping it "
+                             "proves nothing — is --from-revision 1.9.0's head?")
+    # The columns this cut drops must hold a name, or their going proves nothing.
+    for table, column in DROPPED_COLUMNS:
+        if not conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} IS NOT NULL").fetchone()[0]:
+            raise SystemExit(f"seed drift: no `{table}.{column}` holds anything — seed one")
 
     conn.commit()
+    tables = sorted(have - set(NOT_ROWS))
+    # What the first start must change has to be here, and to differ from what it becomes.
+    rows = {t: _rows(conn, t) for t in tables}
+    for (table, rid), (why, after) in FIRST_START.items():
+        row = rows[table].get(rid)
+        if row is None or (after is not GONE and any(
+                _agrees(row[column], value) for column, value in after.items())):
+            raise SystemExit(f"seed drift: `{table}` {rid} is not there, or already holds what "
+                             f"{why} must write — its check would pass against a repair that does nothing")
     snap = {
+        "rows": rows,
+        "sequences": held,
+        "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
         "counts": {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                    for t in sorted(have & {
                        "users", "projects", "participants", "conversations",
@@ -1099,17 +1440,16 @@ def seed(db_path: Path) -> dict:
                        "recode_definitions", "equivalence_groups",
                        "speakers", "materials", "material_collections", "analysis_domains",
                        "analysis_domain_members", "audit_entries"})},
-        # 1.7.0: what each rebuilt table must carry across — columns and CHECKs.
-        "structure": {t: _structure(conn, t) for t in REBUILT_TABLES if t in have},
+        # What each table must carry across: columns, CHECKs, AUTOINCREMENT.
+        "structure": {t: _structure(conn, t) for t in tables},
         # The rows of a table the upgrade ADDS to: the full-row comparison reads these only.
         "seeded_ids": {t: [r[0] for r in conn.execute(f"SELECT id FROM {t} ORDER BY id")]
                        for t in GROWING_TABLES if t in have},
         # Every PRE-EXISTING column of every row, read from the database rather than
         # listed, so a column nobody named here is still compared.
         "full_rows": {t: (cols, _full_rows(conn, t, cols))
-                      for t in FULL_ROW_TABLES if t in have
-                      for cols in [sorted(_cols(conn, t))]},
-        "fks": {t: _fks(conn, t) for t in FK_TABLES if t in have},
+                      for t in tables for cols in [sorted(_cols(conn, t))]},
+        "fks": {t: _fks(conn, t) for t in tables},
         "apps": conn.execute(
             "SELECT id, segment_id, code_id FROM code_applications ORDER BY id").fetchall(),
         "segment_links": conn.execute(
@@ -1160,10 +1500,9 @@ def seed(db_path: Path) -> dict:
             "SELECT id, magnitude_min, magnitude_max, magnitude_step, magnitude_labels "
             "FROM codes ORDER BY id"
         ).fetchall() if "magnitude_min" in _cols(conn, "codes") else [],
-        # Every index on `INDEXED_TABLES`, so a
-        # silently-dropped one is caught. A dropped UNIQUE index leaves a constraint
-        # unenforced and nothing else looks wrong.
-        "indexes": {t: _indexes(conn, t) for t in INDEXED_TABLES if t in have},
+        # Every index, so a silently-dropped one is caught. A dropped UNIQUE index leaves a
+        # constraint unenforced and nothing else looks wrong.
+        "indexes": {t: _indexes(conn, t) for t in tables},
         # 1.6.0's repair ADDS rows here; the one seeded before the upgrade must survive.
         "markers": conn.execute(
             "SELECT id, project_id, segment_id, dataset_value_id, created_at "
@@ -1248,7 +1587,12 @@ def verify(db_path: Path, before: dict) -> list[str]:
     # exists but nobody thought to name is compared too. New columns are not in it;
     # what they must hold is asserted separately below. The repair's rows are compared
     # against what they must BECOME (`EXPECTED_REWRITES`).
+    for (table, column), why in DROPPED_COLUMNS.items():
+        if table in before["full_rows"] and column in _cols(conn, table):
+            fails.append(f"`{table}.{column}` is still there — {why}")
     for table, (cols, was) in before["full_rows"].items():
+        kept = [i for i, c in enumerate(cols) if (table, c) not in DROPPED_COLUMNS]
+        cols, was = [cols[i] for i in kept], [[r[i] for i in kept] for r in was]
         missing = [c for c in cols if c not in _cols(conn, table)]
         if missing:
             fails.append(f"`{table}` LOST column(s) {missing} in the upgrade — every row's "
@@ -1269,71 +1613,44 @@ def verify(db_path: Path, before: dict) -> list[str]:
                 f"`{table}`: {len(diff) or 'the set of'} row(s) differ from what the "
                 f"upgrade must leave (rows {len(want)} -> {len(got)}; columns {cols}){first}")
 
-    # ── 1.7.0's ten REBUILDS: the same table, now with AUTOINCREMENT and a sequence ──
+    # ── NO table is rebuilt this cut: every one is the same table, less what was dropped ──
     #
     # The rows are compared above. What a DROP + RENAME can change without touching a row:
-    # a column's type, NOT NULL or default, a CHECK the regenerated statement left out —
-    # and the point of the rebuild, AUTOINCREMENT with its counter where it must start.
-    seq = dict(x("SELECT name, seq FROM sqlite_sequence").fetchall()) \
-        if "sqlite_sequence" in _tables(conn) else {}
+    # a column's type, NOT NULL or default, a CHECK the regenerated statement left out, and
+    # AUTOINCREMENT, which SQLAlchemy does not reflect, with its counter.
     for table, was in before["structure"].items():
+        if table not in _tables(conn):
+            continue  # the comparison above has said it is gone
         now = _structure(conn, table)
-        # A column this cut ADDS (`NEW_COLUMNS`) is asserted on its own; the ones that were
-        # there before must come out as they went in, in order.
-        names = {c[0] for c in was["columns"]}
-        now["columns"] = [c for c in now["columns"] if c[0] in names]
-        if now["columns"] != was["columns"]:
-            diff = [(w, n) for w, n in zip(was["columns"], now["columns"]) if w != n]
-            fails.append(f"#1639: `{table}`'s columns changed in its rebuild "
-                         f"({len(was['columns'])} -> {len(now['columns'])}; first difference "
-                         f"{diff[:1] or 'in the count'})")
+        kept = [c for c in was["columns"] if (table, c[0]) not in DROPPED_COLUMNS]
+        names = {c[0] for c in kept}
+        # A column this cut ADDS is asserted on its own; one nobody declared is a surprise.
+        if extra := [c[0] for c in now["columns"] if c[0] not in names
+                     and c[0] not in NEW_COLUMNS.get(table, {})
+                     and (table, c[0]) not in DROPPED_COLUMNS]:
+            fails.append(f"`{table}` gained {extra}, which NEW_COLUMNS does not name")
+        now_kept = [c for c in now["columns"] if c[0] in names]
+        if now_kept != kept:
+            diff = [(w, n) for w, n in zip(kept, now_kept) if w != n]
+            fails.append(f"`{table}`'s columns changed in the upgrade ({len(kept)} -> "
+                         f"{len(now_kept)}; first difference {diff[:1] or 'in the count'})")
         if now["checks"] != was["checks"]:
             lost = sorted(set(was["checks"]) - set(now["checks"]))
-            fails.append(f"#1639: `{table}`'s rebuild changed its CHECK constraints — "
-                         f"LOST {lost}" if lost else
-                         f"#1639: `{table}`'s rebuild ADDED CHECK constraints "
-                         f"{sorted(set(now['checks']) - set(was['checks']))}")
-        if "AUTOINCREMENT" not in _table_sql(conn, table).upper():
+            fails.append(f"`{table}`'s CHECK constraints changed in the upgrade — "
+                         + (f"LOST {lost}" if lost else
+                            f"ADDED {sorted(set(now['checks']) - set(was['checks']))}"))
+        if was["autoincrement"] and not now["autoincrement"]:
             fails.append(f"#1639/#1678: `{table}` came out of the upgrade WITHOUT "
                          "AUTOINCREMENT, so a deleted newest row's id goes to the next row "
                          "made, and a joint display or saved chart holding it names that row")
-        elif seq.get(table) != SEQ_EXPECTED[table]:
-            fails.append(
-                f"#1639/#1678: `{table}`'s sequence starts at {seq.get(table)!r}, not "
-                f"{SEQ_EXPECTED[table]} — "
-                + ("an id the audit trail says was issued (and deleted) can be issued again"
-                   if (seq.get(table) or 0) < SEQ_EXPECTED[table] else
-                   "it skips ids nothing issued (harmless, but not what the revision says)"))
+    if (seq := _sequences(conn)) != before["sequences"]:
+        moved = {t: (before["sequences"].get(t), seq.get(t))
+                 for t in sorted(before["sequences"].keys() | seq.keys())
+                 if before["sequences"].get(t) != seq.get(t)}
+        fails.append(f"#1639/#1678: id counters moved in the upgrade (before, after): {moved} — "
+                     "one that fell gives a deleted row's id to the next one made")
 
-    # ── 1.7.0's withdrawal REPAIR (#1605, `b8d4f2a6c0e9`): exactly these rows added ──
-    #
-    # A row missing here lets a transcript that writes a withdrawn person's ID in the
-    # other encoding, or her name in other capitals, bring her back as a new participant;
-    # an extra row (from an unreadable entry, a project with no uuid, or a non-withdrawal
-    # entry) records a withdrawal that never happened.
-    if "removal_tombstones" in _tables(conn) and before["seeded_ids"].get("removal_tombstones"):
-        seeded = before["seeded_ids"]["removal_tombstones"]
-        added = x(f"SELECT project_uuid, entity_type, identifier_hash, entity_uuid, reason "
-                  f"FROM removal_tombstones WHERE id NOT IN ({','.join('?' * len(seeded))})",
-                  tuple(seeded)).fetchall()
-        got = {(p, k, h) for p, k, h, _, _ in added}
-        if len(added) != len(got):
-            fails.append(f"#1605: the repair added {len(added)} rows for {len(got)} records "
-                         "— the same ID withdrawn twice was written twice")
-        if missing := TOMBSTONES_ADDED - got:
-            kinds = sorted(k for _, k, _ in missing)
-            fails.append(f"#1605: the repair did NOT add {len(missing)} record(s) ({kinds}) — "
-                         "a withdrawn person can come back under that form of her ID or name")
-        if extra := got - TOMBSTONES_ADDED:
-            fails.append(f"#1605: the repair added {len(extra)} record(s) it must not: "
-                         f"{sorted(extra)}")
-        if bad := [r for r in added if r[3] is not None or r[4] != "withdrawal"]:
-            fails.append(f"#1605: added rows carry an entity uuid or another reason: {bad}")
-    elif "removal_tombstones" in _tables(conn):
-        fails.append("#1605's fixture was not seeded, so its check proves nothing — see the "
-                     "skipped list above")
-
-    # ── Foreign keys: `codes`' own, and its two children's ────────────────────
+    # ── Foreign keys, every table's ───────────────────────────────────────────
     #
     # One lost or re-declared with another ON DELETE is invisible to every count until
     # something is deleted — and a category delete that CASCADEd instead of SET NULL
@@ -1423,7 +1740,7 @@ def verify(db_path: Path, before: dict) -> list[str]:
 
     # ── 1.6.0's REPAIR (#1597, `d4e8a1c7b2f6`, BELOW this cut): G_SPLIT's turns, still ──
     #
-    # The seed holds what that repair left; 1.7.0 must neither drop a marker (the turn
+    # The seed holds what that repair left; an upgrade must neither drop a marker (the turn
     # would keep 1.5.8's per-turn consensus under a screen that calls it current) nor add
     # one (a recompute nothing asked for). Both seeded markers must be the SAME rows.
     if "consensus_stale_targets" in _tables(conn) and not before["markers"]:
@@ -1469,7 +1786,7 @@ def verify(db_path: Path, before: dict) -> list[str]:
     #
     # 🔴 A dropped index leaves a UNIQUE constraint unenforced, and nothing else about
     # the database looks wrong afterwards (a table rebuild is the usual way to lose
-    # one, and 1.7.0 rebuilds ten). A partial one must still carry its `WHERE` — the
+    # one). A partial one must still carry its `WHERE` — the
     # same name over a different predicate is a different constraint.
     for table, was in before["indexes"].items():
         now = _indexes(conn, table)
@@ -1523,9 +1840,49 @@ def verify(db_path: Path, before: dict) -> list[str]:
     # all MUTATE the database, so every comparison above must already have run.**
     conn.execute("PRAGMA foreign_keys=ON")
 
+    # #1629 — `coding_marks`: one source each, one mark for a source and a coder.
+    if "coding_marks" in _tables(conn):
+        def mark(coder: int, conversation=None, document=None, column=None) -> str | None:
+            try:
+                x("INSERT INTO coding_marks (project_id, conversation_id, document_id, "
+                  "dataset_column_id, user_id, marked_at, code_ids) VALUES (?,?,?,?,?,?,'[]')",
+                  (PROJECT_NAMES, conversation, document, column, coder, NOW))
+                conn.commit()
+            except Exception as exc:
+                conn.rollback()
+                return str(exc)
+            return None
+
+        for source in ({"conversation": CONV_RENAMED}, {"document": DOC_WORD}, {"column": COL_WHY}):
+            for coder in (LEAD_CODER, TEAM_CODER):
+                if why := mark(coder, **source):
+                    fails.append(f"#1629: a coder could not mark {source} as fully coded: {why}")
+            if mark(LEAD_CODER, **source) is None:
+                fails.append(f"#1629: a second mark by one coder on {source} was accepted")
+        for source in ({}, {"conversation": 1, "document": DOC_UTF8}):
+            if mark(ARCHIVED_CODER, **source) is None:
+                fails.append(f"#1629: a mark on {source or 'no source at all'} was accepted — its "
+                             "CHECK does not hold a mark to exactly one source")
+        if "non_answers" not in _cols(conn, "coding_marks"):
+            fails.append("#2175: `coding_marks.non_answers` was never added")
+        elif x("SELECT COUNT(*) FROM coding_marks WHERE non_answers IS NOT NULL").fetchone()[0]:
+            fails.append("#2175: a mark written without its no-response list does not read NULL, "
+                         "which is how the standard list is said")
+        try:
+            x("DELETE FROM documents WHERE id=?", (DOC_WORD,))
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            fails.append(f"#1629: a document marked as fully coded cannot be deleted: {exc}")
+        else:
+            left = x("SELECT document_id, COUNT(*) FROM coding_marks GROUP BY 1").fetchall()
+            if left != [(None, 4)]:
+                fails.append(f"#1629: deleting a marked document left marks {left}, not the four "
+                             "on the interview and the question")
+
     # 1.7.0 (#1639, #1678) — the counter WORKS: a code and a variable group made after the
-    # upgrade take the id after the seeded sequence, never a deleted one's. (Code 15 and
-    # group 9 were deleted before the upgrade; without the seed they would be issued again.)
+    # upgrade take the id after the counter, never a deleted one's. (Code 15 and group 24
+    # were deleted before the upgrade; without the counter they would be issued again.)
     for table, insert in (
         ("codes", "INSERT INTO codes (project_id, numeric_id, name, is_universal, is_active, "
                   "created_at, updated_at) VALUES (1, 99, 'Made after the upgrade', 0, 1, ?, ?)"),
@@ -1777,6 +2134,168 @@ def verify(db_path: Path, before: dict) -> list[str]:
     return fails
 
 
+# ══ THE FIRST START, checked ═════════════════════════════════════════════════
+
+#: The app's own startup and shutdown, in a process of its own: this script imports nothing from
+#: `app.`, and a second start has to be a second process.
+START_THE_APP = """
+import asyncio
+from app.main import app
+
+async def start_and_stop():
+    async with app.router.lifespan_context(app):
+        pass
+
+asyncio.run(start_and_stop())
+"""
+#: What a repair says where it swallowed a failure (`data_repairs.py`, `material_config.py`, the
+#: Canvas walks). The start goes on, by design, so only the log tells.
+SWALLOWED = ("failed; skipping", "left as it was", "stopped early", "Traceback")
+
+
+def _start_the_app(folder: Path) -> str:
+    """Open the install in `folder` as the app does, and close it. Returns what it logged."""
+    r = subprocess.run([sys.executable, "-c", START_THE_APP], cwd=str(BACKEND), env=_env(folder),
+                       capture_output=True, text=True)
+    log = r.stdout + r.stderr
+    if r.returncode != 0:
+        print(log, file=sys.stderr)
+        raise SystemExit("the app did not start")
+    return log
+
+
+def _state(db_path: Path) -> dict:
+    conn = _connect(db_path)
+    state = {
+        "rows": {t: _rows(conn, t) for t in sorted(_tables(conn) - set(NOT_ROWS))},
+        "sequences": _sequences(conn),
+        "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
+        "revision": conn.execute("SELECT version_num FROM alembic_version").fetchone()[0],
+        "integrity": conn.execute("PRAGMA integrity_check").fetchone()[0],
+        "fk": conn.execute("PRAGMA foreign_key_check").fetchall(),
+    }
+    conn.close()
+    return state
+
+
+def verify_first_start(folder: Path, before: dict, from_revision: str, log: str) -> list[str]:
+    """Every value of every table after the first start: what `FIRST_START` says, or as it was."""
+    fails = []
+    source = (BACKEND / "app" / "services" / "data_repairs.py").read_text(encoding="utf-8")
+    runs = tuple(re.findall(r"^    (\w+)\(session_factory\)$",
+                            source.partition("def run_data_repairs(")[2], re.MULTILINE))
+    if runs != REHEARSED_REPAIRS:
+        fails.append(f"the start's repairs are not the ones rehearsed: new {sorted(set(runs) - set(REHEARSED_REPAIRS))}, "
+                     f"gone {sorted(set(REHEARSED_REPAIRS) - set(runs))}, or in another order — say in "
+                     "FIRST_START what a new one must change, with a row beside it that must stay")
+    db = folder / DB_NAME
+    if db.read_bytes()[:15] == b"SQLite format 3":
+        fails.append("the database is PLAINTEXT after the first start")
+    now = _state(db)
+    if now["integrity"] != "ok" or now["fk"]:
+        fails.append(f"after the first start: integrity {now['integrity']}, foreign keys {now['fk'][:5]}")
+    if now["user_version"] != QUOTES_SETTLED:
+        fails.append(f"#2128: user_version is {now['user_version']}, not {QUOTES_SETTLED} — every "
+                     "later start reads every Canvas again")
+    if now["sequences"] != before["sequences"]:
+        fails.append(f"id counters moved in the first start: {before['sequences']} -> {now['sequences']}")
+    for phase in ("migrating", "migrated"):
+        if f"MM-PHASE: {phase}" not in log:
+            fails.append(f"the start never said {phase!r}, so the shell would count its 60 s "
+                         "against the update and give up on it")
+    if swallowed := [line for line in log.splitlines() if any(s in line for s in SWALLOWED)]:
+        fails.append("a repair swallowed a failure:\n     " + "\n     ".join(swallowed[:8]))
+
+    for table, was in before["rows"].items():
+        rows = now["rows"].get(table)
+        if rows is None:
+            fails.append(f"table `{table}` is gone after the first start")
+            continue
+        if made := sorted(rows.keys() - was.keys(), key=str):
+            fails.append(f"`{table}`: the first start ADDED rows {made[:5]}")
+        for rid, row in was.items():
+            why, wanted = FIRST_START.get((table, rid), (None, {}))
+            if wanted is GONE:
+                if rid in rows:
+                    fails.append(f"{why}: `{table}` {rid} is still there after the first start")
+                continue
+            if rid not in rows:
+                fails.append(f"`{table}` {rid} was DELETED by the first start")
+                continue
+            for column, value in rows[rid].items():
+                if wanted and column == "updated_at" and table in UNSEEN_EDIT_TIMES:
+                    continue
+                if column in wanted:
+                    if not _agrees(value, wanted[column]):
+                        fails.append(f"{why}: `{table}` {rid}, `{column}`\n     expected="
+                                     f"{_data(wanted[column])!r}\n     after   ={_data(value)!r}")
+                elif column in row:
+                    if value != row[column]:
+                        fails.append(f"`{table}` {rid}, `{column}` changed in the first start and "
+                                     f"nothing says it may\n     before={row[column]!r}\n"
+                                     f"     after ={value!r}")
+                elif column not in NEW_COLUMNS.get(table, {}) or \
+                        value != NEW_COLUMNS[table][column][0]:
+                    fails.append(f"`{table}` {rid} has `{column}` = {value!r} after the first start")
+            if left := [c for c in row if c not in rows[rid] and (table, c) not in DROPPED_COLUMNS]:
+                fails.append(f"`{table}` lost {left} in the first start")
+    for table in now["rows"].keys() - before["rows"].keys():
+        if table not in NEW_TABLES_EMPTY or now["rows"][table]:
+            fails.append(f"`{table}` is new and holds {len(now['rows'][table])} row(s)")
+
+    # ── The way back: the copy the app took before it changed anything ──
+    copies = sorted((folder / "backups").glob("*.db"))
+    if len(copies) != 1:
+        fails.append(f"the first start left {len(copies)} copies from before the update, not one")
+    else:
+        if copies[0].read_bytes()[:15] == b"SQLite format 3":
+            fails.append("the copy from before the update is PLAINTEXT")
+        copy = _state(copies[0])
+        if copy["revision"] != from_revision or copy["integrity"] != "ok":
+            fails.append(f"the copy from before the update is at {copy['revision']} "
+                         f"(integrity {copy['integrity']}), not {from_revision}")
+        if copy["rows"] != before["rows"]:
+            differ = [t for t in before["rows"] if copy["rows"].get(t) != before["rows"][t]]
+            fails.append(f"the copy from before the update is not what was there: {differ}")
+    return fails
+
+
+def verify_second_start(folder: Path, first: dict, log: str) -> list[str]:
+    """A settled install changes nothing, takes no copy and announces no update."""
+    fails = []
+    second = _state(folder / DB_NAME)
+    for key, was in first.items():
+        if key != "rows" and second[key] != was:
+            fails.append(f"the SECOND start changed {key}: {was!r} -> {second[key]!r}")
+    for table, was in first["rows"].items():
+        if (now := second["rows"].get(table)) != was:
+            rows = [i for i in was.keys() | (now or {}).keys() if was.get(i) != (now or {}).get(i)]
+            fails.append(f"the SECOND start changed `{table}` {sorted(rows, key=str)[:5]} — a repair "
+                         "that is never done runs, and can undo an edit, at every start")
+    if "MM-PHASE:" in log:
+        fails.append("the SECOND start announced an update")
+    if (n := len(list((folder / "backups").glob("*.db")))) != 1:
+        fails.append(f"the SECOND start left {n} copies from before an update, not one")
+    if swallowed := [line for line in log.splitlines() if any(s in line for s in SWALLOWED)]:
+        fails.append("a repair swallowed a failure at the SECOND start:\n     " + swallowed[0])
+    return fails
+
+
+DB_NAME = "rehearsal.db"
+
+
+def _env(folder: Path) -> dict:
+    """An install of its own in `folder`: its database, its files, its backups."""
+    return {
+        **os.environ,
+        "MM_DATABASE_PATH": str(folder / DB_NAME),
+        "MM_ENCRYPTION_ENABLED": "true",
+        "MM_ENCRYPTION_KEY": KEY_HEX,
+        "MM_BACKUP_DIR": str(folder / "backups"),
+        "MM_DATA_DIR": str(folder / "data"),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--from-revision", required=True,
@@ -1791,15 +2310,9 @@ def main() -> int:
         return 1
 
     tmp = Path(tempfile.mkdtemp(prefix="mm-migration-rehearsal-"))
-    db = tmp / "rehearsal.db"
-    env = {
-        **os.environ,
-        "MM_DATABASE_PATH": str(db),
-        "MM_ENCRYPTION_ENABLED": "true",
-        "MM_ENCRYPTION_KEY": KEY_HEX,
-        "MM_BACKUP_DIR": str(tmp / "backups"),
-        "MM_DATA_DIR": str(tmp / "data"),
-    }
+    migrated, started = tmp / "migrated", tmp / "started"
+    migrated.mkdir()
+    db, env = migrated / DB_NAME, _env(migrated)
     try:
         print(f"1. building an ENCRYPTED DB at {args.from_revision} …")
         _alembic(env, "upgrade", args.from_revision)
@@ -1810,21 +2323,37 @@ def main() -> int:
         print("2. seeding the shapes a rebuild can damage, and the rows a repair must move …")
         before = seed(db)
         print("   " + ", ".join(f"{t}={n}" for t, n in before["counts"].items()))
+        # The same install twice: one for the migrations alone, one the app opens.
+        shutil.copytree(migrated, started)
 
         print(f"3. upgrading to {args.to_revision} …")
         _alembic(env, "upgrade", args.to_revision)
 
         print("4. verifying …")
-        fails = verify(db, before)
+        fails = [f"migrations: {f}" for f in verify(db, before)]
+
+        if args.to_revision == "head":
+            print("5. opening the same install with the app: its first start …")
+            log = _start_the_app(started)
+            fails += [f"first start: {f}"
+                      for f in verify_first_start(started, before, args.from_revision, log)]
+            print("6. and its second …")
+            first = _state(started / DB_NAME)
+            fails += verify_second_start(started, first, _start_the_app(started))
+        else:
+            print("5. (the first start is not rehearsed: the app opens a database at head only)")
         if fails:
             print(f"\n❌ {len(fails)} FAILED:")
             for f in fails:
                 print("  - " + f)
-            print(f"\nDB kept for inspection: {db}")
+            print(f"\nboth installs kept for inspection: {tmp}")
             return 1
         print("\n✅ data, parent links, encryption and integrity all survived the upgrade")
+        if args.to_revision == "head":
+            print(f"✅ the first start changed the {len(FIRST_START)} rows it must and nothing else, "
+                  "kept a copy from before, and the second changed nothing")
     except Exception:
-        print(f"\nDB kept for inspection: {db}", file=sys.stderr)
+        print(f"\nboth installs kept for inspection: {tmp}", file=sys.stderr)
         raise
     else:
         # Only clean up on a clean pass — a failure's DB is the evidence.

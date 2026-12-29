@@ -16,11 +16,15 @@ import {
   LINKED_PASSAGE_HIDDEN_TOAST_ID,
   NOTE_PASSAGE_HIDDEN_MESSAGE,
   NOTE_PASSAGE_HIDDEN_TOAST_ID,
+  placeOfNote,
 } from '@/lib/note-passage-hidden'
+import { useRowMenuKeyboard } from '@/hooks/useRowMenuKeyboard'
+import { useScaleClosesOnChoice } from '@/hooks/useScaleClosesOnChoice'
 import { useSelectOnSource } from '@/hooks/useSelectOnSource'
 import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
 import { useCodeChordShortcuts } from '@/hooks/useCodeChordShortcuts'
-import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
+import { liveRatingCode, ratableCodes, ratedPassageWords } from '@/lib/rating-targets'
+import { keyboardToOpenScale } from '@/lib/rating-strip-focus'
 import { scaleSignature } from '@/lib/magnitude'
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { CodeSetStrip } from '@/components/CodeSetStrip'
@@ -64,6 +68,8 @@ import { isSegmentCodedVisible, computeCoverage } from '@/lib/coding-progress'
 import { nothingUncodedMessage } from '@/lib/jump-uncoded'
 import BlindModeToggle from '@/components/BlindModeToggle'
 import CoderCountBadge from '@/components/CoderCountBadge'
+import FullyCodedButton from '@/components/FullyCodedButton'
+import type { CodedCount } from '@/lib/fully-coded'
 import { useBlindMode } from '@/hooks/useBlindMode'
 import { getCodeColor, cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
@@ -89,6 +95,8 @@ import { useAuth } from '@/lib/auth-context'
 import CoderFilterPopover from '@/components/CoderFilterPopover'
 import { mergeArchivedIntoCoderMap, chipHiddenWithArchived, lensHidesAnyCoder, type CoderLens } from '@/lib/coder-color'
 import { sliceByCodePoints, codePointLength } from '@/lib/text-offsets'
+import { REJOIN_SAYS, UNMERGE_SAYS } from '@/lib/segment-undo-copy'
+import { forgetCachedProjectPages } from '@/lib/project-cache'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -327,6 +335,12 @@ export default function DocumentCodingWorkbench() {
     // stored rating (the "previous" read from THIS page's cache).
     setRatingTarget(null)
   }
+  // #2221 — and to its paragraph: it closes when the researcher chooses another.
+  const closeScale = useCallback(() => setRatingTarget(null), [])
+  const { choose: chooseSegments } = useScaleClosesOnChoice({
+    selectedIds: selectedSegments, setSelectedIds: setSelectedSegments,
+    ratedId: ratingTarget?.segmentId ?? null, closeScale,
+  })
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(documentId, setSelectedSegments)
   const selectedSegmentsRef = useRef(selectedSegments)
@@ -679,6 +693,9 @@ export default function DocumentCodingWorkbench() {
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
   const ratingCode = ratingTarget ? liveRatingCode(ratingTarget.code, codeMap) : null
+  // #2221 — said on the scale while its paragraph is not the one selected.
+  const ratedElsewhere = ratingTarget && !(selectedSegments.length === 1 && selectedSegments[0] === ratingTarget.segmentId)
+    ? segmentMap.get(ratingTarget.segmentId) : undefined
 
   // The rating THIS coder currently holds, read from the cache the chips render
   // from, so the strip opens showing what is actually stored. `?? null`, never
@@ -1191,7 +1208,7 @@ export default function DocumentCodingWorkbench() {
     items: filteredSegments,
     getId: (s) => s.id,
     selectedIds: selectedSegments,
-    onSelectionChange: setSelectedSegments,
+    onSelectionChange: chooseSegments,
     scrollToIndex: (idx) => {
       const seg = filteredSegments[idx]
       if (seg) {
@@ -1244,6 +1261,7 @@ export default function DocumentCodingWorkbench() {
   const updateTitleMutation = useMutation({
     mutationFn: (name: string) => documentsApi.update(projectId, documentId, { name }),
     onSuccess: () => {
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       queryClient.invalidateQueries({ queryKey: ['document', projectId, documentId] })
       queryClient.invalidateQueries({ queryKey: ['documents', projectId] })
       setIsEditingTitle(false)
@@ -1332,7 +1350,7 @@ export default function DocumentCodingWorkbench() {
       }
       return false
     },
-    clearSelection: () => setSelectedSegments([]),
+    clearSelection: () => chooseSegments([]),
     onEscapeFallback: () => {
       if (focusedPanel !== 'document') {
         setFocusedPanel('document')
@@ -1448,7 +1466,7 @@ export default function DocumentCodingWorkbench() {
         selectOnSource(documentId, [result.restored_segment.id])
       },
       undo: async () => {
-        // Rejoin is destructive (split parts' codes/notes are lost) — cannot reliably undo
+        // The parts are gone, and the quotes made on them — cannot reliably undo
         toast('Rejoin cannot be undone — split segment data was already discarded')
       },
     })
@@ -1472,13 +1490,15 @@ export default function DocumentCodingWorkbench() {
   // Coverage is filter-aware (Track J · J1): the count/bar/% reflect only codes from
   // visible coders. Documents have no facilitator, so visible segments are the denominator.
 
-  const codedCount = useMemo(() =>
+  const codedVisible = useMemo(() =>
     computeCoverage(visibleSegments, s => s.codes, effectiveHidden, machineCoderIds).codedVisible
   , [visibleSegments, effectiveHidden, machineCoderIds])
 
-  const progressPercent = visibleSegments.length > 0
-    ? Math.round((codedCount / visibleSegments.length) * 100)
-    : 0
+  const codedCount: CodedCount = {
+    coded: codedVisible,
+    total: visibleSegments.length,
+    scope: blind ? 'blind' : lensHidesAnyCoder(effectiveHidden) ? 'filtered' : 'all',
+  }
 
   const progressGradient = useMemo(() => {
     // Empty bar — quiet neutral track (CSS var resolves per theme).
@@ -1719,43 +1739,23 @@ export default function DocumentCodingWorkbench() {
           </span>
         )}
 
-        {/* Progress — explicit progressbar semantics (Track J · J1 item 3c a11y;
-          * the gauge previously had only a sighted-only title). Filter-aware count;
-          * per-coder breakdown in multi-coder mode. */}
-        <div
-          className="flex items-center gap-2"
-          role="progressbar"
-          aria-label="Coding progress"
-          aria-valuenow={codedCount}
-          aria-valuemin={0}
-          aria-valuemax={visibleSegments.length}
-          aria-valuetext={
-            blind
-              // #503: not "by you" — archived colleagues' codings still count
-              // in gauges under blind (#451 CHIPS-ONLY rule).
-              ? `${codedCount} of ${visibleSegments.length} segments coded (colleagues hidden) (${progressPercent}%)`
-              : lensHidesAnyCoder(effectiveHidden)
-                ? `${codedCount} of ${visibleSegments.length} segments coded by visible coders (${progressPercent}%)`
-                : `${codedCount} of ${visibleSegments.length} segments coded (${progressPercent}%)`
-          }
-        >
-          <span
-            className="text-sm text-mm-text-secondary font-mono tabular-nums"
-            // #517: while blind this gauge shows only coding visible to you; the
-            // documents list shows all-coder coverage — reconcile at the gauge.
-            title={blind
-              ? "Colleagues' coding is hidden (blind coding) — this count reflects only coding visible to you. The documents list and Overview show all coders' coverage."
-              : undefined}
-          >
-            {codedCount}/{visibleSegments.length} coded
-          </span>
-          <div
-            className="w-32 h-2 rounded overflow-hidden"
-            style={progressGradient}
-            title={`${codedCount} of ${visibleSegments.length} segments coded (${progressPercent}%)${blind ? ' — colleagues hidden (blind coding)' : ''}`}
-          />
-          <span className="text-sm font-medium">{progressPercent}%</span>
-        </div>
+        {/* Progress, and whether this coder has finished (#1629). Filter-aware count.
+          * Keyed: the route is not, and an open panel belongs to ITS document. */}
+        <FullyCodedButton
+          key={documentId}
+          projectId={projectId}
+          type="document"
+          sources={[{ id: documentId, count: codedCount }]}
+          count={codedCount}
+          bar={<span className="w-16 h-1.5 rounded overflow-hidden" style={progressGradient} />}
+          // #517: while blind this count shows only coding visible to you; the
+          // documents list shows all-coder coverage — reconcile at the gauge.
+          title={blind
+            ? "Colleagues' coding is hidden (blind coding) — this count reflects only coding visible to you. The documents list and Overview show all coders' coverage."
+            : undefined}
+          codes={codesData?.codes}
+          onShowUncoded={handleJumpToNextUncoded}
+        />
 
         {multiHumanCoder && <BlindModeToggle blind={blind} onToggle={toggleReveal} surface="document_workbench" />}
         <CoderCountBadge projectId={projectId} documentId={documentId} enabled={multiCoder} withholding={withholding} />
@@ -1977,7 +1977,7 @@ export default function DocumentCodingWorkbench() {
                           />
                         </div>
                       </ContextMenuTrigger>
-                      <ContextMenuContent>
+                      <ContextMenuContent onCloseAutoFocus={keyboardToOpenScale}>
                         <ContextMenuItem
                           disabled={item.afterSeqOrder <= 0}
                           onClick={() => moveImageMutation.mutate({
@@ -2048,7 +2048,7 @@ export default function DocumentCodingWorkbench() {
                     onContextCreateNote={(segmentId, coords) => {
                       setCreateNoteDialog({ position: coords, segmentId })
                     }}
-                    onRightClickSelect={() => setSelectedSegments([seg.id])}
+                    onRightClickSelect={() => chooseSegments([seg.id])}
                     codes={codes}
                     canMerge={canMerge}
                     selectedCount={selectedSegments.length}
@@ -2097,8 +2097,9 @@ export default function DocumentCodingWorkbench() {
                 codeName={ratingCode.name}
                 scale={ratingCode.magnitude_scale}
                 value={currentMagnitude(ratingTarget.segmentId, ratingTarget.code.id)}
+                passage={ratedElsewhere && ratedPassageWords(null, ratedElsewhere.text)}
                 onCommit={commitMagnitude}
-                onSkip={() => setRatingTarget(null)}
+                onSkip={closeScale}
               />
             </div>
           )}
@@ -2446,6 +2447,7 @@ export function DocumentSegmentRow({
   const [showUnmergeDialog, setShowUnmergeDialog] = useState(false)
   const [showUnsplitDialog, setShowUnsplitDialog] = useState(false)
   const lastCoordsRef = useRef<FloatingCoords>({ x: 0, y: 0 })
+  const menuKeyboard = useRowMenuKeyboard()
 
   const codeIdToShortcutLabel = useCodeShortcutLabels(codes)
 
@@ -2664,7 +2666,7 @@ export function DocumentSegmentRow({
         </div>
       </ContextMenuTrigger>
 
-      <ContextMenuContent>
+      <ContextMenuContent onCloseAutoFocus={menuKeyboard.onCloseAutoFocus}>
         {/* ── Primary coding actions ── (#1904: the shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order) */}
         <ContextMenuSub>
           <ContextMenuSubTrigger>{ROW_MENU.applyCode}</ContextMenuSubTrigger>
@@ -2725,7 +2727,7 @@ export function DocumentSegmentRow({
         </ContextMenuItem>
         <ContextMenuSeparator />
         {/* ── Structural operations ── */}
-        <ContextMenuItem onClick={onDoubleClick}>
+        <ContextMenuItem onClick={() => menuKeyboard.whenClosed(onDoubleClick)}>
           {ROW_MENU.editText}
         </ContextMenuItem>
         {onSplitAtSelection && (
@@ -2775,17 +2777,8 @@ export function DocumentSegmentRow({
         <AlertDialogHeader>
           <AlertDialogTitle>Unmerge Segment</AlertDialogTitle>
           <AlertDialogDescription className="space-y-2">
-            <p>This will restore the original segments from before the merge.</p>
-            {segment.codes.length > 0 ? (
-              <p className="font-medium text-amber-600">
-                Warning: This segment has {segment.codes.length} code(s) applied.
-                Any codes, notes, or memos added to this merged segment will be lost.
-              </p>
-            ) : (
-              <p className="text-mm-text-muted">
-                Any notes or memos added to the merged segment will be lost.
-              </p>
-            )}
+            <p>{UNMERGE_SAYS.keeps}</p>
+            <p className="font-medium text-mm-text">{UNMERGE_SAYS.removes}</p>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -2807,10 +2800,8 @@ export function DocumentSegmentRow({
         <AlertDialogHeader>
           <AlertDialogTitle>Rejoin Segment</AlertDialogTitle>
           <AlertDialogDescription className="space-y-2">
-            <p>This will restore the original segment from before the split, removing all split parts.</p>
-            <p className="text-mm-text-muted">
-              Any codes or notes added to the split segments will be lost. The original segment&apos;s codes and notes will be restored.
-            </p>
+            <p>{REJOIN_SAYS.keeps}</p>
+            <p className="font-medium text-mm-text">{REJOIN_SAYS.removes}</p>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -2900,7 +2891,8 @@ function DocumentNotesPanel({
               key={note.id}
               className="px-3 py-2 border-b border-mm-border-subtle hover:bg-mm-surface-hover cursor-pointer group"
               onClick={() => {
-                if (note.segment_id) onJumpToSegment(note.segment_id)
+                const place = placeOfNote(note)
+                if (place) onJumpToSegment(place)
               }}
             >
               <div className="flex items-start gap-2">

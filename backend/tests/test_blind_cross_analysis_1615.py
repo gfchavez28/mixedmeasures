@@ -97,7 +97,7 @@ def _refused(fn, *, filter_word):
         fn()
     assert exc.value.status_code == 409
     detail = exc.value.detail
-    assert "while blind" in detail and "every coder's ratings" in detail
+    assert "while blind" in detail and "worked out from coding that includes your colleagues'" in detail
     assert filter_word in detail
     return detail
 

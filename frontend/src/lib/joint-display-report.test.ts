@@ -334,7 +334,7 @@ describe('participants with no coding in scope (#1626, D244)', () => {
 describe('#1615 D286 — the note names an attribution column left out while blind', () => {
   it('says it after the quotes’ sentence, in the decided words', () => {
     const note = build({ attributionWithheld: 'Score band' }).note
-    expect(note).toContain("Score band is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings.")
+    expect(note).toContain("Score band is left out of the quotes' attribution while blind: it is worked out from coding that includes your colleagues'.")
     expect(note.indexOf('Score band is left out')).toBeGreaterThan(note.indexOf('Each is attributed by'))
   })
 

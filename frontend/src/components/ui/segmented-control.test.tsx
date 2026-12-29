@@ -169,6 +169,21 @@ describe('SegmentedControl — icon, panel and the selected tab\'s ref (#1892)',
     expect(tab('Coding').className).not.toMatch(/ring-1/)
   })
 
+  it('a count is read after its label; hidden, it keeps its room and is not read (#1949)', () => {
+    const show = (hidden: boolean) => (
+      <SegmentedControl tabWidth="content" ariaLabel="Which" value="a" onChange={() => {}} options={[
+        { value: 'a', label: 'Rated', count: { text: '1,204', hidden } }, { value: 'b', label: 'All' },
+      ]} />
+    )
+    const { rerender } = render(show(false))
+    // The whole name: a space typed inside the span would give "Rated1,204" (#908).
+    expect(screen.getAllByRole('tab')[0]).toHaveAccessibleName('Rated 1,204')
+    expect(screen.getAllByRole('tab')[1]).toHaveAccessibleName('All')
+    rerender(show(true))
+    expect(screen.getAllByRole('tab')[0]).toHaveAccessibleName('Rated')
+    expect(screen.getByText('1,204')).toHaveClass('invisible')
+  })
+
   it('the default (equal) keeps the sliding indicator and equal columns (positive control)', () => {
     const { container } = render(<Views />)
     expect(screen.getByRole('tablist', { name: 'Main view' }).style.gridTemplateColumns).toBe('repeat(2, 1fr)')

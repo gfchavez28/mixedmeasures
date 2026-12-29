@@ -1,10 +1,10 @@
 import {
   Folder, MessageSquare, Tag, Tags, TrendingUp, Database,
-  TableProperties, Columns3, Layers, FileText, Video,
+  TableProperties, Columns3, Layers, FileText, Video, User,
 } from 'lucide-react'
 import { ENTITY_SECTION, entityHexColor, entityTagColors } from '@/lib/section-colors'
 
-export type FilterType = 'all' | 'project' | 'conversation' | 'document' | 'observation' | 'code' | 'code_category' | 'analysis' | 'dataset' | 'canvas'
+export type FilterType = 'all' | 'project' | 'conversation' | 'document' | 'observation' | 'code' | 'code_category' | 'analysis' | 'dataset' | 'canvas' | 'participant'
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
   project: 'Project',
@@ -22,6 +22,7 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   dataset_row: 'Row',
   dataset_column: 'Column',
   canvas: 'Canvas',
+  participant: 'Participant',
 }
 
 /**
@@ -48,6 +49,7 @@ export const ENTITY_TYPE_ICONS: Record<string, React.ElementType> = {
   canvas: Layers,
   document: FileText,
   observation: Video,
+  participant: User,
 }
 
 /** #1902 (d) — the focus pill's colour, in the same workspace hues (`section-colors.ts`). */
@@ -58,6 +60,7 @@ export function entityTypeHexColor(type: string): string {
 export const FILTER_CHIPS: { value: FilterType; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'project', label: 'Project' },
+  { value: 'participant', label: 'Participants' },
   { value: 'conversation', label: 'Conversations' },
   { value: 'document', label: 'Documents' },
   { value: 'observation', label: 'Observations' },

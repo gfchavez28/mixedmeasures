@@ -136,6 +136,17 @@ describe('variableRulesRefusal', () => {
     expect(variableRulesRefusal({ column_type: 'identifier', source: 'imported' })).toBe('ineligible_type')
   })
 
+  it('#2019 (b) — a code variable is its own arm, told by its spec and never by its name or type', () => {
+    for (const [kind, arm] of [
+      ['code_applied', 'managed_code'], ['fully_coded', 'managed_code'],
+      ['magnitude_score', 'managed'], ['magnitude_rated_targets', 'managed'],
+    ] as const) {
+      expect(variableRulesRefusal({ column_type: 'binary', source: 'managed', managed_spec: { kind } }), kind).toBe(arm)
+    }
+    // A spec left on a variable of the researcher's own decides nothing (#926's rule).
+    expect(variableRulesRefusal({ column_type: 'binary', source: 'manual', managed_spec: { kind: 'code_applied' } })).toBeNull()
+  })
+
   it('does not refuse an IMPORTED or hand-made variable', () => {
     /** The positive control that kills the over-wide `source !== "manual"`
      *  mutant — the obvious fix, which would also refuse every imported

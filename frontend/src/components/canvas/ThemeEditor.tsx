@@ -10,8 +10,10 @@ import { EditorContent } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import { Bold, Italic, Strikethrough, Link2, Unlink, List, ListOrdered, TextQuote } from 'lucide-react'
 import type { AnyExtension } from '@tiptap/core'
+import type { Transaction } from '@tiptap/pm/state'
 import { toast } from 'sonner'
 import { canvasApi } from '@/lib/api'
+import { takeQuotes } from '@/lib/canvas-quote-sources'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import ThemeMentionList from './ThemeMentionList'
 import type { ThemeMentionItem } from './ThemeMentionList'
@@ -23,6 +25,8 @@ import { COMMANDS, DEFERRED_SLASH_TYPES, type SlashCommand as SlashCommandItem }
 import { describeRewrites, type ThemeSaveCause } from './canvas-utils'
 import { CURRENT_FIGURE_EPOCH } from './figure-baseline'
 import { placeBlock } from './insert-block'
+import { displayRemovalNotice } from './joint-display/removal-notice'
+import { DISPLAY_PUT_BACK } from './extensions/removed-displays'
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -134,7 +138,8 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
     // ROADMAP row 56 (D162) — registered in BOTH editors (here and `CanvasCompareView`), or
     // `cleanCanvasContent`'s schema-driven fallback turns the node into an empty paragraph and
     // this editor's self-healing save DELETES it (D164's older-build case, in this build).
-    JointDisplay,
+    // #2075: here, taking one away is said, with an Undo.
+    JointDisplay.configure({ removal: displayRemovalNotice }),
     ImageEmbed.configure({
       uploadImage: (file: File) => canvasApi.uploadImage(projectId, file),
     }),
@@ -275,12 +280,12 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
 
   useEffect(() => {
     if (!editor) return
-    const handler = () => {
+    const handler = ({ transaction }: { transaction: Transaction }) => {
       onContentChangeRef.current?.()
       clearPendingSave(debounceRef)
       const now = Date.now()
-      // Force save if max interval exceeded
-      if (now - lastSaveRef.current >= MAX_INTERVAL_MS) {
+      // Force save if max interval exceeded, or a removed joint display was just put back (#2075)
+      if (now - lastSaveRef.current >= MAX_INTERVAL_MS || transaction.getMeta(DISPLAY_PUT_BACK)) {
         lastSaveRef.current = now
         onUpdateRef.current(editor.getJSON() as Record<string, unknown>)
         return
@@ -319,6 +324,13 @@ const ThemeEditor = forwardRef<InsertNodeHandle, ThemeEditorProps>(function Them
       onUpdateRef.current(editor.getJSON() as Record<string, unknown>)
     })
   }, [editor, registerFlush])
+
+  // #2128, #2133 — a source renamed or a line corrected since this editor opened: its quotes follow.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    const tr = takeQuotes(editor.state, content)
+    if (tr) editor.view.dispatch(tr)
+  }, [editor, content])
 
   // ── Focus tracking ─────────────────────────────────────────────────────
 

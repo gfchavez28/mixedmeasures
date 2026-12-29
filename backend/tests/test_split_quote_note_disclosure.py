@@ -10,8 +10,7 @@ no way to know that.
 ⚠️ **Why the disclosure is at SPLIT TIME rather than beside the quote**, which is
 what the 2026-08-11 design sitting first called for: afterwards the link cannot be
 recovered. `Excerpt` has no provenance column; `_add_carried_excerpts` clips
-offsets and dedups on `(start, end)`, so child→source is many-to-one; and the
-child→original edge is `_find_split_siblings`' contiguity heuristic. A per-quote
+offsets and dedups on `(start, end)`, so child→source is many-to-one. A per-quote
 caveat rendered later could only be GUESSED — and a guess prints a false statement
 on the researcher's own data. The count here is exact because the service still
 holds the source excerpts.

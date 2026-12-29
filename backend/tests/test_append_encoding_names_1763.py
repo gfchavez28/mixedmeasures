@@ -1,40 +1,45 @@
-"""#1763 IW-14 — every encoding the Append page offers is one the server accepts.
+"""#1763 IW-14, ended by #1233 — no import asks how a file's letters were written down.
 
-Found by driving the fix: the page's *Windows-1252* option sent ``windows-1252``,
-and ``validate_encoding`` answers 422 to any name outside ``ALLOWED_ENCODINGS``
-("Unsupported encoding 'windows-1252'. Allowed: ascii, cp1252, …"). So the option
-had read no file since that list arrived (2026-03-14) — a refusal by name, about the
-same codec the list holds as ``cp1252``. Nothing compared the two lists. This test reads the page's
-``ENCODINGS`` array and holds each value to the server's set.
+The Append page had a *File Encoding* list, and its *Windows-1252* option sent a name the server
+refused, so it had read no file since 2026-03-14. This file compared the two lists. #1233 took
+the list away: the app works out the encoding itself (`services/uploaded_text.py`), one way at
+every door, and shows words to check where it had to guess.
+
+So an `encoding` sent or accepted again is a second way to read a file. ⚠️ Nothing else would
+notice: FastAPI ignores a form field a route does not declare, and `request-contract.test.ts`
+checks query and JSON names, not form fields.
 """
 
 import re
-from pathlib import Path
 
-from app.routers.helpers import ALLOWED_ENCODINGS
+from app.main import app
+from tests.guard_support import BACKEND_DIR
 
-PAGE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "AppendImport.tsx"
-
-
-def _offered_encodings() -> list[str]:
-    src = PAGE.read_text(encoding="utf-8")
-    block = re.search(r"const ENCODINGS = \[(.*?)\n\]", src, re.S)
-    assert block, f"no `const ENCODINGS = [` array in {PAGE.name} — the page moved its list"
-    return re.findall(r"value:\s*'([^']+)'", block.group(1))
+CLIENT = BACKEND_DIR.parent / "frontend" / "src" / "lib" / "api"
 
 
-def test_the_page_offers_encodings_at_all():
-    # Population: a scan that found nothing would pass the test below vacuously.
-    assert len(_offered_encodings()) >= 3
+def _upload_forms() -> dict[str, set[str]]:
+    """Every request body that carries a file, with its field names."""
+    schemas = app.openapi()["components"]["schemas"]
+    forms = {name: set(s.get("properties", {})) for name, s in schemas.items()
+             if name.startswith("Body_")}
+    return {name: fields for name, fields in forms.items() if fields & {"file", "cue_file"}}
 
 
-def test_every_offered_encoding_is_one_the_server_accepts():
-    refused = [v for v in _offered_encodings() if v.lower().strip() not in ALLOWED_ENCODINGS]
-    assert refused == [], (
-        f"AppendImport offers {refused}, which routers/helpers.py::ALLOWED_ENCODINGS refuses"
-    )
+def _sent_form_fields() -> dict[str, set[str]]:
+    return {p.name: set(re.findall(r"\.append\(\s*'([^']+)'", p.read_text(encoding="utf-8")))
+            for p in sorted(CLIENT.glob("*.ts")) if ".test." not in p.name}
 
 
-def test_the_check_would_catch_the_old_name():
-    # Predicate falsifier: the name the page used to send IS outside the set.
-    assert "windows-1252" not in ALLOWED_ENCODINGS
+def test_no_upload_route_takes_an_encoding():
+    forms = _upload_forms()
+    # Population: the five dataset doors, two each for transcripts, documents, codings and cues.
+    assert len(forms) >= 13, sorted(forms)
+    assert [name for name, fields in forms.items() if "encoding" in fields] == []
+
+
+def test_the_client_sends_none():
+    sent = _sent_form_fields()
+    assert {"file", "import_config"} <= sent["datasets.ts"]  # the scan sees the uploads
+    assert "file" in sent["conversations.ts"]
+    assert [name for name, fields in sent.items() if "encoding" in fields] == []

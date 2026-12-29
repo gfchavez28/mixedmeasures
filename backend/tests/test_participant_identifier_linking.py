@@ -306,7 +306,7 @@ def test_the_endpoint_NAMES_the_link_column_it_refuses_1753(db_session):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(import_dataset(
             project_id=PROJECT_ID, file=upload, import_config=json.dumps(config),
-            encoding="utf-8", user=user, db=db,
+            user=user, db=db,
         ))
     assert exc.value.status_code == 400
     detail = exc.value.detail
@@ -334,7 +334,7 @@ def test_import_endpoint_carries_link_report_on_the_wire(db_session):
     upload = StarletteUploadFile(filename="wave.csv", file=io.BytesIO(CSV.encode()))
     resp = asyncio.run(import_dataset(
         project_id=PROJECT_ID, file=upload, import_config=json.dumps(config),
-        encoding="utf-8", user=user, db=db,
+        user=user, db=db,
     ))
     assert resp.participant_link_report is not None
     assert resp.participant_link_report.created == 3
@@ -344,7 +344,7 @@ def test_import_endpoint_carries_link_report_on_the_wire(db_session):
     upload2 = StarletteUploadFile(filename="wave2.csv", file=io.BytesIO(CSV.encode()))
     resp2 = asyncio.run(import_dataset(
         project_id=PROJECT_ID, file=upload2, import_config=json.dumps(config2),
-        encoding="utf-8", user=user, db=db,
+        user=user, db=db,
     ))
     assert resp2.participant_link_report is None
 
@@ -375,7 +375,7 @@ def test_append_preview_offers_link_column_when_matched(db_session):
     resp = asyncio.run(append_preview(
         project_id=PROJECT_ID, dataset_id=ds.id,
         file=_upload("participant_id,score\nP004,42\n"),
-        encoding="utf-8", sheet_name=None, user=user, db=db,
+        sheet_name=None, user=user, db=db,
     ))
     assert resp.participant_link_column is not None
     assert resp.participant_link_column.column_id == id_col.id
@@ -385,7 +385,7 @@ def test_append_preview_offers_link_column_when_matched(db_session):
     resp2 = asyncio.run(append_preview(
         project_id=PROJECT_ID, dataset_id=ds.id,
         file=_upload("score\n42\n"),
-        encoding="utf-8", sheet_name=None, user=user, db=db,
+        sheet_name=None, user=user, db=db,
     ))
     assert resp2.participant_link_column is None
 
@@ -412,7 +412,7 @@ def test_append_import_links_new_rows_with_conflict_semantics(db_session):
     resp = asyncio.run(append_import(
         project_id=PROJECT_ID, dataset_id=ds.id,
         file=_upload("participant_id,score\nP001,42\nP004,17\n"),
-        import_config=json.dumps(config), encoding="utf-8", user=user, db=db,
+        import_config=json.dumps(config),user=user, db=db,
     ))
     report = resp.participant_link_report
     assert report is not None
@@ -434,7 +434,7 @@ def test_append_import_without_link_column_does_not_link(db_session):
     resp = asyncio.run(append_import(
         project_id=PROJECT_ID, dataset_id=ds.id,
         file=_upload("participant_id\nP004\n"),
-        import_config=json.dumps(config), encoding="utf-8", user=user, db=db,
+        import_config=json.dumps(config),user=user, db=db,
     ))
     assert resp.participant_link_report is None
     assert db.query(Participant).filter_by(project_id=PROJECT_ID).count() == 0
@@ -456,7 +456,7 @@ def test_append_import_rejects_non_identifier_link_column(db_session):
         asyncio.run(append_import(
             project_id=PROJECT_ID, dataset_id=ds.id,
             file=_upload("participant_id\nP004\n"),
-            import_config=json.dumps(config), encoding="utf-8", user=user, db=db,
+            import_config=json.dumps(config),user=user, db=db,
         ))
     assert exc.value.status_code == 400
 

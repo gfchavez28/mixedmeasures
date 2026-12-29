@@ -200,12 +200,14 @@ describe('#893 — a read-only surface offers no mutation control', () => {
     mount({ editable: true })
     await screen.findByRole('table')
     expect(screen.getByLabelText('Edit joint display')).toBeInTheDocument()
-    expect(screen.getByLabelText('Remove from canvas')).toBeInTheDocument()
+    const box = screen.getByRole('figure').getAttribute('aria-label')
+    expect(box).toMatch(/^Joint display: ./)
+    expect(screen.getByLabelText(`Remove from canvas, ${box}`)).toBeInTheDocument()  // #2271 b: which one
     cleanup()
     mount({ editable: false })
     await screen.findByRole('table')
     expect(screen.queryByLabelText('Edit joint display')).toBeNull()
-    expect(screen.queryByLabelText('Remove from canvas')).toBeNull()
+    expect(screen.queryByLabelText(/^Remove from canvas/)).toBeNull()
     openConstruct()
     expect(screen.queryByRole('textbox')).toBeNull()
     // The only radios are the View switch's — a VIEW choice, written nowhere (D176.3), so it is
@@ -430,7 +432,7 @@ describe('the Report view (D176): the export’s own table, read only, per viewe
 })
 
 describe('#1615 D286 — a withheld attribution column is SAID, by name, in both views', () => {
-  const NOTE = "Score band is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings."
+  const NOTE = "Score band is left out of the quotes' attribution while blind: it is worked out from coding that includes your colleagues'."
   const withheld = () => api.pinFacts.mockResolvedValue({
     pins: [{ excerpt_id: 41, participant_id: 4, participant_identifier: 'T-04', speaker_label: 'Robert', source_name: 'Focus group', column_value: null }],
     column_withheld: true, column_name: 'Score band',

@@ -147,7 +147,7 @@ async def convert_entry(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Convert a scratchpad entry to a memo."""
+    """Turn a scratchpad entry into a memo. The entry is deleted: its words are the memo's."""
     _get_project_or_404(db, project_id, user.id)
 
     entry = db.query(ScratchpadEntry).filter(
@@ -180,12 +180,15 @@ async def convert_entry(
     db.add(memo)
     db.flush()
 
-    # Mark entry as resolved
+    # The memo holds the words now, so the jotting goes (#2183). It used to stay, on no screen and in
+    # every project file, with a name the memo had since lost. The answer still says what it became.
     entry.resolved = True
     entry.resolved_into_type = "memo"
     entry.resolved_into_id = memo.id
-
-    db.commit()
+    db.flush()
     db.refresh(entry)
+    converted = ScratchpadEntryResponse.model_validate(entry)
+    db.delete(entry)
+    db.commit()
 
-    return ScratchpadEntryResponse.model_validate(entry)
+    return converted

@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn"
+import { overlayKeyDown } from "@/lib/keyboard-scope"
 
 const Dialog = DialogPrimitive.Root
 const DialogTrigger = DialogPrimitive.Trigger
@@ -31,6 +32,7 @@ function DialogContent({
   children,
   ref,
   onCloseAutoFocus,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content>) {
   // #959 — every dialog returns focus through ONE seam; see dialog-focus-return.
@@ -46,6 +48,8 @@ function DialogContent({
           className
         )}
         {...props}
+        // #2016: a bare key pressed in a dialog is not one for the page behind it.
+        onKeyDown={overlayKeyDown(onKeyDown)}
       >
         {focusReturn.capture}
         {children}

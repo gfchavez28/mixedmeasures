@@ -42,7 +42,7 @@ import {
   codeFrequenciesFileRequest, codedSegmentsFileRequest, comparisonSourceParams, comparisonSources,
   COMPARISON_NEEDS_COMPARE_BY, COOCCURRENCE_ONE_CODE_TICKED, activeTickedCount, cooccurrenceCodeIds, cooccurrenceFilterParams,
   cooccurrenceNeedsAnotherCode, saturationParams, SEGMENTS_FILE_ANSWERS_NOTE, SEGMENTS_FILE_NO_PASSAGE_REASON,
-  sourceDataCsvParams, sourcesTheModeOffers, type QualCsvParams,
+  sourceDataCsvParams, sourcesTheModeOffers, type QualComparisonCsvParams,
 } from '@/lib/qual-comparison'
 import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import {
@@ -56,6 +56,14 @@ import { frequencyFileScope } from '@/components/qualitative-analysis/qual-summa
 import { codedShareAxis } from '@/components/qualitative-analysis/qual-chart-data'
 import type { QualTab, QualContentMode } from '@/lib/qual-analysis-types'
 import { useQualitativeAnalysis } from '@/hooks/useQualitativeAnalysis'
+import { useSavedChartInAddress } from '@/hooks/useSavedChartInAddress'
+import { useGroupingVariables } from '@/hooks/useGroupingVariables'
+import { qualGroupingName } from '@/components/qualitative-analysis/grouping-options'
+import { byLabel } from '@/lib/material-auto-name'
+import { noGroupsLine, qualBarGroupsSaid } from '@/lib/qual-chart-groups'
+import { useTriedStorageKey } from '@/hooks/useGroupingsTried'
+import { qualTriedFileParam, withQualGroupingsTried } from '@/lib/groupings-tried'
+import { groupingCsvParams, groupingRequestFields, groupingToken } from '@/lib/qual-grouping'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -78,6 +86,7 @@ import ContentBySource from '@/components/qualitative-analysis/ContentBySource'
 import QuoteBoardView from '@/components/qualitative-analysis/QuoteBoardView'
 import FocusPill from '@/components/qualitative-analysis/FocusPill'
 import SendToCanvasMenu from '@/components/canvas/SendToCanvasMenu'
+import RenameMaterialDialog from '@/components/analysis/RenameMaterialDialog'
 import { getCodeColor } from '@/lib/utils'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { useCoders, useMachineCoderIds } from '@/hooks/useCoders'
@@ -366,6 +375,7 @@ export default function QualitativeAnalysisView() {
 
   // Sidebar section independent collapse
   const [materialsOpen, setMaterialsOpen] = useState(false)
+  const [renamingMaterial, setRenamingMaterial] = useState<MaterialResponse | null>(null)
   const [codesOpen, setCodesOpen] = useState(true)
   const [sourcesOpen, setSourcesOpen] = useState(false)
   // #1767: the Descriptives empty state's *Select all sources* lands here — its own
@@ -528,18 +538,9 @@ export default function QualitativeAnalysisView() {
 
   const materials = collectionDetail?.materials ?? []
 
-  // Auto-load material when navigating from canvas with ?element=ID
-  const autoLoadedRef = useRef<number | null>(null)
-  useEffect(() => {
-    if (!qa.activeMaterialId || !materials.length) return
-    if (qa.selectedCodeIds.size > 0) return // already has chart state
-    if (autoLoadedRef.current === qa.activeMaterialId) return
-    const el = materials.find(e => e.id === qa.activeMaterialId)
-    if (el) {
-      autoLoadedRef.current = qa.activeMaterialId
-      qa.loadMaterial(el)
-    }
-  }, [qa.activeMaterialId, materials, qa.selectedCodeIds.size, qa.loadMaterial]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A saved analysis the address names, arriving from a Canvas or loaded again (#2227).
+  const chartIsHere = useSavedChartInAddress(
+    qa.activeMaterialId, materials, qa.addressHoldsSettings ? qa.restoreUnaddressed : qa.loadMaterial)
 
   // Build filter params for existing endpoints
   const filterParams: CodeAnalysisFilterParams = useMemo(() => ({
@@ -619,13 +620,14 @@ export default function QualitativeAnalysisView() {
     observation_ids: qa.selectedObservationIds.size > 0 ? Array.from(qa.selectedObservationIds) : [],
     exclude_facilitator: qa.excludeFacilitator,
     participant_ids: qa.participantIds.length > 0 ? qa.participantIds : undefined,
-    group_by_subtype: qa.chartType === 'bar' && qa.groupBy ? qa.groupBy : undefined,
+    // The bar chart only; an attribute or a column (#1357 LIVE-07).
+    ...(qa.chartType === 'bar' ? groupingRequestFields(qa.grouping) : {}),
     aggregation: qa.codeMode === 'categories' ? 'category' : undefined,
     coder_ids: effectiveCoderInclude.length ? effectiveCoderInclude : null,
     layer_scope: qa.layerScope,
     // #1615: while withholding, a grouping worked out from participant scores is refused.
     ...(withholding ? { ratings_follow_coder_ids: true } : {}),
-  }), [qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, qa.chartType, qa.groupBy, qa.codeMode, effectiveCoderInclude, qa.layerScope, withholding])
+  }), [qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, qa.chartType, qa.grouping, qa.codeMode, effectiveCoderInclude, qa.layerScope, withholding])
 
   const { data: sourceFreqData, isLoading: sourceFreqLoading } = useQuery({
     queryKey: ['qual-source-frequencies', pid,
@@ -636,7 +638,7 @@ export default function QualitativeAnalysisView() {
       Array.from(qa.selectedObservationIds).sort().join(','),
       qa.excludeFacilitator,
       qa.participantIds.join(','),
-      qa.chartType === 'bar' ? qa.groupBy : null,
+      qa.chartType === 'bar' ? groupingToken(qa.grouping) : null,
       qa.codeMode,
       effectiveCoderIncludeCsv ?? '',
       qa.layerScope,
@@ -668,15 +670,18 @@ export default function QualitativeAnalysisView() {
   })
 
   // Demographic filters for comparison group-by dropdown
-  const { data: demoFiltersData } = useQuery({
+  const demoFiltersQuery = useQuery({
     // #1615 (C2): the viewer's id ONLY while withholding — a subtype worked out from
     // participant scores is left out (and counted); the scope rides the key.
     queryKey: ['demographic-filters', pid, withholding ? (viewerCoderIncludeCsv ?? '') : 'every-coder'],
     queryFn: () => codeAnalysisApi.demographicFilters(pid, withholding ? viewerCoderIncludeCsv : undefined),
     enabled: !!pid && blindSettled,
   })
+  const demoFiltersData = demoFiltersQuery.data
 
   const demoFilters = demoFiltersData?.filters ?? []
+  // #1357 LIVE-07 — the columns *Compare By* and *Group by* offer beside the attributes above.
+  const groupingVariables = useGroupingVariables(pid)
   // #1545 — what every file written under the filter says it is: the panel's own description of
   // the chosen values (none for a list from a link or a saved analysis, D124) and the count. The
   // client's files put it on their scope line (`frequencyFileScope`); the server's take the label
@@ -721,9 +726,9 @@ export default function QualitativeAnalysisView() {
 
   // Demographic comparison query
   const comparisonRequest: DemographicComparisonRequest | null = useMemo(() => {
-    if (!qa.groupBy) return null
+    if (!qa.grouping) return null
     return {
-      group_by_subtype: qa.groupBy,
+      ...groupingRequestFields(qa.grouping),  // #1357 LIVE-07: an attribute or a column
       code_ids: qa.selectedCodeIds.size > 0 ? Array.from(qa.selectedCodeIds) : undefined,
       // #1297/#1298: the selection decides, through the one builder the CSV and the
       // Canvas also use.
@@ -737,12 +742,12 @@ export default function QualitativeAnalysisView() {
       layer_scope: qa.layerScope,
       ...(withholding ? { ratings_follow_coder_ids: true } : {}),  // #1615
     }
-  }, [qa.groupBy, qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, effectiveCoderInclude, qa.layerScope, withholding])
+  }, [qa.grouping, qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, effectiveCoderInclude, qa.layerScope, withholding])
 
   const { data: comparisonData, isLoading: comparisonLoading } = useQuery({
     queryKey: [
       'qual-demographic-comparison', pid,
-      qa.groupBy,
+      groupingToken(qa.grouping),
       Array.from(qa.selectedCodeIds).sort().join(','),
       Array.from(qa.selectedConversationIds).sort().join(','),
       Array.from(qa.selectedTextColumnIds).sort().join(','),
@@ -997,20 +1002,12 @@ export default function QualitativeAnalysisView() {
       // the right detail query when the collection was lazily created this save (#469b).
       queryClient.invalidateQueries({ queryKey: ['material-collection-detail', pid] })
       queryClient.invalidateQueries({ queryKey: ['material-collections', pid] })
+      chartIsHere(created.id)
       qa.setUrlParam('element', '')  // clear any legacy alias
       qa.setUrlParam('material', String(created.id))
       toast.success('Added to Materials')
     },
     onError: () => toast.error('Failed to save material'),
-  })
-
-  const renameMaterialMutation = useMutation({
-    mutationFn: ({ materialId, name }: { materialId: number; name: string }) =>
-      materialsApi.updateMaterial(pid, defaultCollectionId!, materialId, { custom_name: name || null }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['material-collection-detail', pid, defaultCollectionId] })
-      queryClient.invalidateQueries({ queryKey: ['materials-all', pid] })
-    },
   })
 
   const deleteMaterialMutation = useMutation({
@@ -1073,6 +1070,7 @@ export default function QualitativeAnalysisView() {
 
   // ── Derived values ────────────────────────────────────────────────────
 
+  const groupingName = qualGroupingName(demoFilters, groupingVariables, qa.grouping)
   const generateAutoName = useCallback(() => {
     // #1990 — the layer rides the name (` · Machine layer`), or a figure of the model's coding
     // and its people's twin were both "5 codes" in the Materials drawer and on the Canvas.
@@ -1080,15 +1078,20 @@ export default function QualitativeAnalysisView() {
     // #1758 (review): the saturation curve counts every code, whatever is ticked (AL-3) — a
     // saved curve named after the ticked codes said otherwise.
     if (qa.tab === 'descriptives' && qa.chartType === 'saturation') return `All codes${layer}`
+    // #2169 — what draws groups is named for them (`by Role`), or two groupings of the same codes
+    // were saved under one name. The other charts keep the choice without drawing it.
+    const drawsGroups = qa.tab === 'descriptives' ? qa.chartType === 'bar'
+      : qa.tab === 'relationships' && qa.relView !== 'cooccurrence'
+    const by = byLabel(drawsGroups ? groupingName : null)
     const selectedCount = qa.selectedCodeIds.size
-    if (selectedCount === 0) return `All codes${layer}`
+    if (selectedCount === 0) return `All codes${by}${layer}`
     if (selectedCount === 1) {
       const codeId = Array.from(qa.selectedCodeIds)[0]
       const code = codes.find(c => c.id === codeId)
-      return `${code?.name ?? 'Analysis'}${layer}`
+      return `${code?.name ?? 'Analysis'}${by}${layer}`
     }
-    return `${selectedCount} codes${layer}`
-  }, [qa.tab, qa.chartType, qa.selectedCodeIds, qa.layerScope, codes])
+    return `${selectedCount} codes${by}${layer}`
+  }, [qa.tab, qa.chartType, qa.relView, groupingName, qa.selectedCodeIds, qa.layerScope, codes])
 
   const getMaterialType = useCallback(() => {
     if (qa.tab === 'descriptives') {
@@ -1146,10 +1149,12 @@ export default function QualitativeAnalysisView() {
     [pendingMaterialConfig],
   )
 
+  const qualTriedKey = useTriedStorageKey(pid, 'qualitative-comparison')
   // qa.buildCurrentConfig is stable but compiler infers full qa object
   const handleAddToMaterials = useCallback(async () => {
     const collectionId = await ensureCollectionId()
-    const config = pendingMaterialConfig
+    // #1607 session E (D416): a saved comparison keeps the groupings this visit tried, as of NOW.
+    const config = withQualGroupingsTried(pendingMaterialConfig, qualTriedKey)
     addToMaterialsMutation.mutate({
       collectionId,
       material_type: getMaterialType(),
@@ -1159,7 +1164,7 @@ export default function QualitativeAnalysisView() {
     })
     // The directive that sat here is gone with its reason: the callback no
     // longer reaches into `qa` at all — it consumes the memoized config above.
-  }, [ensureCollectionId, pendingMaterialConfig, addToMaterialsMutation, getMaterialType, generateAutoName, getSourceTab])
+  }, [ensureCollectionId, pendingMaterialConfig, qualTriedKey, addToMaterialsMutation, getMaterialType, generateAutoName, getSourceTab])
 
   // #1528 D88: the Source Data CSV counts the selection exactly and honours *include
   // interviewer turns* — #1297's two rules, through `sourceDataCsvParams`.
@@ -1302,6 +1307,14 @@ export default function QualitativeAnalysisView() {
   useEffect(() => {
     activeTabRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [qa.tab, pageLoad.status, visibleTabs])
+  // #2272 (b) — a code opened from a table is shown on another tab, and the pressed button goes with its
+  // table (#955 b): the keyboard goes on to that tab. Only after a press that held it, so a tab chosen by a
+  // link or a bounce takes no focus on arrival, and only while it is lost: a mouse on a row leaves it alone.
+  const pressHeldFocusRef = useRef(false)
+  useEffect(() => {
+    if (pressHeldFocusRef.current && document.activeElement === document.body) activeTabRef.current?.focus()
+    pressHeldFocusRef.current = false
+  }, [qa.tab])
 
   // Source mode keyboard nav (for sidebar segmented control)
   // qa.source/qa.setSource are stable but compiler infers full qa object
@@ -1333,8 +1346,8 @@ export default function QualitativeAnalysisView() {
 
 
   const handleComparisonExport = useCallback(() => {
-    if (!qa.groupBy) return
-    const params: QualCsvParams = { group_by_subtype: qa.groupBy }
+    if (!qa.grouping) return
+    const params: QualComparisonCsvParams = groupingCsvParams(qa.grouping)  // #1357 LIVE-07
     if (qa.selectedCodeIds.size > 0) params.code_ids = Array.from(qa.selectedCodeIds).join(',')
     Object.assign(params, comparisonSourceParams(comparisonSources({
       conversations: qa.selectedConversationIds, textColumns: qa.selectedTextColumnIds,
@@ -1353,8 +1366,11 @@ export default function QualitativeAnalysisView() {
     if (effectiveCoderIncludeCsv) params.coder_ids = effectiveCoderIncludeCsv
     if (qa.layerScope) params.layer_scope = qa.layerScope
     if (withholding) params.ratings_follow_coder_ids = 'true'  // #1615
+    // #1607 E-2: the visit's groupings as they stand now, read at the click (as its saver does).
+    const tried = qualTriedFileParam(qualTriedKey, qa.grouping)
+    if (tried) params.groupings_tried = tried
     exportApi.demographicComparisonCsv(pid, params)
-  }, [pid, qa.groupBy, qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, effectiveCoderIncludeCsv, qa.layerScope, participantFilterLabel, withholding])
+  }, [pid, qa.grouping, qa.selectedCodeIds, qa.selectedConversationIds, qa.selectedTextColumnIds, qa.selectedDocumentIds, qa.selectedObservationIds, qa.excludeFacilitator, qa.participantIds, effectiveCoderIncludeCsv, qa.layerScope, participantFilterLabel, withholding, qualTriedKey])
 
   // Content mode keyboard nav
   // qa.contentMode/qa.setContentMode are stable but compiler infers full qa object
@@ -1384,6 +1400,9 @@ export default function QualitativeAnalysisView() {
     target?.focus()
   }, [qa.contentMode, qa.setContentMode]) // eslint-disable-line react-hooks/exhaustive-deps -- qa destructured access; individual properties listed
 
+  // #2169 — grouped bars with nothing in a group: the page's mounted region says why there is no chart.
+  const noBars = qualBarGroupsSaid(
+    sourceFreqData, qa.tab === 'descriptives' && qa.chartType === 'bar' && qa.grouping != null).unavailable
   // Screen reader announcements for chart type / value mode / orientation changes
   // qa.setChartType is stable but compiler infers full qa object
   const handleChartTypeChange = useCallback((type: typeof qa.chartType) => {
@@ -1610,7 +1629,7 @@ export default function QualitativeAnalysisView() {
       </div>
 
       {/* Screen reader announcements */}
-      <div aria-live="polite" className="sr-only">{srAnnouncement}</div>
+      <div aria-live="polite" className="sr-only">{noBars ? noGroupsLine(noBars) : srAnnouncement}</div>
 
       {/* Body — Reconciliation/Reliability hide every sidebar section, so bypass the
           PanelGroup entirely on those tabs and use the full width instead of reserving
@@ -1684,7 +1703,7 @@ export default function QualitativeAnalysisView() {
                                   ? `${SELECTED_ROW} font-medium`
                                   : 'hover:bg-mm-surface-hover text-mm-text'
                               }`}
-                              onClick={() => qa.loadMaterial(el)}
+                              onClick={() => { chartIsHere(el.id); qa.loadMaterial(el) }}
                             >
                               <SwatchBook className="w-3 h-3 flex-shrink-0" />
                               <span className="flex-1 truncate">
@@ -1704,12 +1723,7 @@ export default function QualitativeAnalysisView() {
                               onSendNew={(name) => handleSendMaterialToNewCanvas(el, name)}
                             />
                             <ContextMenuSeparator />
-                            <ContextMenuItem
-                              onClick={() => {
-                                const name = window.prompt('Rename material:', el.custom_name || el.auto_name)
-                                if (name != null) renameMaterialMutation.mutate({ materialId: el.id, name })
-                              }}
-                            >
+                            <ContextMenuItem onClick={() => setRenamingMaterial(el)}>
                               <Pencil className="w-3 h-3 mr-2" /> Rename
                             </ContextMenuItem>
                             <ContextMenuItem
@@ -1724,6 +1738,9 @@ export default function QualitativeAnalysisView() {
                     </div>
                   )}
                 </div>
+              )}
+              {renamingMaterial && (
+                <RenameMaterialDialog projectId={pid} material={renamingMaterial} onClose={() => setRenamingMaterial(null)} />
               )}
             </div>}
 
@@ -1905,7 +1922,9 @@ export default function QualitativeAnalysisView() {
               <DescriptivesSidebar
                 qa={qa}
                 axisEntities={axisEntities}
+                pid={pid}
                 demoFilters={demoFilters}
+                groupingVariables={groupingVariables}
                 onValueModeChange={handleValueModeChange}
                 onOrientationChange={handleOrientationChange}
                 // #1757 AL-6: what the figure draws, from its own answer — the codes the
@@ -1922,8 +1941,10 @@ export default function QualitativeAnalysisView() {
             {/* Section 5b: Relationships sub-view toggle + Chart Options */}
             {qa.tab === 'relationships' && (
               <RelationshipsSidebar
+                pid={pid}
                 qa={qa}
                 demoFilters={demoFilters}
+                groupingVariables={groupingVariables}
                 setSrAnnouncement={setSrAnnouncement}
               />
             )}
@@ -1994,17 +2015,17 @@ export default function QualitativeAnalysisView() {
                   {/* #1842 (a): with no Compare By it was natively `disabled` — out of the tab
                       order, with no reason — beside Co-occurrence CSV, which says why. Now the
                       same shape (#754): focusable, `aria-disabled`, described by a line, and
-                      `handleComparisonExport`'s own `!qa.groupBy` return is the guard. */}
+                      `handleComparisonExport`'s own `!qa.grouping` return is the guard. */}
                   <button
-                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked || !qa.groupBy ? MODE_DISABLED_CLASS : ''}`}
-                    aria-disabled={qa.groupBy ? undefined : true}
-                    aria-describedby={qa.groupBy ? undefined : comparisonNoteId}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 text-xs text-mm-text-secondary hover:bg-mm-surface-hover rounded transition-colors ${nobodyBlocked || !qa.grouping ? MODE_DISABLED_CLASS : ''}`}
+                    aria-disabled={qa.grouping ? undefined : true}
+                    aria-describedby={qa.grouping ? undefined : comparisonNoteId}
                     onClick={handleComparisonExport}
                     {...nobodyBlocked}
                   >
                     <Download className="w-3 h-3 text-mm-text-faint" /> Comparison CSV
                   </button>
-                  {!qa.groupBy && (
+                  {!qa.grouping && (
                     <p id={comparisonNoteId} className="px-2 pb-1 text-xs text-mm-text-muted min-w-0">
                       {COMPARISON_NEEDS_COMPARE_BY}
                     </p>
@@ -2028,7 +2049,8 @@ export default function QualitativeAnalysisView() {
         <Panel id="main" defaultSize="78" minSize="50">
           <div className="h-full flex flex-col">
             {/* Tab content — `relative` (#1995, the note above the first tabpanel) */}
-            <div className="relative flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}>
+            <div className="relative flex-1 overflow-y-auto p-4" role="tabpanel" id="qual-tabpanel" aria-labelledby={`tab-${qa.tab}`}
+              onClickCapture={e => { pressHeldFocusRef.current = e.currentTarget.contains(document.activeElement) }}>
               {/* Reconciliation/Reliability render full-width above (outside this
                   PanelGroup), so this switch only handles the sidebar-bearing tabs. */}
               {/* #961 — "has been coded yet" is a claim about the count, so it
@@ -2297,6 +2319,8 @@ export default function QualitativeAnalysisView() {
                       filterParams={filterParams}
                       cooccurrenceParams={cooccurrenceParams}
                       demoFilters={demoFilters}
+                      attributesStatus={listStatus(demoFiltersQuery)}
+                      groupingVariables={groupingVariables}
                       participantFilterLabel={participantFilterLabel}
                       ratingsFollowCoderIds={withholding}
                       cooccurrenceN={cooccurrenceN}

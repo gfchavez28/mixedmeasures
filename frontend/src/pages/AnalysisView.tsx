@@ -1,5 +1,5 @@
 import { useState, useRef, useMemo, useCallback, useEffect, useId, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { useParams, Link } from 'react-router'
+import { useLocation, useParams, Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle, useDefaultLayout } from 'react-resizable-panels'
 import { ANALYSIS_DEFAULT_LAYOUT, ANALYSIS_SIDEBAR_PANEL } from '@/lib/analysis-sidebar'
@@ -40,6 +40,9 @@ import {
   type LabelMode,
   type GroupOrganization,
 } from '@/lib/chart-data'
+import { CORRECTION_BONFERRONI, CORRECTION_NONE } from '@/lib/comparison-basis'
+import { comparisonCorrection, readListCorrection } from '@/lib/list-correction'
+import { joinTextList } from '@/lib/url-text-list'
 import { comparisonFormatting } from '@/lib/chart-fills'
 import { computeInvalidAnalysisParams } from '@/lib/analysis-url-params'
 import { pickGroupDifferenceTest, groupDifferenceTestLabel } from '@/lib/group-test-pick'
@@ -47,6 +50,7 @@ import { ChartErrorBoundary } from '@/components/ChartErrorBoundary'
 import { OutOfDateDot } from '@/components/OutOfDateDot'
 import ChartTypeToolbar from '@/components/charts/ChartTypeToolbar'
 import AnalysisChartRenderer from '@/components/analysis/AnalysisChartRenderer'
+import ParticipantTableOutOfDateNotice from '@/components/analysis/ParticipantTableOutOfDateNotice'
 import { compareScales, type ScaleAgreement } from '@/lib/scale-comparison'
 import CorrelationsComparisonsContent from '@/components/analysis/CorrelationsComparisonsContent'
 import { DataQualityContent } from '@/components/analysis/DataQualityTab'
@@ -55,11 +59,16 @@ import AlphaItemDiagnostics, { type AlphaItem } from '@/components/analysis/Alph
 import { splitBasisLabel, splitBasisDetail, describeHalves } from '@/lib/split-basis'
 import { reliabilityFacetQualifier } from '@/lib/reliability-basis'
 import { useAnalysisUrlState } from '@/hooks/useAnalysisUrlState'
+import { useSavedChartInAddress } from '@/hooks/useSavedChartInAddress'
+import { useGroupingsTried } from '@/hooks/useGroupingsTried'
+import { comparisonTriedToken, savedGroupingsTried, shownComparison, triedFileParam, visitSentence } from '@/lib/groupings-tried'
 import { useAnalysisDerived } from '@/hooks/useAnalysisDerived'
-import { useQuickCompute } from '@/hooks/useQuickCompute'
+import { useQuickCompute, type QuickComputeParams } from '@/hooks/useQuickCompute'
 import { useAnalysisScope } from '@/hooks/useAnalysisScope'
 import { coderIdsField, withheldSelection } from '@/lib/analysis-scope'
-import { withheldDoorNotice, withheldSelectionNotice } from '@/lib/blind-rating-columns'
+import { groupingLeavesADatasetOut, groupingNameOf } from '@/lib/chart-groupings'
+import { whyNoChart } from '@/lib/chart-groups'
+import { INCLUDES_COLLEAGUES, withheldDoorNotice, withheldSelectionNotice } from '@/lib/blind-rating-columns'
 import { useChartAnnouncements, describeChartTypeChange } from '@/hooks/useChartAnnouncements'
 import { useEnsureMaterialCollection } from '@/hooks/useEnsureMaterialCollection'
 import { Button } from '@/components/ui/button'
@@ -134,7 +143,7 @@ function formatTestResult(test: StatisticalTestResponse): string {
   const rd = test.result_data as Record<string, any> | null
   // #1615 — the server held the stored result back: the test reads a rating score hidden from
   // this viewer while blind. "Not yet computed" would send her to Compute, which cannot help.
-  if (test.withheld_while_blind) return 'Hidden while blind: it reads a rating score, which combines every coder\'s ratings.'
+  if (test.withheld_while_blind) return `Hidden while blind: it reads a variable ${INCLUDES_COLLEAGUES}.`
   if (!rd) return 'Not yet computed'
 
   if (test.test_type === 'cronbachs_alpha') {
@@ -180,6 +189,11 @@ function getQuickComputeConfig(
 
 // ── Main component ──────────────────────────────────────────────────────────
 
+/** One name for a grouping, from the link or from a saved chart's settings. */
+function groupingOf(first?: number | null, second?: number | null, mode?: string | null): string {
+  return `${first || ''}|${second || ''}|${mode || 'column'}`
+}
+
 export default function AnalysisView() {
   const { projectId } = useParams<{ projectId: string }>()
   const queryClient = useQueryClient()
@@ -193,7 +207,7 @@ export default function AnalysisView() {
   const {
     setSearchParams,
     activeTab,
-    rcView, corrType, sigLevelsRaw, sigLevels, bonferroniOn,
+    rcView, corrType, sigLevelsRaw, sigLevels, correction,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
     compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette, rcPatterns,
     dqView, dqIncludeNA, dqIncludeEmpty, dqSort,
@@ -235,10 +249,21 @@ export default function AnalysisView() {
   const [hiddenResponseOptions, setHiddenResponseOptions] = useState<string[]>([])
   // #1737 — *Category order* as CHOSEN; what is drawn and saved is `scaleOrder`, below.
   const [chosenScaleOrder, setScaleOrder] = useState<CategoryOrder>('natural')
-  const [groupByClearedNotice, setGroupByClearedNotice] = useState(false)
+  // The selection a grouping was cleared for, and the grouping left; the notice stands while this
+  // is set. A timer in the clearing effect was cancelled, and the notice hidden, by the very re-run
+  // the clearing caused, so it flashed past (row 62, 3c-2).
+  const [groupByCleared, setGroupByCleared] = useState<{ selection: string; left: number | null } | null>(null)
+  // Keeps the object it has when it would say the same, so an effect that runs again before the
+  // link has moved changes nothing.
+  const noteGroupByCleared = useCallback((selection: string, left: number | null) => {
+    setGroupByCleared(prev => (prev?.selection === selection && prev.left === left ? prev : { selection, left }))
+  }, [])
   const [customOrder, setCustomOrder] = useState<number[]>([])
   const [labelMode, setLabelMode] = useState<LabelMode>('full')
-  const [hiddenGroupValues, setHiddenGroupValues] = useState<string[]>([])
+  // With the grouping they are the groups of (#2187).
+  const [hiddenGroups, setHiddenGroups] = useState<{ of: string; values: string[] }>({ of: '', values: [] })
+  const hiddenGroupValues = hiddenGroups.values
+  const grouping = groupingOf(groupingColumnId, groupingColumnId2, groupingMode)
   const [groupOrganization, setGroupOrganization] = useState<GroupOrganization>('variable-first')
 
   // Line chart / error band state (local, saved in chart_config)
@@ -314,12 +339,12 @@ export default function AnalysisView() {
   const hasRcSelection = activeTab === 'rc' && (rcColumnIds.length >= 2 || rcDomainIds.length >= 2)
 
   const { data: corrMatrixData, isFetching: isCorrFetching } = useQuery({
-    queryKey: ['correlation-matrix', pid, rcColumnIds, rcDomainIds, corrType, bonferroniOn, scopeKey],
+    queryKey: ['correlation-matrix', pid, rcColumnIds, rcDomainIds, corrType, correction, scopeKey],
     queryFn: () => correlationsApi.correlationMatrix(pid, {
       column_ids: rcColumnIds,
       domain_ids: rcDomainIds,
       correlation_type: corrType,
-      bonferroni: bonferroniOn,
+      correction,
       ...coderIdsField(coderIds),
     }),
     enabled: hasRcSelection && rcView === 'correlations' && scopeReady,
@@ -350,8 +375,12 @@ export default function AnalysisView() {
   // means switching to the QQ panel would render an empty chart from cache.
   const includeQq = rcChartType === 'comparison_qq'
 
+  // #1859: one *Correction* for both views, as the star levels are. A comparison takes Holm
+  // or None, so a Bonferroni held for a saved correlation is Holm here, never sent.
+  const listCorrection = comparisonCorrection(correction)
+
   const { data: comparisonData, isFetching: isComparisonFetching } = useQuery({
-    queryKey: ['group-comparison', pid, rcColumnIds, rcDomainIds, compareBy, compareBy2, testType, excludeGroups, nonparametric, includeQq, scopeKey],
+    queryKey: ['group-comparison', pid, rcColumnIds, rcDomainIds, compareBy, compareBy2, testType, excludeGroups, nonparametric, listCorrection, includeQq, scopeKey],
     queryFn: () => comparisonsApi.groupComparison(pid, {
       column_ids: rcColumnIds,
       domain_ids: rcDomainIds,
@@ -361,6 +390,7 @@ export default function AnalysisView() {
       include_effect_size_ci: true,
       exclude_groups: excludeGroups.length > 0 ? excludeGroups : undefined,
       nonparametric,
+      correction: listCorrection,
       include_qq: includeQq || undefined,
       ...coderIdsField(coderIds),
     }),
@@ -396,6 +426,16 @@ export default function AnalysisView() {
     staleTime: 60_000,
     enabled: !!pid && scopeReady,
   })
+
+  // #1607 session E (D416): the groupings this visit has SHOWN with a test run, named as the menus
+  // name them (a pair as one), and the variables tested under them. Only once the answer for the
+  // current grouping is in hand, never while its request is in flight.
+  const currentTriedToken = comparisonTriedToken(compareBy, compareBy2)
+  const shownTried = shownComparison(comparisonData, isComparisonFetching, compareBy, compareBy2, analysisColumnsData)
+  const comparisonsTried = useGroupingsTried(
+    pid, 'comparisons', shownTried?.token ?? null, shownTried?.name ?? null, shownTried?.variableKeys ?? '',
+  )
+  const groupingsTriedLine = visitSentence(comparisonsTried, currentTriedToken, true)
 
   // Statistical tests
   const testsQuery = useQuery({
@@ -502,6 +542,8 @@ export default function AnalysisView() {
     metrics: qcMetrics,
     isComputing,
     error: qcError,
+    participantTableOutOfDate: qcTableOutOfDate,
+    answeredFor,
     compute: triggerCompute,
   } = useQuickCompute(pid)
 
@@ -515,16 +557,14 @@ export default function AnalysisView() {
     [metricType, proportionMode, proportionOperator, proportionThreshold, proportionValues],
   )
 
-  // Trigger quick-compute when selections or metric type change
-  useEffect(() => {
-    if (!scopeReady) return   // #1615 — never before the blind scope is known (D96)
+  const asked = useMemo<QuickComputeParams>(() => {
     const columnIds = columnsRaw
       ? columnsRaw.split(',').map(Number).filter(n => !isNaN(n) && n > 0)
       : []
     const domainIds = domainsRaw
       ? domainsRaw.split(',').map(Number).filter(n => !isNaN(n) && n > 0)
       : []
-    triggerCompute({
+    return {
       columnIds,
       domainIds,
       metricType,
@@ -535,8 +575,19 @@ export default function AnalysisView() {
       excludeValues: excludeValues.length > 0 ? excludeValues : null,
       decompose: decompose || undefined,
       coderIds,
-    })
-  }, [columnsRaw, domainsRaw, metricType, quickComputeConfig, groupingColumnId, groupingColumnId2, groupingMode, excludeValues, decompose, triggerCompute, scopeReady, coderIds])
+    }
+  }, [columnsRaw, domainsRaw, metricType, quickComputeConfig, groupingColumnId, groupingColumnId2, groupingMode, excludeValues, decompose, coderIds])
+
+  // Trigger quick-compute when selections or metric type change
+  useEffect(() => {
+    if (!scopeReady) return   // #1615 — never before the blind scope is known (D96)
+    triggerCompute(asked)
+  }, [asked, triggerCompute, scopeReady])
+
+  /** #2188 — whether the metrics in hand are the answer to what the link asks now. Until they are,
+   *  the chart type and what can be grouped are the PREVIOUS chart's, and no setting of this one may
+   *  be judged by them: a saved chart opened over another lost its second variable or its grouping. */
+  const answersTheLink = useMemo(() => answeredFor === JSON.stringify(asked), [answeredFor, asked])
 
   // #1615 — how many selected variables the list marks withheld from this viewer.
   const withheldSelectionCount = withheldSelection(
@@ -552,9 +603,9 @@ export default function AnalysisView() {
     availableScaleValues, hasShortLabels, activeLabelMap,
     colorMap, hasGrouping, chartTypeInfo, activeChartType, chartType,
     hasResults, hasAnySelection, responseLabels, hasMixedScales, hasMixedTypes, selectionHasOrderedScale,
-    divergingCenterAuto, relevantDatasetIds, selectedColumnIdsKey,
+    divergingCenterAuto, charted, selectedColumnIdsKey,
     crossTabEligibleColumns, groupByAvailability, canGroupBy, groupByDisabledReason,
-    canDecompose, sharedDemographics, availableGroupValues,
+    canDecompose, sharedGroupings, availableGroupValues,
   } = useAnalysisDerived({
     selectedMetrics, customOrder,
     sortOrder, metricType, selectedColumnIds, selectedDomainIds,
@@ -604,17 +655,32 @@ export default function AnalysisView() {
     }
   }, [proportionMode, availableScaleValues]) // eslint-disable-line react-hooks/exhaustive-deps -- intentionally omit proportionValues to avoid re-triggering after user clears
 
+  const selectionKey = `${columnsRaw}|${domainsRaw}|${metricType}`
+  // Compared with the link only when a link COMMITS (`url-state.md` §2): between setting the notice
+  // and the link's own render the two disagree, and nothing may be decided from that. Adjusted while
+  // rendering, the previous key held in state.
+  const location = useLocation()
+  const [clearedCheckedAt, setClearedCheckedAt] = useState(location.key)
+  if (location.key !== clearedCheckedAt) {
+    setClearedCheckedAt(location.key)
+    if (groupByCleared && !(groupByCleared.selection === selectionKey && groupByCleared.left === groupingColumnId
+      && groupingColumnId2 == null && groupingMode === 'column')) setGroupByCleared(null)
+  }
+
   // ── Grouping cascade: 3 effects that MUST stay separate ──
   // Effect A clears groupBy/groupBy2/groupMode when invalid.
   // Effect B cascades: clears groupBy2 when groupBy is null (child depends on parent).
-  // Effect C resets local hiddenGroupValues when any grouping param changes.
+  // Effect C drops the hidden groups of another grouping when any grouping param changes.
   // Merging these would lose the dependency chain — B must observe A's output.
   /* eslint-disable react-hooks/set-state-in-effect -- auto-clear invalid grouping from URL params */
   useEffect(() => {
     // #505: chartType is null while quick-compute metrics hydrate — grouping
     // validity is indeterminate then, and clearing groupBy/groupMode here would
-    // strip a deep-link's or saved material's grouping before it can render.
-    if (chartType == null) return
+    // strip a deep-link's or saved material's grouping before it can render. #2188: the same while
+    // the metrics in hand are another selection's.
+    if (chartType == null || !answersTheLink) return
+    // Likewise until both lists a grouping is judged by have answered (row 62, 3c-2).
+    if (!analysisColumnsData || !columnsData) return
     if (!canGroupBy) {
       // Clear both demographic and dataset grouping
       if (groupingColumnId != null || groupingMode !== 'column') {
@@ -625,22 +691,20 @@ export default function AnalysisView() {
           next.delete('groupMode')
           return next
         }, { replace: true })
-        setGroupByClearedNotice(true)
-        const timer = setTimeout(() => setGroupByClearedNotice(false), 4000)
-        return () => clearTimeout(timer)
+        noteGroupByCleared(selectionKey, null)
       }
-    } else if (groupByAvailability.datasetGroupingAvailable && groupingColumnId != null) {
-      // Switching to domain with 2+ datasets → clear demographic grouping
-      // UNLESS the selected demographic is a shared one (available across all datasets)
-      const isShared = sharedDemographics.some(sd => sd.anchor.id === groupingColumnId)
-      if (!isShared) {
-        setSearchParams(prev => {
-          const next = new URLSearchParams(prev)
-          next.delete('groupBy')
-          next.delete('groupBy2')
-          return next
-        }, { replace: true })
-      }
+    } else if (groupingLeavesADatasetOut(analysisColumnsData, charted, sharedGroupings, groupingColumnId)
+      || groupingLeavesADatasetOut(analysisColumnsData, charted, sharedGroupings, groupingColumnId2)) {
+      // Several datasets are charted and this variable covers one of them: not a variable they
+      // share, nor one that answers for a person. Said, like the others: it used to go in silence.
+      const firstGoes = groupingLeavesADatasetOut(analysisColumnsData, charted, sharedGroupings, groupingColumnId)
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev)
+        if (firstGoes) next.delete('groupBy')
+        next.delete('groupBy2')
+        return next
+      }, { replace: true })
+      noteGroupByCleared(selectionKey, firstGoes ? null : groupingColumnId)
     } else if (!groupByAvailability.datasetGroupingAvailable && groupingMode === 'dataset') {
       // Switching away from multi-dataset domain → clear dataset grouping
       setSearchParams(prev => {
@@ -649,13 +713,9 @@ export default function AnalysisView() {
         next.delete('groupMode')
         return next
       }, { replace: true })
-      setGroupByClearedNotice(true)
-      const timer = setTimeout(() => setGroupByClearedNotice(false), 4000)
-      return () => clearTimeout(timer)
-    } else {
-      setGroupByClearedNotice(false)
+      noteGroupByCleared(selectionKey, groupingColumnId)
     }
-  }, [chartType, canGroupBy, groupByAvailability.datasetGroupingAvailable, groupingColumnId, groupingMode, sharedDemographics, setSearchParams])
+  }, [chartType, answersTheLink, canGroupBy, groupByAvailability.datasetGroupingAvailable, groupingColumnId, groupingColumnId2, groupingMode, analysisColumnsData, columnsData, charted, sharedGroupings, selectionKey, noteGroupByCleared, setSearchParams])
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Auto-clear second dimension when first dimension is cleared
@@ -669,11 +729,13 @@ export default function AnalysisView() {
     }
   }, [groupingColumnId, groupingColumnId2, setSearchParams])
 
-  // Auto-clear group filters when grouping changes (column ID, column ID 2, or mode)
+  // The groups that were hidden are the last grouping's: another one starts with none hidden. #2187: a
+  // saved chart brings its grouping and its hidden groups together, so its own are kept. Compared here,
+  // where the link's new grouping has rendered, and never while rendering (`url-state.md` §2).
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset group filters on grouping change
-    setHiddenGroupValues([])
-  }, [groupingColumnId, groupingColumnId2, groupingMode])
+    setHiddenGroups(hidden => (hidden.of === grouping ? hidden : { of: grouping, values: [] }))
+  }, [grouping])
 
   // ── Auto-clear independent URL params when they become invalid ──
   // These 4 validations are independent (no cascading dependencies)
@@ -688,7 +750,8 @@ export default function AnalysisView() {
   // made earlier in the same commit (the setter is composable now as well).
   useEffect(() => {
     const invalid = computeInvalidAnalysisParams({
-      decompose, canDecompose, divergingMode, chartType, axisTransform, metricType, crossTabColumnId,
+      decompose, canDecompose, divergingMode, axisTransform, metricType, crossTabColumnId,
+      chartType: answersTheLink ? chartType : null,
     })
     if (invalid.length === 0) return
     setSearchParams(prev => {
@@ -696,7 +759,7 @@ export default function AnalysisView() {
       invalid.forEach(k => next.delete(k))
       return next
     }, { replace: true })
-  }, [decompose, canDecompose, divergingMode, chartType, axisTransform, metricType, crossTabColumnId, setSearchParams])
+  }, [decompose, canDecompose, divergingMode, chartType, answersTheLink, axisTransform, metricType, crossTabColumnId, setSearchParams])
 
   // Cross-tab query — only when cross_tab chart type + column selected
   const { data: crossTabData } = useQuery({
@@ -742,7 +805,9 @@ export default function AnalysisView() {
     chartTypeDisabledReasons: chartTypeInfo.disabledReasons,
     groupingColumnId,
     groupingColumnId2,
-    demographics: analysisColumnsData?.demographics ?? [],
+    groupingName: groupingNameOf(analysisColumnsData, groupingColumnId),
+    groupingName2: groupingNameOf(analysisColumnsData, groupingColumnId2),
+    noChartReason: whyNoChart(orderedMetrics, chartType),
     divergingMode,
     axisTransform,
   })
@@ -804,11 +869,22 @@ export default function AnalysisView() {
   const savingCorrelations = rcSubView === 'correlations'
   const savingComparisons = rcSubView === 'comparisons'
 
+  // #1823 — a Descriptives chart is saved as the type the page DRAWS: `activeChartType`, the chosen type while
+  // the selection allows it, else the default. The URL's `chartType` is absent for the default (so a chart saved
+  // that way stored none, and the Canvas guessed a heatmap table), and it KEEPS a chosen type after a later change
+  // makes it unavailable (Stacked Bar, then a grouping: the page drew a Horizontal Bar, the Canvas, Word and the
+  // R script a stacked bar). Before anything is drawn (no metric yet) there is no drawn type, and the parameter is
+  // all there is. ONE value for the config's `chart_type` and the material's type.
+  const savedChartType: ChartType | undefined = activeChartType ?? (chartTypeParam || undefined)
+
   // Build chart config for saving — useCallback so save/saveAs/unsaved detection share one reference
   const buildCurrentChartConfig = useCallback(() => ({
-    title: chartTitle,
-    subtitle: chartSubtitle,
-    footnote: chartFootnote,
+    // #2189 — a Descriptives chart's own words. Relationships & Comparisons shows none of them and has no
+    // field for them, so a comparison saved after a titled chart printed that chart's title and footnote on
+    // the Canvas and in its exports.
+    title: rcSubView ? undefined : chartTitle,
+    subtitle: rcSubView ? undefined : chartSubtitle,
+    footnote: rcSubView ? undefined : chartFootnote,
     sort: sortOrder,
     display,
     scaling,
@@ -819,7 +895,7 @@ export default function AnalysisView() {
     selected_columns: Array.from(selectedColumnIds),
     selected_domains: Array.from(selectedDomainIds),
     metric_type: metricType,
-    chart_type: chartTypeParam || undefined,
+    chart_type: savedChartType,
     grouping_column_id: groupingColumnId || undefined,
     grouping_column_id_2: groupingColumnId2 || undefined,
     grouping_mode: groupingMode !== 'column' ? groupingMode : undefined,
@@ -877,7 +953,8 @@ export default function AnalysisView() {
     rc_view: rcSubView ?? undefined,
     corr_type: savingCorrelations && corrType !== 'pearson' ? corrType : undefined,
     sig_levels: rcSubView ? sigLevels : undefined,
-    bonferroni: savingCorrelations && bonferroniOn ? true : undefined,
+    bonferroni: savingCorrelations && correction === CORRECTION_BONFERRONI ? true : undefined,
+    correction: rcSubView && correction === CORRECTION_NONE ? correction : undefined,
     cell_format: savingCorrelations && corrCellFormat !== 'r_stars' ? corrCellFormat : undefined,
     corr_colors: savingCorrelations && corrColors !== 'diverging_blue_red' ? corrColors : undefined,
     compare_by: savingComparisons ? compareBy || undefined : undefined,
@@ -889,20 +966,21 @@ export default function AnalysisView() {
     exclude_groups: savingComparisons && excludeGroups.length > 0 ? excludeGroups : undefined,
     rc_palette: savingComparisons && rcPalette !== 'default' ? rcPalette : undefined,
     rc_patterns: savingComparisons && rcPatterns !== 'off' ? rcPatterns : undefined,
+    groupings_tried: savingComparisons ? savedGroupingsTried(comparisonsTried, currentTriedToken, true) : undefined,
     show_scatter: savingCorrelations && showScatter ? true : undefined,
     show_reg_line: savingCorrelations ? showRegLine : undefined,
     show_jitter: savingCorrelations && showJitter ? true : undefined,
   }), [
     chartTitle, chartSubtitle, chartFootnote, sortOrder, display, scaling,
     showChartN, showGroupN, showVariableN, showCI,
-    selectedColumnIds, selectedDomainIds, metricType, chartTypeParam,
+    selectedColumnIds, selectedDomainIds, metricType, savedChartType,
     groupingColumnId, groupingColumnId2, groupingMode, decompose, excludeValues, hiddenResponseOptions, scaleOrder, formatting,
     customOrder, labelMode, hiddenGroupValues, groupOrganization,
     proportionMode, proportionOperator, proportionThreshold, proportionValues,
     divergingMode, divergingCenter, showErrorBand, lineStyle, lineOverlay, axisTransform,
     crossTabColumnId, crossTabDisplay,
-    rcSubView, savingCorrelations, savingComparisons,
-    corrType, sigLevels, bonferroniOn, corrCellFormat, corrColors, compareBy, compareBy2, testType, nonparametric, postHocExpanded, rcChartType, showScatter, showRegLine, showJitter,
+    rcSubView, savingCorrelations, savingComparisons, comparisonsTried, currentTriedToken,
+    corrType, sigLevels, correction, corrCellFormat, corrColors, compareBy, compareBy2, testType, nonparametric, postHocExpanded, rcChartType, showScatter, showRegLine, showJitter,
     excludeGroups, rcPalette, rcPatterns,
   ])
 
@@ -932,16 +1010,23 @@ export default function AnalysisView() {
 
   // ── Mutations ──────────────────────────────────────────────────────────
 
+  // Ask again for the charts on screen: they are computed on request, so no query invalidation
+  // reaches them. After *Compute all*, and after the participant table is refreshed (#2036).
+  const recomputeShownCharts = useCallback(() => triggerCompute(asked), [asked, triggerCompute])
+
   const computeAllMutation = useMutation({
     mutationFn: (staleOnly: boolean = true) => metricsApi.computeAll(pid, staleOnly),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['metrics', pid] })
       // Re-trigger quick-compute to pick up freshly computed results
-      const columnIds = columnsRaw ? columnsRaw.split(',').map(Number).filter(n => !isNaN(n) && n > 0) : []
-      const domainIds = domainsRaw ? domainsRaw.split(',').map(Number).filter(n => !isNaN(n) && n > 0) : []
-      triggerCompute({ columnIds, domainIds, metricType, config: quickComputeConfig, groupingColumnId, groupingColumnId2, groupingMode: groupingMode !== 'column' ? groupingMode : null, excludeValues, decompose: decompose || undefined, coderIds })
+      recomputeShownCharts()
     },
   })
+
+  // #2036 — the chart or cross-tab on screen read a participant table marked out of date. Beside
+  // an answer only: while a chart is computed it says so instead.
+  const chartTableOutOfDate = hasAnySelection && !isComputing && (
+    chartType === 'cross_tab' ? !!crossTabData?.participant_table_out_of_date : qcTableOutOfDate)
 
   // Phase 4.7: DomainPickerDetail "Create scale score" — invokes the same
   // analysis-domains/{id}/create-score-metric endpoint the crosswalk uses.
@@ -973,6 +1058,7 @@ export default function AnalysisView() {
       queryClient.invalidateQueries({ queryKey: ['material-collection-detail', pid] })
       queryClient.invalidateQueries({ queryKey: ['material-collections', pid] })
       // Set as active material (for memos and re-load).
+      chartIsHere(created.id)
       setSearchParams(prev => {
         const next = new URLSearchParams(prev)
         next.delete('element')  // clear any legacy alias
@@ -987,15 +1073,6 @@ export default function AnalysisView() {
         },
         duration: 5000,
       })
-    },
-  })
-
-  const renameMaterialMutation = useMutation({
-    mutationFn: ({ materialId, name }: { materialId: number; name: string }) =>
-      materialsApi.updateMaterial(pid, defaultCollectionId!, materialId, { custom_name: name || null }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['material-collection-detail', pid, defaultCollectionId] })
-      queryClient.invalidateQueries({ queryKey: ['materials-all', pid] })
     },
   })
 
@@ -1110,6 +1187,51 @@ export default function AnalysisView() {
 
   // ── Palette helpers ────────────────────────────────────────────────────
 
+  /**
+   * What a saved chart holds and no address does: every setting of a chart kept in this page's own state.
+   * 🔴 A new one is restored HERE, never in `loadMaterial`, or it is lost when the page is loaded again and
+   * another figure stands under the saved title (#2227). `AnalysisView.saved-chart-reload-2227.test.tsx`
+   * fails on a setter called there.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const restoreUnaddressed = useCallback((config: Record<string, any>) => {
+    // #2189 — one saved from Relationships & Comparisons by an earlier version can hold the words of the
+    // chart that was open before it.
+    const words = config.rc_view ? {} : config
+    setChartTitle(words.title || '')
+    setChartSubtitle(words.subtitle || '')
+    setChartFootnote(words.footnote || '')
+    setHiddenResponseOptions(config.hiddenResponseOptions || [])
+    setScaleOrder(parseCategoryOrder(config.scaleOrder))
+    setFormatting({ ...DEFAULT_FORMATTING, ...(config.formatting || {}) })
+    setCustomOrder(config.custom_order || [])
+    setLabelMode(config.label_mode || 'full')
+    setHiddenGroups({
+      of: groupingOf(config.grouping_column_id, config.grouping_column_id_2, config.grouping_mode),
+      values: config.hidden_group_values || [],
+    })
+    setGroupOrganization(
+      config.group_organization === 'question-first'
+        ? 'variable-first'  // backward-compat alias for legacy saved Material configs (#309)
+        : (config.group_organization || 'variable-first')
+    )
+    setShowErrorBand(!!config.show_error_band)
+    setLineStyle(config.line_style || 'connected')
+    setLineOverlay(!!config.line_overlay)
+    setPostHocExpanded(config.post_hoc_expanded !== false)
+    if (config.proportion_config) {
+      setProportionMode(config.proportion_config.mode || 'numeric')
+      setProportionOperator(config.proportion_config.operator || '>=')
+      setProportionThreshold(config.proportion_config.threshold_numeric ?? 4)
+      setProportionValues(config.proportion_config.threshold_values || [])
+    } else {
+      setProportionMode('values')
+      setProportionOperator('>=')
+      setProportionThreshold(4)
+      setProportionValues([])
+    }
+  }, [])
+
   const loadMaterial = useCallback((element: MaterialResponse) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const config = (element.config || {}) as Record<string, any>
@@ -1159,7 +1281,7 @@ export default function AnalysisView() {
       else next.delete('groupBy2')
       if (config.grouping_mode && config.grouping_mode !== 'column') next.set('groupMode', config.grouping_mode)
       else next.delete('groupMode')
-      if (config.exclude_values?.length) next.set('exclude', config.exclude_values.join(','))
+      if (config.exclude_values?.length) next.set('exclude', joinTextList(config.exclude_values))
       else next.delete('exclude')
 
       if (config.decompose) next.set('decompose', '1')
@@ -1184,8 +1306,11 @@ export default function AnalysisView() {
         const sl = config.sig_levels
         next.set('sigLevels', [sl.show_05 ? '05' : '', sl.show_01 ? '01' : '', sl.show_001 ? '001' : ''].filter(Boolean).join(',') || '05')
       }
-      if (config.bonferroni) next.set('bonferroni', '1')
+      const savedCorrection = readListCorrection(config.correction, config.bonferroni)
+      if (savedCorrection === CORRECTION_BONFERRONI) next.set('bonferroni', '1')
       else next.delete('bonferroni')
+      if (savedCorrection === CORRECTION_NONE) next.set('correction', savedCorrection)
+      else next.delete('correction')
       if (config.cell_format && config.cell_format !== 'r_stars') next.set('cellFormat', config.cell_format)
       else next.delete('cellFormat')
       if (config.corr_colors && config.corr_colors !== 'diverging_blue_red') next.set('corrColors', config.corr_colors)
@@ -1200,7 +1325,7 @@ export default function AnalysisView() {
       else next.delete('nonparametric')
       if (config.rc_chart_type && config.rc_chart_type !== 'table') next.set('rcChartType', config.rc_chart_type)
       else next.delete('rcChartType')
-      if (config.exclude_groups?.length) next.set('excludeGroups', config.exclude_groups.join(','))
+      if (config.exclude_groups?.length) next.set('excludeGroups', joinTextList(config.exclude_groups))
       else next.delete('excludeGroups')
       if (config.rc_palette && config.rc_palette !== 'default') next.set('rcPalette', config.rc_palette)
       else next.delete('rcPalette')
@@ -1216,51 +1341,24 @@ export default function AnalysisView() {
       return next
     }, { replace: true })
 
-    setChartTitle(config.title || '')
-    setChartSubtitle(config.subtitle || '')
-    setChartFootnote(config.footnote || '')
-    setHiddenResponseOptions(config.hiddenResponseOptions || [])
-    setScaleOrder(parseCategoryOrder(config.scaleOrder))
-    setFormatting({ ...DEFAULT_FORMATTING, ...(config.formatting || {}) })
-    setCustomOrder(config.custom_order || [])
-    setLabelMode(config.label_mode || 'full')
-    setHiddenGroupValues(config.hidden_group_values || [])
-    setGroupOrganization(
-      config.group_organization === 'question-first'
-        ? 'variable-first'  // backward-compat alias for legacy saved Material configs (#309)
-        : (config.group_organization || 'variable-first')
-    )
-    setShowErrorBand(!!config.show_error_band)
-    setLineStyle(config.line_style || 'connected')
-    setLineOverlay(!!config.line_overlay)
-    setPostHocExpanded(config.post_hoc_expanded !== false)
-    if (config.proportion_config) {
-      setProportionMode(config.proportion_config.mode || 'numeric')
-      setProportionOperator(config.proportion_config.operator || '>=')
-      setProportionThreshold(config.proportion_config.threshold_numeric ?? 4)
-      setProportionValues(config.proportion_config.threshold_values || [])
-    } else {
-      setProportionMode('values')
-      setProportionOperator('>=')
-      setProportionThreshold(4)
-      setProportionValues([])
-    }
+    restoreUnaddressed(config)
     setMetricTypePrompt(null)
-  }, [setSearchParams])
+  }, [setSearchParams, restoreUnaddressed])
 
-  // Auto-load material when navigating from canvas with ?element=ID
-  const autoLoadedRef = useRef<number | null>(null)
-  useEffect(() => {
-    if (!activeMaterialId || !materials.length) return
-    if (columnsRaw || domainsRaw) return // already has chart state
-    if (autoLoadedRef.current === activeMaterialId) return // already loaded this one
-    const m = materials.find(x => x.id === activeMaterialId)
-    if (m) {
-      autoLoadedRef.current = activeMaterialId
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot auto-load of the active material's chart state (guarded by autoLoadedRef); loadMaterial sets state
-      loadMaterial(m)
-    }
-  }, [activeMaterialId, materials, columnsRaw, domainsRaw, loadMaterial])
+  // A saved chart the address names, arriving from a Canvas or loaded again (#2227). An address that names a
+  // variable holds a chart, and what it holds wins; without one the saved chart is opened whole.
+  const addressHoldsChart = !!(columnsRaw || domainsRaw)
+  const restoreMaterial = useCallback((element: MaterialResponse) => {
+    if (!addressHoldsChart) { loadMaterial(element); return }
+    restoreUnaddressed(element.config || {})
+    // Its hidden groups are its own grouping's. The address may hold another one, chosen since.
+    setHiddenGroups(hidden => (hidden.of === grouping ? hidden : { of: grouping, values: [] }))
+  }, [addressHoldsChart, restoreUnaddressed, grouping, loadMaterial])
+  const chartIsHere = useSavedChartInAddress(activeMaterialId, materials, restoreMaterial)
+  const openMaterial = useCallback((element: MaterialResponse) => {
+    chartIsHere(element.id)
+    loadMaterial(element)
+  }, [chartIsHere, loadMaterial])
 
   /** Generate auto-name from the surface being saved (#419 — an R&C save
    * must not inherit the stale Descriptives metric type). */
@@ -1281,8 +1379,10 @@ export default function AnalysisView() {
       compareBy2Label: columnLabel(compareBy2),
       descriptiveChartType: chartType,
       crossTabColumnLabel: columnLabel(crossTabColumnId),
+      groupByLabel: groupingMode === 'dataset' ? 'dataset' : columnLabel(groupingColumnId),
+      groupBy2Label: groupingMode === 'dataset' ? null : columnLabel(groupingColumnId2),
     })
-  }, [activeTab, metricType, selectedMetrics, rcView, rcChartType, showScatter, compareBy, compareBy2, columnsData, chartType, crossTabColumnId])
+  }, [activeTab, metricType, selectedMetrics, rcView, rcChartType, showScatter, compareBy, compareBy2, columnsData, chartType, crossTabColumnId, groupingMode, groupingColumnId, groupingColumnId2])
 
   const handleAddToMaterials = useCallback(async () => {
     if (!hasAnySelection) return
@@ -1302,7 +1402,7 @@ export default function AnalysisView() {
     } else if (rcSubView === 'correlations') {
       materialType = showScatter ? 'scatter_matrix' : 'correlation_matrix'
     } else {
-      materialType = chartTypeParam || chartType || 'horizontal_bar'
+      materialType = savedChartType || 'horizontal_bar'   // #1823: the drawn type, as the config's `chart_type`
     }
     addToMaterialsMutation.mutate({
       collectionId,
@@ -1311,7 +1411,7 @@ export default function AnalysisView() {
       auto_name: generateAutoName(),
       source_tab: rcSubView ?? 'descriptives',
     })
-  }, [ensureCollectionId, hasAnySelection, buildCurrentChartConfig, chartTypeParam, chartType, addToMaterialsMutation, generateAutoName, rcSubView, rcChartType, showScatter])
+  }, [ensureCollectionId, hasAnySelection, buildCurrentChartConfig, savedChartType, addToMaterialsMutation, generateAutoName, rcSubView, rcChartType, showScatter])
 
   const handleChartTypeSelect = useCallback((type: ChartType) => {
     // #509: no requiresMetricTypeChange entry = type not applicable to the
@@ -1450,9 +1550,8 @@ export default function AnalysisView() {
             setSearchParams={setSearchParams}
             materials={materials}
             activeMaterialId={activeMaterialId}
-            onLoadMaterial={loadMaterial}
+            onLoadMaterial={openMaterial}
             onDeleteMaterial={(id) => deleteMaterialMutation.mutate(id)}
-            onRenameMaterial={(id, name) => renameMaterialMutation.mutate({ materialId: id, name })}
             onReorderMaterials={(ids) => reorderMaterialsMutation.mutate(ids)}
             selectedColumnIds={selectedColumnIds}
             selectedDomainIds={selectedDomainIds}
@@ -1487,7 +1586,7 @@ export default function AnalysisView() {
             responseLabels={responseLabels}
             canGroupBy={canGroupBy}
             groupByDisabledReason={groupByDisabledReason}
-            relevantDatasetIds={relevantDatasetIds}
+            charted={charted}
             chartTitle={chartTitle}
             chartSubtitle={chartSubtitle}
             chartFootnote={chartFootnote}
@@ -1513,7 +1612,7 @@ export default function AnalysisView() {
             decompose={decompose}
             canDecompose={canDecompose}
             groupByAvailability={groupByAvailability}
-            sharedDemographics={sharedDemographics}
+            sharedGroupings={sharedGroupings}
             onFormattingChange={patch => setFormatting(prev => ({ ...prev, ...patch }))}
             onLabelModeChange={setLabelMode}
             onCustomOrderChange={setCustomOrder}
@@ -1525,7 +1624,7 @@ export default function AnalysisView() {
             onShowErrorBandChange={setShowErrorBand}
             onLineStyleChange={setLineStyle}
             onLineOverlayChange={setLineOverlay}
-            onHiddenGroupValuesChange={setHiddenGroupValues}
+            onHiddenGroupValuesChange={values => setHiddenGroups({ of: grouping, values })}
             onGroupOrganizationChange={setGroupOrganization}
             onProportionConfigChange={config => {
               if (config.mode === 'numeric') {
@@ -1542,8 +1641,7 @@ export default function AnalysisView() {
             rcChartType={rcChartType}
             corrType={corrType}
             sigLevelsRaw={sigLevelsRaw}
-            bonferroniOn={bonferroniOn}
-            corrMatrixData={corrMatrixData}
+            correction={correction}
             showScatter={showScatter}
             showRegLine={showRegLine}
             showJitter={showJitter}
@@ -1626,7 +1724,7 @@ export default function AnalysisView() {
                 corrCellFormat={corrCellFormat}
                 corrColors={corrColors}
                 sigLevels={sigLevels}
-                bonferroniOn={bonferroniOn}
+                correction={correction}
                 hasComparisonSelection={hasComparisonSelection}
                 compareBy={compareBy}
                 compareBy2={compareBy2}
@@ -1641,6 +1739,9 @@ export default function AnalysisView() {
                 onPostHocToggle={() => setPostHocExpanded(v => !v)}
                 domains={domainsData?.domains}
                 setUrlParam={setUrlParam}
+                onChooseScore={id => setUrlParam('columns', String(id))}
+                groupingsTriedLine={groupingsTriedLine}
+                groupingsTriedFile={triedFileParam(comparisonsTried, currentTriedToken, true)}
               />
             ) : activeTab === 'data_quality' ? (
               <div className="space-y-4" role="tabpanel" id="tabpanel-data_quality" aria-labelledby="tab-data_quality">
@@ -1725,11 +1826,13 @@ export default function AnalysisView() {
             )}
 
             {/* Group By auto-clear notice */}
-            {groupByClearedNotice && (
+            {groupByCleared && (
               <div className="flex items-center gap-2 px-3 py-2 mb-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded text-xs text-amber-700 dark:text-amber-300" role="status">
                 Group By was cleared — not available for the current selection
               </div>
             )}
+
+            <ParticipantTableOutOfDateNotice pid={pid} outOfDate={chartTableOutOfDate} onRefreshed={recomputeShownCharts} />
 
             {/* Chart rendering */}
             <div className="bg-mm-surface rounded-lg border">
@@ -1929,16 +2032,6 @@ export default function AnalysisView() {
                         </div>
                       </div>
                     ))}
-                    {/* Multiple comparisons warning */}
-                    {(() => {
-                      const tTests = relevantTests.filter(t => t.test_type === 'independent_t_test' && t.result_data)
-                      return tTests.length > 3 ? (
-                        <div className="flex items-start gap-1.5 p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300">
-                          <TriangleAlert className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-                          <span>Multiple t-tests detected. Consider applying Bonferroni correction (adjusted α = 0.05 / {tTests.length}).</span>
-                        </div>
-                      ) : null
-                    })()}
                     <div className="flex items-center gap-2 pt-1">
                       <Button
                         variant="outline"

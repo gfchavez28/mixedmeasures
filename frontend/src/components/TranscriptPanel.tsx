@@ -127,6 +127,8 @@ interface TranscriptPanelProps {
   allSegments: Segment[]
   selectedSegments: number[]
   onSelectionChange: (ids: number[]) => void
+  /** #2221 — the selections a playing recording makes by itself (`usePlayback`'s `onFollow`). */
+  onFollow: (ids: number[]) => void
   conversationId: number
   codes: Code[]
   // Filter props (Item 14)
@@ -147,6 +149,8 @@ interface TranscriptPanelProps {
   onStartEdit?: (segmentId: number, field: 'text' | 'speaker') => void
   onCancelEdit?: () => void
   onSaveEdit?: (segmentId: number, update: { text?: string; speaker_id?: number }) => void
+  /** #2053 — *New speaker…*, chosen from this turn's list of speakers. */
+  onNewSpeaker?: (segmentId: number) => void
   speakers?: Speaker[]
   // Excerpt filter
   quotedFilter?: boolean
@@ -244,6 +248,7 @@ export default function TranscriptPanel({
   allSegments,
   selectedSegments,
   onSelectionChange,
+  onFollow,
   conversationId,
   codes,
   uniqueSpeakers,
@@ -259,6 +264,7 @@ export default function TranscriptPanel({
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
+  onNewSpeaker,
   speakers,
   quotedFilter = false,
   onQuotedFilterChange,
@@ -312,6 +318,13 @@ export default function TranscriptPanel({
    */
   const retryLanding = useMainContentLanding()
   const containerRef = useRef<HTMLDivElement>(null)
+
+  // #2053 — the speaker list unmounts as it closes, so by now focus is on <body>. The turns'
+  // list takes it before the dialog opens, and the dialog hands it back there.
+  const handleNewSpeaker = useCallback((segmentId: number) => {
+    containerRef.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true })
+    onNewSpeaker?.(segmentId)
+  }, [onNewSpeaker])
 
   // #451 — archived coders who coded here are absent from the roster coderMap (so
   // their chips would render anonymous). Fold the extras in so they render attributed,
@@ -381,7 +394,7 @@ export default function TranscriptPanel({
     isBuffering,
     mediaError,
     isTranscriptOnly,
-  } = usePlayback({ segments, selectedSegments, onSelectionChange, mediaRef: mediaElementRef, source: conversation })
+  } = usePlayback({ segments, selectedSegments, onSelectionChange, onFollow, mediaRef: mediaElementRef, source: conversation })
 
   // Show toast on media error
   useEffect(() => {
@@ -640,6 +653,7 @@ export default function TranscriptPanel({
                 onStartEdit={onStartEdit}
                 onCancelEdit={onCancelEdit}
                 onSaveEdit={onSaveEdit}
+                onNewSpeaker={onNewSpeaker ? handleNewSpeaker : undefined}
                 onToggleQuote={onToggleQuote}
                 onSaveExcerpt={onSaveExcerpt}
                 onDeleteExcerpt={onDeleteExcerpt}
@@ -693,7 +707,7 @@ export default function TranscriptPanel({
         </div>
       )
     },
-    [segments, selectedSegments, handleSegmentClick, conversationId, codes, areSelectedAdjacent, onMergeSegments, onUnmergeSegment, onUnsplitSegment, onNoteClick, editingSegmentId, editField, onStartEdit, onCancelEdit, onSaveEdit, onToggleQuote, onSaveExcerpt, onDeleteExcerpt, onAddNoteToExcerpt, speakers, textFilter, canGroupSelected, noneSelectedGrouped, onGroupSegments, onUngroupSegments, groupMembersMap, onContextCodeApply, onContextCreateCode, onContextCreateNote, splitSelection, handleSplit, onSplitSegment, showTimestamps, showNotes, showCodes, projectId, allCodes, codesStatus, codeMap, onCodeChange, onFocusCode, onChipRemove, onChipApply, onRateCode, ratableCodesFor, chipCoderMap, chipHidden, onSelectionChange, getTextSelectionForSegment, activeCoderId, uncodedSegmentIds]
+    [segments, selectedSegments, handleSegmentClick, conversationId, codes, areSelectedAdjacent, onMergeSegments, onUnmergeSegment, onUnsplitSegment, onNoteClick, editingSegmentId, editField, onStartEdit, onCancelEdit, onSaveEdit, onNewSpeaker, handleNewSpeaker, onToggleQuote, onSaveExcerpt, onDeleteExcerpt, onAddNoteToExcerpt, speakers, textFilter, canGroupSelected, noneSelectedGrouped, onGroupSegments, onUngroupSegments, groupMembersMap, onContextCodeApply, onContextCreateCode, onContextCreateNote, splitSelection, handleSplit, onSplitSegment, showTimestamps, showNotes, showCodes, projectId, allCodes, codesStatus, codeMap, onCodeChange, onFocusCode, onChipRemove, onChipApply, onRateCode, ratableCodesFor, chipCoderMap, chipHidden, onSelectionChange, getTextSelectionForSegment, activeCoderId, uncodedSegmentIds]
   )
 
   // Handle scrubber position change (for live scroll during drag)

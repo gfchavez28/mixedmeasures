@@ -2,6 +2,15 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 
 interface InlineEditableTextProps {
   value: string
+  /**
+   * #2074 — how editing starts. REQUIRED, so a new use decides:
+   * - `double-click`: the text stands alone (a page's heading). It takes its own clicks.
+   * - `request`: the text is inside what opens a row or a card, so a click on it opens the thing
+   *   as a click beside it does, and editing starts from a menu (`startEditing`). Stopping the
+   *   click here left the browser to follow the card's `href`, which loads the whole app again,
+   *   and left a table row, which has none, doing nothing.
+   */
+  editOn: 'double-click' | 'request'
   placeholder?: string
   onSave: (newValue: string) => void
   className?: string
@@ -17,6 +26,7 @@ interface InlineEditableTextProps {
 
 export default function InlineEditableText({
   value,
+  editOn,
   placeholder = 'Untitled',
   onSave,
   className = '',
@@ -113,7 +123,8 @@ export default function InlineEditableText({
           }
           e.stopPropagation()
         }}
-        onClick={(e) => e.stopPropagation()}
+        // `preventDefault` too: inside a card's link, a click to place the caret must not follow it.
+        onClick={(e) => { e.stopPropagation(); e.preventDefault() }}
         onMouseDown={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
         maxLength={maxLength}
@@ -123,9 +134,12 @@ export default function InlineEditableText({
     )
   }
 
+  const look = `${!value ? 'italic text-mm-text-faint' : ''} ${className}`
+  if (editOn === 'request') return <Tag className={look} title={title}>{value || placeholder}</Tag>
+
   return (
     <Tag
-      className={`cursor-text ${!value ? 'italic text-mm-text-faint' : ''} ${className}`}
+      className={`cursor-text ${look}`}
       title={title}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => {

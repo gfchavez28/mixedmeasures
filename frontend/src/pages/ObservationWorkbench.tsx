@@ -37,7 +37,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 import { toast } from 'sonner'
-import { LINKED_CLIP_HIDDEN_MESSAGE, LINKED_PASSAGE_HIDDEN_TOAST_ID } from '@/lib/note-passage-hidden'
+import { LINKED_CLIP_HIDDEN_MESSAGE, LINKED_PASSAGE_HIDDEN_TOAST_ID, placeOfNote } from '@/lib/note-passage-hidden'
 import {
   Check, ChevronLeft, ChevronRight, Combine, LocateFixed, Lock, LockOpen,
   NotebookPen, PanelRightClose, PanelRightOpen, Pencil, Quote, Redo2, Scissors,
@@ -67,11 +67,13 @@ import { playheadRowSuffix, findClipsAtTime, recordingEndsAtTimelineTime, isMedi
 import ClipTimeline, { type BoundaryPreview } from '@/components/observations/ClipTimeline'
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { CodeSetStrip } from '@/components/CodeSetStrip'
-import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
+import { liveRatingCode, ratableCodes, ratedPassageWords } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
 import { useHistory } from '@/hooks/useHistory'
 import { useSegmentSelection } from '@/hooks/useSegmentSelection'
 import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
+import { useRowMenuKeyboard } from '@/hooks/useRowMenuKeyboard'
+import { useScaleClosesOnChoice } from '@/hooks/useScaleClosesOnChoice'
 import { useSelectOnSource } from '@/hooks/useSelectOnSource'
 import { useCodeChordShortcuts, type UseCodeChordShortcutsResult } from '@/hooks/useCodeChordShortcuts'
 import { useCodeShortcutLabels } from '@/hooks/useCodeShortcutLabels'
@@ -104,6 +106,7 @@ import { clipContainsRange, isQuoteExcerpt, isWholeExcerpt } from '@/lib/excerpt
 import { mergeSelectedLabel, ROW_MENU } from '@/lib/row-menu-vocabulary'
 import { cn, formatTimecode, formatTimestamp, getCodeColor, parseTimecode } from '@/lib/utils'
 import { codePointLength, sliceByCodePoints } from '@/lib/text-offsets'
+import { forgetCachedProjectPages } from '@/lib/project-cache'
 import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -458,6 +461,17 @@ export default function ObservationWorkbench() {
     // the stored rating (the "previous" read from THIS page's clip list).
     setRatingTarget(null)
   }
+  // #2221 — and to its clip: it closes when the researcher chooses another, not when Follow does.
+  const closeScale = useCallback(() => setRatingTarget(null), [])
+  const { choose: chooseClips, follow: followRecording } = useScaleClosesOnChoice({
+    selectedIds: selectedClips, setSelectedIds: setSelectedClips,
+    ratedId: ratingTarget?.clipId ?? null, closeScale,
+  })
+  /** A deleted clip leaves the selection, and takes its open scale with it: there is nothing left to rate. */
+  const dropDeletedClip = useCallback((clipId: number | null) => {
+    setSelectedClips(prev => prev.filter(id => id !== clipId))
+    setRatingTarget(prev => (prev?.clipId === clipId ? null : prev))
+  }, [])
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(observationId, setSelectedClips)
   const [searchText, setSearchText] = useState('')
@@ -609,6 +623,8 @@ export default function ObservationWorkbench() {
     queryClient.invalidateQueries({ queryKey: ['observation-segments', projectId, observationId] })
     queryClient.invalidateQueries({ queryKey: ['observation', projectId, observationId] })
     queryClient.invalidateQueries({ queryKey: ['observations', projectId] })
+    // #2242: which clip shows a note's words changes with a merge and a split, and undone.
+    queryClient.invalidateQueries({ queryKey: ['observation-notes', projectId, observationId] })
     // #621: a clip op can move a quote to a DIFFERENT clip (split carries it to
     // the containing half, merge collapses several onto one), so the excerpt
     // cache is stale after every one of them — and it drives both the row quote
@@ -657,12 +673,12 @@ export default function ObservationWorkbench() {
       undo: async () => {
         if (clipId !== null) {
           await observationsApi.deleteClip(projectId, observationId, clipId)
-          setSelectedClips(prev => prev.filter(id => id !== clipId))
+          dropDeletedClip(clipId)
           invalidateClips()
         }
       },
     })
-  }, [frozen, refuseFrozen, history, projectId, observationId, invalidateClips, selectOnSource])
+  }, [frozen, refuseFrozen, history, projectId, observationId, invalidateClips, selectOnSource, dropDeletedClip])
 
   // ── Boundary edits (drag commit · nudge flush · timecode entry) ──────────
   const commitBoundary = useCallback(async (
@@ -725,6 +741,7 @@ export default function ObservationWorkbench() {
     setEditingClipId(clip.id)
     setEditingLabel(clip.text)
   }, [])
+  const menuKeyboard = useRowMenuKeyboard() // one for the list: one row's menu is open at a time
 
   const commitLabelEdit = useCallback(async () => {
     const clipId = editingClipId
@@ -777,7 +794,7 @@ export default function ObservationWorkbench() {
       description: 'Delete clip',
       redo: async () => {
         await observationsApi.deleteClip(projectId, observationId, clipId)
-        setSelectedClips(prev => prev.filter(id => id !== clipId))
+        dropDeletedClip(clipId)
         invalidateClips()
       },
       undo: async () => {
@@ -788,7 +805,7 @@ export default function ObservationWorkbench() {
         invalidateClips()
       },
     })
-  }, [anyQuoted, history, projectId, observationId, invalidateClips])
+  }, [anyQuoted, history, projectId, observationId, invalidateClips, dropDeletedClip])
 
   const confirmAnnotatedDelete = useCallback(async () => {
     const clip = deleteTarget
@@ -796,14 +813,14 @@ export default function ObservationWorkbench() {
     setDeleteTarget(null)
     try {
       await observationsApi.deleteClip(projectId, observationId, clip.id)
-      setSelectedClips(prev => prev.filter(id => id !== clip.id))
+      dropDeletedClip(clip.id)
       invalidateClips()
       // Codes died with the clip — the cross-surface derived counts are stale.
       invalidateDerivedCounts(queryClient, projectId)
     } catch {
       toast.error('Could not delete the clip.')
     }
-  }, [deleteTarget, projectId, observationId, invalidateClips, queryClient])
+  }, [deleteTarget, projectId, observationId, invalidateClips, queryClient, dropDeletedClip])
 
   // ── Slab 4d: coding (chords · CodePanel · chips) ──────────────────────────
   //
@@ -965,6 +982,9 @@ export default function ObservationWorkbench() {
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
   const ratingCode = ratingTarget ? liveRatingCode(ratingTarget.code, codeMap) : null
+  // #2221 — said on the scale while its clip is not the one selected. The time leads: a clip may have no label.
+  const ratedElsewhere = ratingTarget && !(selectedClips.length === 1 && selectedClips[0] === ratingTarget.clipId)
+    ? clipMap.get(ratingTarget.clipId) : undefined
   // #1952 — the strip opens at the foot of the clip column. The video pane gives
   // way first and the clip list keeps two rows; when even that cannot hold the
   // column, the page scrolls just enough to show the strip (`useKeepInView`).
@@ -1481,7 +1501,7 @@ export default function ObservationWorkbench() {
     items: filteredClips,
     getId: c => c.id,
     selectedIds: selectedClips,
-    onSelectionChange: setSelectedClips,
+    onSelectionChange: chooseClips,
     scrollToIndex: (index) => virtuosoRef.current?.scrollIntoView({ index, behavior: 'auto' }),
     enabled: editingClipId === null,
   })
@@ -1763,7 +1783,7 @@ export default function ObservationWorkbench() {
       '<': () => playbackRef.current?.stepBy(-1) ?? false,
       '>': () => playbackRef.current?.stepBy(1) ?? false,
     },
-    clearSelection: () => setSelectedClips([]),
+    clearSelection: () => chooseClips([]),
     // Escape layer 1b: cancel the armed mark BEFORE the overlay layer — the
     // mark is the most recent thing armed, and cancelling it must not also
     // drop the researcher out of theater.
@@ -1831,7 +1851,8 @@ export default function ObservationWorkbench() {
   } = usePlayback({
     segments: clips,
     selectedSegments: selectedClips,
-    onSelectionChange: setSelectedClips,
+    onSelectionChange: chooseClips,
+    onFollow: followRecording,
     mediaRef: mediaElementRef,
     source: observation,
     // D14: playback drives the selection ONLY while Follow is on, and the
@@ -2185,6 +2206,7 @@ export default function ObservationWorkbench() {
     if (!observation || !name || name === observation.name) return
     try {
       await observationsApi.update(projectId, observationId, { name })
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       queryClient.invalidateQueries({ queryKey: ['observation', projectId, observationId] })
       queryClient.invalidateQueries({ queryKey: ['observations', projectId] })
     } catch {
@@ -2793,7 +2815,7 @@ export default function ObservationWorkbench() {
                     onContextMenu={() => {
                       if (!selected) {
                         setFollowOn(false)
-                        setSelectedClips([clip.id])
+                        chooseClips([clip.id])
                       }
                     }}
                   >
@@ -2938,7 +2960,7 @@ export default function ObservationWorkbench() {
                     </span>
                   </div>
                   </ContextMenuTrigger>
-                  <ContextMenuContent className="w-60">
+                  <ContextMenuContent className="w-60" onCloseAutoFocus={menuKeyboard.onCloseAutoFocus}>
                     {/* Coding — the rail and the chord keys do the same thing. #1904: the
                       * shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order — coding
                       * and quoting, then the clip set, then copy last. */}
@@ -3025,7 +3047,7 @@ export default function ObservationWorkbench() {
                       * (split, merges, delete) refuses while frozen (D22). Split reads the
                       * ROW's clip, not the shared selection, for the reason splitAtPlayhead
                       * documents. */}
-                    <ContextMenuItem onClick={() => startLabelEdit(clip)}>
+                    <ContextMenuItem onClick={() => menuKeyboard.whenClosed(() => startLabelEdit(clip))}>
                       Rename Label
                     </ContextMenuItem>
                     <ContextMenuItem
@@ -3118,8 +3140,9 @@ export default function ObservationWorkbench() {
               codeName={ratingCode.name}
               scale={ratingCode.magnitude_scale}
               value={currentMagnitude(ratingTarget.clipId, ratingTarget.code.id)}
+              passage={ratedElsewhere && ratedPassageWords(clipTimeLabel(ratedElsewhere).range, ratedElsewhere.text)}
               onCommit={commitMagnitude}
-              onSkip={() => setRatingTarget(null)}
+              onSkip={closeScale}
             />
           </div>
         )}
@@ -3578,7 +3601,10 @@ const ObservationNotesPanel = forwardRef<ObservationNotesPanelHandle, {
           </div>
         ) : (
           notes.map(note => {
-            const clip = note.segment_id != null ? clipMap.get(note.segment_id) : undefined
+            // #1843, #2242: the clip that is shown, so a note on one of two merged clips has a time
+            // and a way there. It had the hidden clip's place in a list nobody sees, and neither.
+            const place = placeOfNote(note)
+            const clip = place != null ? clipMap.get(place) : undefined
             return (
               <div
                 key={note.id}
@@ -3587,7 +3613,7 @@ const ObservationNotesPanel = forwardRef<ObservationNotesPanelHandle, {
                   note.id === flaggedNoteId ? SELECTED_ROW : ''
                 }`}
                 onClick={() => {
-                  if (note.segment_id != null && clip) onJumpToClip(note.segment_id)
+                  if (clip) onJumpToClip(clip.id)
                 }}
               >
                 <div className="flex items-start gap-2">

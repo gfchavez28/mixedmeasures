@@ -35,9 +35,11 @@ const counts = (vals: number[]) =>
   Object.fromEntries(CODES.map(([id], i) => [String(id), { count: vals[i], word_count: vals[i] * 10 }]))
 
 /** One source. `byCode` in `CODES` order; `byGroup` makes it a grouped (Compare-By) payload. */
-function frequencies(byCode: number[], byGroup?: Record<string, number[]>): SourceFrequenciesResponse {
+function frequencies(byCode: number[], byGroup?: Record<string, number[]>, byColumn = false): SourceFrequenciesResponse {
   return {
-    group_by: byGroup ? 'gender' : null,
+    // #1357 LIVE-07: grouped by a column, the server names the column and no subtype.
+    group_by: byGroup && !byColumn ? 'gender' : null,
+    group_by_column_id: byGroup && byColumn ? 91 : null,
     codes: CODES.map(([id, name], i) => ({
       id, name, color: null, category_id: null, category_name: null, is_universal: false,
       numeric_id: i + 1, participant_count: 0, record_count: 0,
@@ -109,8 +111,22 @@ describe('QualBarChart (#504 / #1314)', () => {
     const renderGrouped = (onCodeClick?: (id: number) => void) =>
       render(
         <QualBarChart data={grouped} valueMode="count" denominatorMode="total" sortOrder="import"
-          customOrder={[]} groupBy="gender" onCodeClick={onCodeClick} />,
+          customOrder={[]} grouped onCodeClick={onCodeClick} />,
       )
+
+    it('#1357 LIVE-07: a payload grouped by a COLUMN draws its groups too; an ungrouped answer never does', () => {
+      const byColumn = frequencies([2, 3, 6, 1, 1], { Men: [0, 3, 2, 0, 1], Women: [2, 0, 4, 1, 0] }, true)
+      const drawn = render(
+        <QualBarChart data={byColumn} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} grouped />,
+      )
+      expect(drawn.container.querySelectorAll('.recharts-bar')).toHaveLength(2)   // one series per group
+      cleanup()
+      // The page asked for groups, but the answer in hand is a previous key's ungrouped one.
+      const stale = render(
+        <QualBarChart data={frequencies([2, 3, 6, 1, 1])} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} grouped />,
+      )
+      expect(stale.container.querySelectorAll('.recharts-bar')).toHaveLength(1)
+    })
 
     it.each([
       ['Men', 0, ['Cost', 'Distance', 'Access']],

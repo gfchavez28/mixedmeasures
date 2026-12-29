@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
 from ..models.user import User
@@ -11,9 +11,10 @@ from ..models.segment import Segment
 from ..models.note import Note
 from ..models.excerpt import Excerpt
 from ..services.note_numbering import next_note_sequence
-from ..schemas.note import NoteCreate, NoteUpdate, NoteResponse, NoteListResponse
+from ..services.note_passage import NotePassages
+from ..schemas.note import ListedNote, NoteCreate, NoteUpdate, NoteResponse, NoteListResponse
 from ..auth import get_current_user
-from ..services.audit import log_action
+from ..services.audit import log_action, without_words
 from .helpers import _get_project_or_404, _verify_conversation_ownership, visible_segment_filter
 
 router = APIRouter(tags=["notes"])
@@ -93,14 +94,20 @@ async def list_notes(
     """List all notes for a conversation."""
     _verify_conversation_ownership(db, conversation_id, user.id)
 
-    query = db.query(Note).filter(Note.conversation_id == conversation_id)
+    query = (
+        db.query(Note)
+        .options(joinedload(Note.segment))
+        .filter(Note.conversation_id == conversation_id)
+    )
     if not include_archived:
         query = query.filter(Note.is_archived == False)
 
     notes = query.order_by(Note.sequence_number).all()
 
+    passages = NotePassages(db, notes)
     return NoteListResponse(
-        notes=[NoteResponse.model_validate(n) for n in notes],
+        notes=[ListedNote(**NoteResponse.model_validate(n).model_dump(),
+                          shown_segment_id=passages.shown(n)) for n in notes],
         total=len(notes)
     )
 
@@ -276,7 +283,7 @@ async def update_note(
         entity_id=note.id,
         user_id=user.id,
         project_id=project_id,
-        details=data.model_dump(exclude_unset=True)
+        details=without_words(data.model_dump(exclude_unset=True), ("content",)),
     )
     db.commit()
     db.refresh(note)

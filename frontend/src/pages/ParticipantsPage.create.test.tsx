@@ -30,6 +30,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import ParticipantsPage from './ParticipantsPage'

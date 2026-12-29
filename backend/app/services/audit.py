@@ -1,6 +1,6 @@
 import json
 from typing import Any
-from sqlalchemy import func
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 from ..models.audit import AuditEntry
 
@@ -45,6 +45,97 @@ def stripped_details(raw: str | None, mark: str) -> str:
     return json.dumps(out)
 
 
+#: #2091 — the entries that held a person's NAME through 1.9.0, and where. A name typed over
+#: with an ID later stayed in them, and the Excel *Audit Trail* prints them. Nothing writes these
+#: keys now (an entry says who by its `entity_id`); `clear_logged_names` empties the old ones.
+#: NOT here, each a decision: a participant's `deleted` entry (what they were called then, not a
+#: name an ID replaced; nothing else says who it was) and `withdrawn` (D9).
+LOGGED_NAMES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("speaker", "speaker_role_updated"): ("speaker_name",),
+    ("participant", "created"): ("identifier",),
+    ("participant", "updated"): ("identifier", "display_name"),
+}
+
+#: Why such an entry's name is empty — beside "withdrawal" and "source_deleted".
+NAMES_NOT_KEPT_MARK = "names_not_kept"
+
+
+#: #2094 — the entries that held a memo's or a note's WORDS through 1.9.0, and where. An entry
+#: outlives the memo, *Delete* says permanently, and the Excel *Audit Trail* printed them. Nothing
+#: reads them, so nothing writes them now (`without_words`) and `clear_logged_prose` empties the old
+#: ones. A turn's and an answer's wording is another matter: a withdrawal reads it, so it stays
+#: here and `services/audit_trail.py` keeps it from a reader (#2093).
+LOGGED_PROSE: dict[tuple[str, str], tuple[str, ...]] = {
+    ("memo", "created"): ("title",),
+    ("memo", "updated"): ("title", "content"),
+    ("note", "updated"): ("content",),
+}
+
+WORDS_NOT_KEPT_MARK = "words_not_kept"
+
+
+def without_words(details: dict, words: tuple[str, ...]) -> dict:
+    """``details`` for an entry about somebody's writing: ``words`` left out, and which of them
+    changed. What was changed is named, never what it says — a document paragraph's rule (D6)."""
+    changed = [k for k in words if details.get(k) is not None]
+    return {**{k: v for k, v in details.items() if k not in words},
+            **({"changed": changed} if changed else {})}
+
+
+def clear_logged_names(db: Session) -> int:
+    """#2091 — empty the names in the entries an older build wrote. Returns how many.
+
+    Replaced or not: nothing in an entry says which, and a name still in use today can be
+    replaced tomorrow.
+    """
+    return _clear_logged(db, LOGGED_NAMES, NAMES_NOT_KEPT_MARK)
+
+
+def clear_logged_prose(db: Session) -> int:
+    """#2094 — empty the memos' and notes' words in the entries an older build wrote. Returns how
+    many. The memo's own row, where it still exists, is not touched."""
+    return _clear_logged(db, LOGGED_PROSE, WORDS_NOT_KEPT_MARK)
+
+
+def _clear_logged(db: Session, where: dict[tuple[str, str], tuple[str, ...]], mark: str) -> int:
+    """Null the strings at ``where``'s keys and say why. The entry stays, with who did it, when, to
+    what, and every other value (a role, a count). Idempotent, and SQL picks the entries, so a
+    settled install pays ONE read (`json_valid` first: `json_type` raises on a damaged row). The
+    caller commits.
+    """
+    def is_text(key: str):
+        return case(
+            (func.json_valid(AuditEntry.details) == 1,
+             func.json_type(AuditEntry.details, f"$.{key}")),
+            else_=None,
+        ) == "text"
+
+    entries = db.query(AuditEntry).filter(or_(*(
+        and_(AuditEntry.entity_type == entity_type, AuditEntry.action == action,
+             or_(*(is_text(k) for k in keys)))
+        for (entity_type, action), keys in where.items()
+    ))).all()
+    for e in entries:
+        details = json.loads(e.details)
+        for key in where[(e.entity_type, e.action)]:
+            if isinstance(details.get(key), str):
+                details[key] = None
+        e.details = json.dumps({**details, "redacted": mark})
+    return len(entries)
+
+
+def rarely_in(project_id: int):
+    """`project_id = …`, for a read that wants a FEW rare entries of a project by their action.
+
+    SQLite keeps no statistics here and starts from the `project_id` index, which walks every entry
+    of the project: 0.55-0.60 s on a million (encrypted, 2026-12-23c). The `+ 0` keeps that index out
+    of the plan, so the action's or the type's own is used: 0.2-8 ms. SQLAlchemy drops SQLite's
+    `INDEXED BY` (`backend-invariants.md` §3). ⚠️ Never for a page of the trail, which wants the
+    project's entries in order and gets them from that index.
+    """
+    return AuditEntry.project_id + 0 == project_id
+
+
 def forget_project_audit(db: Session, project_id: int) -> int:
     """#1230 — remove a DELETED project's entries, in the delete's own transaction.
 
@@ -62,6 +153,28 @@ def forget_project_audit(db: Session, project_id: int) -> int:
     )
 
 
+def move_project_audit(db: Session, from_id: int, to_id: int) -> None:
+    """#1230 — an overwrite import REPLACES a project, so its history follows it to the new id.
+
+    Left on the old id, the entries would reach whichever project is next given it. Runs in the
+    import's own transaction, on an id the import has just made.
+
+    🔴 #1475: a project deleted earlier may have held `to_id`, and its deletion record then stands
+    ABOVE the entries moved here, which are older. `repair_project_audit_rows` reads that as "all of
+    these are the deleted project's" and removed the whole history at the next start. So the record
+    gives up the id: it still says what was deleted, when and by whom, and the id is not that
+    project's any more.
+    """
+    db.query(AuditEntry).filter(
+        AuditEntry.action == PROJECT_DELETED_ACTION,
+        AuditEntry.entity_type == "project",
+        AuditEntry.entity_id == to_id,
+    ).update({AuditEntry.entity_id: None}, synchronize_session=False)
+    db.query(AuditEntry).filter(
+        AuditEntry.project_id == from_id
+    ).update({AuditEntry.project_id: to_id}, synchronize_session=False)
+
+
 def repair_project_audit_rows(db: Session) -> int:
     """#1230 — the entries an older build left for an id it then gave to a new project.
 
@@ -70,7 +183,8 @@ def repair_project_audit_rows(db: Session) -> int:
       whose new project took another id before #1230);
     - an id held AGAIN after a delete: the entries written before that deletion's own
       record. Audit rows are never deleted below a deletion record, so their ids rise
-      in the order they were written.
+      in the order they were written. An overwrite moves OLDER entries onto an id, so
+      `move_project_audit` takes the id off the record first (#1475).
 
     Startup runs it (`data_repairs.run_data_repairs`), so a settled install pays reads
     only: one walk of the `project_id` index (3.9 ms per 100,000 entries, measured) and

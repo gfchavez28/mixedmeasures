@@ -16,9 +16,11 @@ from .helpers import (
     sanitize_content_disposition,
 )
 from ..services.participant_scores import RATING_COLUMNS_WITHHELD_NOTE
+from ..services.participant_table_freshness import reads_out_of_date_table
 from ..services.rating_withholding import rating_withholding
 from .export_helpers import csv_safe
 from ..schemas.correlation import (
+    LIST_CORRECTION_PATTERN,
     CorrelationMatrixRequest,
     CorrelationMatrixResponse,
     ScatterDataRequest,
@@ -26,11 +28,15 @@ from ..schemas.correlation import (
     ScatterMatrixRequest,
     ScatterMatrixResponse,
 )
+from ..services.comparison_basis import CORRECTION_CSV_LABEL
 from ..services.correlations import (
+    UNDEFINED_PAIR_CSV_TEXT,
     compute_correlation_matrix,
     compute_scatter_data,
     compute_scatter_matrix,
+    correlation_method_note,
 )
+from ..services.multiplicity import CORRECTION_NONE, DEFAULT_LIST_CORRECTION
 
 router = APIRouter(tags=["correlations"])
 
@@ -62,7 +68,8 @@ async def correlation_matrix(
     cols, doms, withheld = rating_withholding(
         db, project_id, parse_int_list(coder_ids)).split_sources(db, body.column_ids, body.domain_ids)
     if withheld and not cols and not doms:
-        return {"labels": [], "full_labels": [], "matrix": [], "num_comparisons": 0,
+        return {"labels": [], "full_labels": [], "matrix": [],
+                "correction": body.correction, "family_size": 0,
                 "withheld_rating_variables": withheld}
     result = compute_correlation_matrix(
         db=db,
@@ -70,9 +77,12 @@ async def correlation_matrix(
         column_ids=cols,
         domain_ids=doms,
         correlation_type=body.correlation_type,
-        bonferroni=body.bonferroni,
+        correction=body.correction,
     )
-    return {**result, "withheld_rating_variables": withheld}
+    # #2036 — asked of what was READ: what blind mode left out is not.
+    return {**result, "withheld_rating_variables": withheld,
+            "participant_table_out_of_date": reads_out_of_date_table(
+                db, project_id, column_ids=cols, domain_ids=doms)}
 
 
 @router.post(
@@ -109,7 +119,15 @@ async def scatter_data(
         id_type=body.id_type,
         group_column_id=None if group_withheld else body.group_column_id,
     )
-    return {**result, "withheld_rating_variables": int(group_withheld)}
+    # #2036 — the two axes and the colour, as read.
+    axes = [body.x_id, body.y_id]
+    out_of_date = reads_out_of_date_table(
+        db, project_id,
+        column_ids=[*(axes if body.id_type == "column" else []),
+                    None if group_withheld else body.group_column_id],
+        domain_ids=axes if body.id_type != "column" else [])
+    return {**result, "withheld_rating_variables": int(group_withheld),
+            "participant_table_out_of_date": out_of_date}
 
 
 @router.post(
@@ -150,14 +168,27 @@ async def scatter_matrix_endpoint(
         group_column_id=None if group_withheld else body.group_column_id,
         max_variables=body.max_variables,
     )
-    return {**result, "withheld_rating_variables": withheld + int(group_withheld)}
+    # #2036 — the variables drawn (the first `max_variables`, as the service takes them) and
+    # the colour.
+    drawn = (cols if body.id_type == "column" else doms)[:body.max_variables]
+    out_of_date = reads_out_of_date_table(
+        db, project_id,
+        column_ids=[*(drawn if body.id_type == "column" else []),
+                    None if group_withheld else body.group_column_id],
+        domain_ids=drawn if body.id_type != "column" else [])
+    return {**result, "withheld_rating_variables": withheld + int(group_withheld),
+            "participant_table_out_of_date": out_of_date}
 
 
 # ── CSV Exports ──────────────────────────────────────────────────────────────
 
 
-def _fmt_r(r: float) -> str:
-    """Format r value: remove leading zero."""
+def _fmt_r(r: float | None) -> str:
+    """Format r value: remove leading zero. ``None`` (a pair that could not be computed)
+    is an empty cell, as `_fmt_p` writes it: it raised here, so ONE such pair made the
+    whole file a 500 from #689 (2026-08-10) until 2026-12-16."""
+    if r is None:
+        return ""
     if r == 1.0:
         return "1"
     if r == -1.0:
@@ -176,13 +207,15 @@ async def correlation_matrix_csv(
     column_ids: Optional[str] = Query(None),
     domain_ids: Optional[str] = Query(None),
     correlation_type: str = Query("pearson"),
-    bonferroni: bool = Query(False),
+    correction: str = Query(DEFAULT_LIST_CORRECTION, pattern=LIST_CORRECTION_PATTERN),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     # #1615 — bare default, LAST (direct-call tests); the client sends it while blind.
     coder_ids: str | None = None,
 ):
-    """Export correlation matrix as CSV with three stacked sections."""
+    """Export the correlation matrix as CSV, in stacked sections: r with the p the stars
+    read, r, each p-value, n where it varies, and the pairs that could not be computed
+    (blank above) with the reason. The second line names the correction and its family."""
     _get_project_or_404(db, project_id, user.id)
 
     col_ids = _parse_ids(column_ids)
@@ -199,7 +232,7 @@ async def correlation_matrix_csv(
     result = compute_correlation_matrix(
         db=db, project_id=project_id,
         column_ids=col_ids, domain_ids=dom_ids,
-        correlation_type=correlation_type, bonferroni=bonferroni,
+        correlation_type=correlation_type, correction=correction,
     )
 
     labels = result["labels"]
@@ -224,78 +257,47 @@ async def correlation_matrix_csv(
     # `labels` originate from user-typed column/domain names; defang once.
     safe_labels = [csv_safe(l) for l in labels]
 
-    # Section 1: Combined r (p)
-    writer.writerow([f"Correlation Matrix ({correlation_type.title()})"])
-    if withheld:
-        writer.writerow([csv_safe(
-            f"Scope: {withheld} rating variable(s) left out. {RATING_COLUMNS_WITHHELD_NOTE}")])
-    writer.writerow([""] + safe_labels)
-    for i in range(k):
-        row = [safe_labels[i]]
-        for j in range(k):
-            if i == j:
-                row.append("1")
-            elif j < i:
-                cell = matrix[i][j]
-                if cell:
-                    row.append(f"{_fmt_r(cell['r'])} ({_fmt_p(cell['p'])})")
-                else:
-                    row.append("")
-            else:
-                row.append("")
-        writer.writerow(row)
+    family_size = result["family_size"]
+    # One test, or none corrected: there is a single p, and no second section to read.
+    adjusted = correction != CORRECTION_NONE and family_size > 1
 
-    writer.writerow([])
-
-    # Section 2: r-only
-    writer.writerow(["r values"])
-    writer.writerow([""] + safe_labels)
-    for i in range(k):
-        row = [safe_labels[i]]
-        for j in range(k):
-            if i == j:
-                row.append("1")
-            elif j < i:
-                cell = matrix[i][j]
-                row.append(_fmt_r(cell["r"]) if cell else "")
-            else:
-                row.append("")
-        writer.writerow(row)
-
-    writer.writerow([])
-
-    # Section 3: p-only
-    writer.writerow(["p values"])
-    writer.writerow([""] + safe_labels)
-    for i in range(k):
-        row = [safe_labels[i]]
-        for j in range(k):
-            if i == j:
-                row.append("")
-            elif j < i:
-                cell = matrix[i][j]
-                row.append(_fmt_p(cell["p"]) if cell else "")
-            else:
-                row.append("")
-        writer.writerow(row)
-
-    # Section 4: n per pair (only if varying)
-    if varying_n:
-        writer.writerow([])
-        writer.writerow(["n per pair"])
+    def triangle(title: str | None, text, diagonal: str | None = "") -> None:
+        """One section: the lower triangle, `text(cell)` per pair. `diagonal` None writes
+        the diagonal's own cell."""
+        if title:
+            writer.writerow([])
+            writer.writerow([title])
         writer.writerow([""] + safe_labels)
         for i in range(k):
-            row = [safe_labels[i]]
-            for j in range(k):
-                if i == j:
-                    cell = matrix[i][j]
-                    row.append(str(cell["n"]) if cell else "")
-                elif j < i:
-                    cell = matrix[i][j]
-                    row.append(str(cell["n"]) if cell else "")
-                else:
-                    row.append("")
-            writer.writerow(row)
+            own = text(matrix[i][i]) if diagonal is None else diagonal
+            writer.writerow([safe_labels[i]] + [text(matrix[i][j]) for j in range(i)]
+                            + [own] + [""] * (k - 1 - i))
+
+    writer.writerow([f"Correlation Matrix ({correlation_type.title()})"])
+    if note := correlation_method_note(correction, family_size):
+        writer.writerow([note])
+    if withheld:
+        writer.writerow([csv_safe(
+            f"Scope: {withheld} variable(s) left out. {RATING_COLUMNS_WITHHELD_NOTE}")])
+    triangle(None, lambda c: "" if c["r"] is None else
+             f"{_fmt_r(c['r'])} ({_fmt_p(c['p_adjusted'])})", "1")
+    triangle("r values", lambda c: _fmt_r(c["r"]), "1")
+    triangle("p values (not adjusted)", lambda c: _fmt_p(c["p"]))
+    if adjusted:
+        triangle(f"adjusted p values ({CORRECTION_CSV_LABEL[correction]})",
+                 lambda c: _fmt_p(c["p_adjusted"]))
+    if varying_n:
+        triangle("n per pair", lambda c: str(c["n"]), None)
+
+    not_computed = [(i, j) for i in range(k) for j in range(i) if matrix[i][j]["r"] is None]
+    if not_computed:
+        writer.writerow([])
+        writer.writerow(["Not computed"])
+        writer.writerow(["variable", "with", "n", "why"])
+        for i, j in not_computed:
+            cell = matrix[i][j]
+            writer.writerow([safe_labels[i], safe_labels[j], cell["n"],
+                             UNDEFINED_PAIR_CSV_TEXT.get(cell["undefined_reason"], "Not computed.")])
 
     output.seek(0)
     # #389: correlation_type is a raw query param (the service only branches on

@@ -26,20 +26,32 @@ import { useCallback, useRef } from 'react'
  * `SelectTrigger`. A close with no request is left to Radix.
  */
 export function useDialogFromSelectItem(open: () => void) {
-  const pending = useRef(false)
+  const { request, onCloseAutoFocus, triggerRef } = useDialogFromMenu()
+  return { request: useCallback(() => request(open), [request, open]), onCloseAutoFocus, triggerRef }
+}
+
+/**
+ * The same, for a POPOVER whose items open different dialogs (the Codes panel's *Options*,
+ * #1774): `request(open)` closes nothing and opens nothing, it says what opens once the popover
+ * has closed. Measured in Chrome on *Rename…*: opened straight from the item, focus ended on
+ * *Options* behind the dialog, and the new name typed went nowhere.
+ */
+export function useDialogFromMenu() {
+  const pending = useRef<(() => void) | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
-  const request = useCallback(() => {
-    pending.current = true
+  const request = useCallback((open: () => void) => {
+    pending.current = open
   }, [])
 
   const onCloseAutoFocus = useCallback((event: Event) => {
-    if (!pending.current) return
-    pending.current = false
+    const open = pending.current
+    if (!open) return
+    pending.current = null
     event.preventDefault()
     triggerRef.current?.focus({ preventScroll: true })
     open()
-  }, [open])
+  }, [])
 
   return { request, onCloseAutoFocus, triggerRef }
 }

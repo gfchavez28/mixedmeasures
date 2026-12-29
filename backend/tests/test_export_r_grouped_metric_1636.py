@@ -6,7 +6,7 @@ metric's header, so a metric the app shows per team printed one pooled number, s
 in the file a researcher uses to reproduce the analysis (`statistics.md` §4).
 
 Now a metric over ONE column grouped by one or two variables is computed per group,
-over the app's own groups in its order (`export_r._metric_group_values`, which asks
+over the app's own groups in its order (`export_r._groups_in_the_app`, which asks
 `metrics.resolve_dataset_column`); a record whose group is missing is in no group. A
 variable-group metric keeps the pooled number and SAYS so (the materials path's #821b
 rule), and a metric grouped by a variable the export does not carry is skipped with a
@@ -33,7 +33,7 @@ from app.models.analysis_domain import AnalysisDomain, AnalysisDomainMember
 from app.models.dataset import ColumnType, Dataset, DatasetColumn, DatasetRow, DatasetValue
 from app.models.metric import MetricDefinition
 from app.models.user import User
-from app.routers.export_r import _metric_group_values
+from app.routers.export_r import _groups_in_the_app
 from app.services.grouping import order_value_labels
 from app.services.metrics import STATS_PRECISION, compute_metric
 from tests import r_support
@@ -248,7 +248,7 @@ def test_each_grouped_mean_is_the_apps_group_by_group(db_session):
         rows = _rows(out, "MEAN", obj)
         # The app's groups, in the app's order (the chart's `compareValueLabels`).
         assert [r[0] for r in rows] == order_value_labels(set(app)), (obj, rows)
-        assert [r[0] for r in rows] == _metric_group_values(db, db.get(MetricDefinition, mid))
+        assert [r[0] for r in rows] == _groups_in_the_app(db, db.get(MetricDefinition, mid)).values
         for group, n, mean, sd in rows:
             res = app[group]
             # The app stores each number rounded to STATS_PRECISION; R's, rounded the same.

@@ -1,5 +1,6 @@
 import { Toaster } from 'sonner'
-import type { CSSProperties } from 'react'
+import { useRef, type CSSProperties } from 'react'
+import { useMessagesGiveFocusBack } from '@/hooks/useMessagesGiveFocusBack'
 import { useTheme } from '@/lib/theme-context'
 
 /**
@@ -40,9 +41,12 @@ import { useTheme } from '@/lib/theme-context'
  */
 export function ThemedToaster() {
   const { isDark } = useTheme()
+  const messagesRef = useRef<HTMLElement>(null)
+  useMessagesGiveFocusBack(messagesRef)
 
   return (
     <Toaster
+      ref={messagesRef}
       position="bottom-right"
       theme={isDark ? 'dark' : 'light'}
       style={{

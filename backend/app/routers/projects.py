@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from ..config import get_documents_dir, get_media_dir
 from ..database import get_db
@@ -47,7 +47,13 @@ from ..services.project_portability import (  # #974 — the disclosure shares t
     project_export_value_count,
 )
 from .helpers import visible_segment_filter, _get_project_or_404
-from ..schemas.segment import SpeakerResponse, SpeakerColorUpdateRequest
+from .conversations import ensure_participant_for_speaker
+from ..schemas.segment import (
+    SpeakerColorUpdateRequest,
+    SpeakerCreateRequest,
+    SpeakerCreateResponse,
+    SpeakerResponse,
+)
 from ..auth import get_current_user
 from ..services.audit import PROJECT_DELETED_ACTION, forget_project_audit, log_action
 from ..services.coding_counts import (
@@ -57,7 +63,9 @@ from ..services.coding_counts import (
     visible_segment_count_for_project,
 )
 from ..services.coding_coverage import project_coder_counts
+from ..services.participant_scores import mark_participant_scores_stale
 from ..services.project_deletion import delete_project_tree
+from ..services.tombstones import withdrawn_speaker_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -761,29 +769,102 @@ async def delete_project(
     return {"status": "ok", "deleted_id": project_id}
 
 
+def _speaker_fields(speaker: Speaker) -> dict:
+    """What every speaker route answers with, in one place."""
+    return {
+        "id": speaker.id,
+        "name": speaker.name,
+        "is_facilitator": bool(speaker.is_facilitator),
+        "color_index": speaker.color_index or 0,
+        "color": speaker.color,
+        "participant": speaker.participant,
+    }
+
+
 @router.get("/{project_id}/speakers", response_model=list[SpeakerResponse])
 async def list_speakers(
     project_id: int,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """List all speakers for a project."""
+    """List all speakers for a project, each with the participant they are, if any."""
     _get_project_or_404(db, project_id, user.id)
 
     speakers = db.query(Speaker).filter(
         Speaker.project_id == project_id
-    ).order_by(Speaker.name).all()
+    ).options(joinedload(Speaker.participant)).order_by(Speaker.name).all()
 
-    return [
-        SpeakerResponse(
-            id=s.id,
-            name=s.name,
-            is_facilitator=bool(s.is_facilitator),
-            color_index=s.color_index or 0,
-            color=s.color,
+    return [SpeakerResponse(**_speaker_fields(s)) for s in speakers]
+
+
+@router.post("/{project_id}/speakers", response_model=SpeakerCreateResponse)
+async def create_speaker(
+    project_id: int,
+    data: SpeakerCreateRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Add a speaker by hand (#2053): a turn's speaker list offers only speakers the project
+    has, and a transcript without names brings one.
+
+    A participant speaker takes the import's own rule for who they are
+    (`ensure_participant_for_speaker`): the participant whose ID is this name, else a new one.
+    A name the withdrawal record remembers is asked about first — typed, so it is the
+    researcher's question to answer (`removal-tombstones.md` §3), never a silent skip.
+    """
+    _get_project_or_404(db, project_id, user.id)
+
+    if db.query(Speaker.id).filter(
+        Speaker.project_id == project_id, Speaker.name == data.name,
+    ).first():
+        raise HTTPException(
+            status_code=409,
+            detail=f"“{data.name}” is already a speaker in this project. "
+                   "Choose that name from the turn's list of speakers.",
         )
-        for s in speakers
-    ]
+
+    already_a_participant = db.query(Participant.id).filter(
+        Participant.project_id == project_id, Participant.identifier == data.name,
+    ).first() is not None
+    last_color = db.query(func.max(Speaker.color_index)).filter(
+        Speaker.project_id == project_id,
+    ).scalar()
+    speaker = Speaker(
+        project_id=project_id,
+        name=data.name,
+        is_facilitator=1 if data.is_facilitator else 0,
+        color_index=0 if last_color is None else last_color + 1,
+    )
+    db.add(speaker)
+    db.flush()
+    match = ensure_participant_for_speaker(
+        db, project_id, speaker, data.name, confirmed_withdrawn=data.confirm_withdrawn,
+    )
+    if match is not None:
+        db.rollback()  # nothing of the request is kept: the researcher has not answered yet
+        raise HTTPException(status_code=409, detail=withdrawn_speaker_refusal(match))
+
+    created = speaker.participant_id is not None and not already_a_participant
+    if created:
+        mark_participant_scores_stale(db, project_id)  # D408 — the table has no record of them yet
+    log_action(
+        db,
+        action="created",
+        entity_type="speaker",
+        entity_id=speaker.id,
+        user_id=user.id,
+        project_id=project_id,
+        # Ids only: a name written here would outlive an ID typed over it later (#2052).
+        details={"participant_id": speaker.participant_id, "participant_created": created},
+    )
+    db.commit()
+    db.refresh(speaker)
+
+    return SpeakerCreateResponse(
+        **_speaker_fields(speaker),
+        participant_id=speaker.participant_id,
+        participant_created=created,
+    )
 
 
 @router.patch("/{project_id}/speakers/{speaker_id}", response_model=SpeakerResponse)
@@ -807,10 +888,4 @@ async def update_speaker_color(
     db.commit()
     db.refresh(speaker)
 
-    return SpeakerResponse(
-        id=speaker.id,
-        name=speaker.name,
-        is_facilitator=bool(speaker.is_facilitator),
-        color_index=speaker.color_index or 0,
-        color=speaker.color,
-    )
+    return SpeakerResponse(**_speaker_fields(speaker))

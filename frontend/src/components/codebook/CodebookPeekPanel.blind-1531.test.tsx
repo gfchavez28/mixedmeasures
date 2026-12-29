@@ -59,7 +59,8 @@ function renderPeek() {
   const ui = () => (
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <CodebookPeekPanel projectId={1} selection="code:5" treeData={TREE} onSelect={() => {}} onClose={() => {}} />
+        <CodebookPeekPanel projectId={1} selection="code:5" treeData={TREE} onSelect={() => {}} onClose={() => {}}
+          onCompareScores={() => {}} compareHidden={false} onEditCode={() => {}} descriptionDrafts={new Map()} />
       </MemoryRouter>
     </QueryClientProvider>
   )

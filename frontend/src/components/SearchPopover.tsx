@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
 import { useNavigate } from 'react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { LoadState } from '@/components/LoadStatus'
 import { useListLoad } from '@/hooks/useListLoad'
-import { Search, FileText, Tag, Users, StickyNote, MessageSquare, MessageCircle, Layers, Video, X, LoaderCircle, ChevronDown, Quote, ArrowUpRight } from 'lucide-react'
+import { Search, FileText, Tag, Users, StickyNote, MessageSquare, MessageCircle, Layers, Video, X, LoaderCircle, ChevronDown, Quote, ArrowUpRight, Table2, Columns3, NotebookPen } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -13,7 +13,9 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog'
-import { dataViewPath } from '@/lib/dataset-routes'
+import { dataViewPath, variableViewPath } from '@/lib/dataset-routes'
+import { personPagePath } from '@/lib/person-page'
+import { foundPerson, foundVariable, type FoundName } from '@/lib/search-names'
 import {
   searchApi,
   type SearchEntityType,
@@ -26,6 +28,9 @@ import {
   type ObservationSearchResult,
   type TextSearchResult,
   type CanvasSearchResult,
+  type ParticipantSearchResult,
+  type DatasetSearchResult,
+  type VariableSearchResult,
 } from '@/lib/api'
 import { getSpeakerInitials, getInitialsBadgeColors } from '@/lib/conversation-import-utils'
 import { displayCountAfterLocalFilter } from '@/lib/search-display'
@@ -58,10 +63,20 @@ interface SearchPopoverProps {
 }
 
 // All backend entity types (for prefix parsing)
-const ALL_BACKEND_TYPES: SearchEntityType[] = ['codes', 'segments', 'documents', 'observations', 'text', 'canvases', 'notes', 'memos', 'conversations']
+const ALL_BACKEND_TYPES: SearchEntityType[] = ['codes', 'segments', 'documents', 'observations', 'text', 'canvases', 'notes', 'memos', 'conversations', 'participants', 'datasets', 'variables']
+/**
+ * The words an operator can name a kind by (`code:term`, `term -memos`): its name on the wire, or
+ * one of it. Derived: a hand-kept list left out `text` and `canvas`, which the box itself completes.
+ */
+const KIND_BY_WORD = new Map<string, SearchEntityType>(ALL_BACKEND_TYPES.flatMap(
+  (kind): [string, SearchEntityType][] => [[kind, kind], [kind === 'canvases' ? 'canvas' : kind.replace(/s$/, ''), kind]]))
+const KIND_WORDS = [...KIND_BY_WORD.keys()].join('|')
+const PREFIX_OPERATOR = new RegExp(`^(${KIND_WORDS}):(.+)$`, 'i')
+/** Looks ahead for the space after it, which the next exclusion begins with. */
+const EXCLUSION_OPERATOR = new RegExp(`\\s+-(${KIND_WORDS})(?=\\s|$)`, 'gi')
 // ── Flat result item for keyboard nav ──
 
-type FlatItemType = 'segment' | 'code' | 'conversation' | 'note' | 'memo' | 'document' | 'observation' | 'text' | 'canvas'
+type FlatItemType = 'segment' | 'code' | 'conversation' | 'note' | 'memo' | 'document' | 'observation' | 'text' | 'canvas' | 'participant' | 'dataset' | 'variable'
 
 type FlatResultItem =
   | { type: 'segment'; data: SegmentSearchResult }
@@ -73,6 +88,9 @@ type FlatResultItem =
   | { type: 'observation'; data: ObservationSearchResult }
   | { type: 'text'; data: TextSearchResult }
   | { type: 'canvas'; data: CanvasSearchResult }
+  | { type: 'participant'; data: ParticipantSearchResult }
+  | { type: 'dataset'; data: DatasetSearchResult }
+  | { type: 'variable'; data: VariableSearchResult }
 
 function getItemId(item: FlatResultItem): string {
   return `search-result-${item.type}-${item.data.id}`
@@ -170,19 +188,25 @@ export default function SearchPopover({
   const [debouncedBackendTypes, setDebouncedBackendTypes] = useState<SearchEntityType[]>(() => filtersToBackendTypes(DEFAULT_FILTERS))
   const lastFilterHintId = useId()
   const quotedHintId = useId()
+  const expandedHeadingId = useId()
 
   // Which sources are checked (for filtering displayed segment results) is decided
   // below, beside the operator it yields to (#1764 OT-8).
 
   // Reset state when closing
+  const queryClient = useQueryClient()
   useEffect(() => {
     if (!open) {
       setQuery('')
       setDebouncedQuery('')
       setExpandedType(null)
       setFocusedIndex(-1)
+      // Row 64: the answers go too. A person, a dataset or a variable may be renamed or gone before
+      // the next search, and a kept answer would still offer the old name, leading to nobody. Here
+      // and not in a list of the acts that change one: a list misses the next act.
+      queryClient.removeQueries({ queryKey: ['search', projectId] })
     }
-  }, [open])
+  }, [open, projectId, queryClient])
 
   // Auto-focus input on open
   useEffect(() => {
@@ -211,30 +235,23 @@ export default function SearchPopover({
     const trimmed = rawQuery.trim()
     if (!trimmed) return { searchTerm: '', parsedTypes: null, ...keepsAll }
 
-    const prefixMatch = trimmed.match(/^(codes?|segments?|notes?|memos?|conversations?|documents?|observations?|comments?|canvases?):(.+)$/i)
+    const prefixMatch = trimmed.match(PREFIX_OPERATOR)
     if (prefixMatch) {
-      let typeName = prefixMatch[1].toLowerCase()
-      if (!typeName.endsWith('s')) typeName += 's'
+      const kind = KIND_BY_WORD.get(prefixMatch[1].toLowerCase())
       const searchTerm = prefixMatch[2].trim()
-      if (ALL_BACKEND_TYPES.includes(typeName as SearchEntityType) && searchTerm.length > 0) {
-        return { searchTerm, parsedTypes: [typeName as SearchEntityType], ...keepsAll }
+      if (kind && searchTerm.length > 0) {
+        return { searchTerm, parsedTypes: [kind], ...keepsAll }
       }
     }
 
-    const exclusionPattern = /\s+-(codes?|segments?|notes?|memos?|conversations?|documents?|observations?|comments?|canvases?)(?:\s|$)/gi
     const exclusions: SearchEntityType[] = []
-    let match
-
-    while ((match = exclusionPattern.exec(trimmed)) !== null) {
-      let typeName = match[1].toLowerCase()
-      if (!typeName.endsWith('s')) typeName += 's'
-      if (ALL_BACKEND_TYPES.includes(typeName as SearchEntityType)) {
-        exclusions.push(typeName as SearchEntityType)
-      }
+    for (const match of trimmed.matchAll(EXCLUSION_OPERATOR)) {
+      const kind = KIND_BY_WORD.get(match[1].toLowerCase())
+      if (kind) exclusions.push(kind)
     }
 
     if (exclusions.length > 0) {
-      const searchTerm = trimmed.replace(/\s+-(codes?|segments?|notes?|memos?|conversations?|documents?|observations?|comments?|canvases?)(?=\s|$)/gi, '').trim()
+      const searchTerm = trimmed.replace(EXCLUSION_OPERATOR, '').trim()
       // #1764 OT-8: an exclusion takes away from EVERY kind, not from the ticks — the
       // filter row is hidden while an operator is typed, so the ticks are out of sight.
       const backendTypes = filtersToBackendTypes(ALL_FILTERS)
@@ -423,6 +440,22 @@ export default function SearchPopover({
     return searchResults?.canvases ?? null
   }, [searchResults?.canvases, effectiveQuotedOnly])
 
+  // Row 64 — names too, so none of them is "quoted".
+  const displayParticipants = useMemo(() => {
+    if (effectiveQuotedOnly) return null
+    return searchResults?.participants ?? null
+  }, [searchResults?.participants, effectiveQuotedOnly])
+
+  const displayDatasets = useMemo(() => {
+    if (effectiveQuotedOnly) return null
+    return searchResults?.datasets ?? null
+  }, [searchResults?.datasets, effectiveQuotedOnly])
+
+  const displayVariables = useMemo(() => {
+    if (effectiveQuotedOnly) return null
+    return searchResults?.variables ?? null
+  }, [searchResults?.variables, effectiveQuotedOnly])
+
   const formatTime = (seconds: number | null): string => {
     if (seconds === null) return ''
     const mins = Math.floor(seconds / 60)
@@ -530,6 +563,18 @@ export default function SearchPopover({
     closeAndNavigate(`/projects/${projectId}/analysis/canvas?canvas=${result.canvas_id}`)
   }
 
+  const handleParticipantClick = (person: ParticipantSearchResult) => {
+    closeAndNavigate(personPagePath(projectId, person.id))
+  }
+
+  const handleDatasetClick = (dataset: DatasetSearchResult) => {
+    closeAndNavigate(dataViewPath(projectId, dataset.id))
+  }
+
+  const handleVariableClick = (variable: VariableSearchResult) => {
+    closeAndNavigate(variableViewPath(projectId, variable.dataset_id, variable.id))
+  }
+
   const handleShowAll = (type: SearchEntityType) => {
     setExpandedType(type)
     setFocusedIndex(-1)
@@ -549,7 +594,10 @@ export default function SearchPopover({
     (searchResults?.memos?.count || 0) > 0 ||
     (displayDocuments?.count || 0) > 0 ||
     (displayTexts?.count || 0) > 0 ||
-    (displayCanvases?.count || 0) > 0
+    (displayCanvases?.count || 0) > 0 ||
+    (displayParticipants?.count || 0) > 0 ||
+    (displayDatasets?.count || 0) > 0 ||
+    (displayVariables?.count || 0) > 0
   )
 
   const showResults = debouncedQuery.length >= 2
@@ -565,6 +613,7 @@ export default function SearchPopover({
       codes: 'code', segments: 'segment', documents: 'document', text: 'text',
       conversations: 'conversation', observations: 'observation',
       notes: 'note', memos: 'memo', canvases: 'canvas',
+      participants: 'participant', datasets: 'dataset', variables: 'variable',
     }
 
     if (expandedType) {
@@ -583,8 +632,11 @@ export default function SearchPopover({
       }
     } else {
       if (searchResults.codes) for (const c of searchResults.codes.items) items.push({ type: 'code', data: c })
+      if (displayParticipants) for (const p of displayParticipants.items) items.push({ type: 'participant', data: p })
       if (displaySegments) for (const s of displaySegments.items) items.push({ type: 'segment', data: s })
       if (displayDocuments) for (const d of displayDocuments.items) items.push({ type: 'document', data: d })
+      if (displayDatasets) for (const d of displayDatasets.items) items.push({ type: 'dataset', data: d })
+      if (displayVariables) for (const v of displayVariables.items) items.push({ type: 'variable', data: v })
       if (displayTexts) for (const c of displayTexts.items) items.push({ type: 'text', data: c })
       if (displayCanvases) for (const c of displayCanvases.items) items.push({ type: 'canvas', data: c })
       if (displayConversations) for (const c of displayConversations.items) items.push({ type: 'conversation', data: c })
@@ -593,7 +645,7 @@ export default function SearchPopover({
       if (searchResults.memos) for (const m of searchResults.memos.items) items.push({ type: 'memo', data: m })
     }
     return items
-  }, [searchResults, hasResults, expandedType, displaySegments, displayNotes, displayTexts, displayConversations, displayObservations, displayDocuments, displayCanvases])
+  }, [searchResults, hasResults, expandedType, displaySegments, displayNotes, displayTexts, displayConversations, displayObservations, displayDocuments, displayCanvases, displayParticipants, displayDatasets, displayVariables])
 
   // Total result count for footer
   const totalResultCount = useMemo(() => {
@@ -606,8 +658,11 @@ export default function SearchPopover({
       (searchResults.memos?.count || 0) +
       (displayDocuments?.count || 0) +
       (displayTexts?.count || 0) +
-      (displayCanvases?.count || 0)
-  }, [searchResults, displaySegments, displayNotes, displayConversations, displayObservations, displayDocuments, displayTexts, displayCanvases])
+      (displayCanvases?.count || 0) +
+      (displayParticipants?.count || 0) +
+      (displayDatasets?.count || 0) +
+      (displayVariables?.count || 0)
+  }, [searchResults, displaySegments, displayNotes, displayConversations, displayObservations, displayDocuments, displayTexts, displayCanvases, displayParticipants, displayDatasets, displayVariables])
 
   const activeTypeCount = useMemo(() => {
     if (!searchResults) return 0
@@ -621,8 +676,11 @@ export default function SearchPopover({
     if ((displayDocuments?.count || 0) > 0) count++
     if ((displayTexts?.count || 0) > 0) count++
     if ((displayCanvases?.count || 0) > 0) count++
+    if ((displayParticipants?.count || 0) > 0) count++
+    if ((displayDatasets?.count || 0) > 0) count++
+    if ((displayVariables?.count || 0) > 0) count++
     return count
-  }, [searchResults, displaySegments, displayNotes, displayConversations, displayObservations, displayDocuments, displayTexts, displayCanvases])
+  }, [searchResults, displaySegments, displayNotes, displayConversations, displayObservations, displayDocuments, displayTexts, displayCanvases, displayParticipants, displayDatasets, displayVariables])
 
   // Activate the focused item
   const activateItem = useCallback((item: FlatResultItem) => {
@@ -636,6 +694,9 @@ export default function SearchPopover({
       case 'observation': handleObservationClick(item.data as ObservationSearchResult); break
       case 'text': handleTextClick(item.data as TextSearchResult); break
       case 'canvas': handleCanvasClick(item.data as CanvasSearchResult); break
+      case 'participant': handleParticipantClick(item.data as ParticipantSearchResult); break
+      case 'dataset': handleDatasetClick(item.data as DatasetSearchResult); break
+      case 'variable': handleVariableClick(item.data as VariableSearchResult); break
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, parsedSearchTerm])
@@ -925,6 +986,35 @@ export default function SearchPopover({
     </>)
   }
 
+  /** Row 64 — a thing found by its name: the name, the others it goes by, and one plain fact. */
+  const renderNamed = (found: FoundName, item: FlatResultItem, fact?: string) => {
+    const idx = globalIdx++
+    return renderResultButton(item, idx, <>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm [overflow-wrap:anywhere]">{highlightMatch(getSnippet(found.title, debouncedQuery), debouncedQuery)}</p>
+        {(found.details.length > 0 || fact) && (
+          <p className="text-xs text-muted-foreground mt-0.5 [overflow-wrap:anywhere]">
+            {found.details.map((detail, i) => (
+              <span key={i}>{i > 0 && ' \u00b7 '}{highlightMatch(getSnippet(detail, debouncedQuery), debouncedQuery)}</span>
+            ))}
+            {fact && `${found.details.length > 0 ? ' \u00b7 ' : ''}${fact}`}
+          </p>
+        )}
+      </div>
+    </>)
+  }
+  const renderParticipant = (person: ParticipantSearchResult, item: FlatResultItem) =>
+    renderNamed(foundPerson(person), item)
+  const renderDataset = (dataset: DatasetSearchResult, item: FlatResultItem) =>
+    renderNamed({ title: dataset.name, details: [] }, item,
+      `${countOf(dataset.row_count, 'record')} \u00b7 ${countOf(dataset.column_count, 'variable')}`)
+  const renderVariable = (variable: VariableSearchResult, item: FlatResultItem) =>
+    renderNamed(foundVariable(variable, debouncedQuery), item, variable.dataset_name)
+
+  // The expanded list is capped by the server; it says so rather than calling part of it "all".
+  const expandedSet = expandedType === 'segments' ? displaySegments
+    : expandedType ? searchResults?.[expandedType] ?? null : null
+
   // Reset globalIdx before every render
   globalIdx = 0
 
@@ -932,10 +1022,10 @@ export default function SearchPopover({
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent
         className="sm:max-w-[560px] p-0 gap-0 overflow-hidden bg-white dark:bg-[hsl(230,10%,12%)] [&>button:last-child]:hidden"
-        aria-label="Search qualitative data"
+        aria-label="Search this project"
       >
-        <DialogTitle className="sr-only">Search qualitative data</DialogTitle>
-        <DialogDescription className="sr-only">Search across conversations, documents, observations, open-text responses in your datasets, canvases, codes, notes and memos</DialogDescription>
+        <DialogTitle className="sr-only">Search this project</DialogTitle>
+        <DialogDescription className="sr-only">Search across conversations, documents, observations, datasets with their variables and open-text responses, participants, canvases, codes, notes and memos</DialogDescription>
 
         {/* Search input */}
         <div className="p-3 border-b bg-[hsl(var(--mm-green)/0.08)]">
@@ -949,7 +1039,7 @@ export default function SearchPopover({
             <Input
               ref={inputRef}
               type="text"
-              placeholder="Search transcripts, documents, responses, codes..."
+              placeholder="Search transcripts, people, variables, codes..."
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value)
@@ -960,7 +1050,7 @@ export default function SearchPopover({
               aria-expanded={showResults && hasResults}
               aria-controls="search-results-list"
               aria-activedescendant={focusedItemId}
-              aria-label="Search qualitative data"
+              aria-label="Search this project"
               className="pl-9 pr-8 border-0 shadow-none focus-visible:ring-0 bg-transparent"
             />
             {query && (
@@ -991,14 +1081,12 @@ export default function SearchPopover({
             {!hasOperator && (
               <>
                 {/* Sources cluster */}
-                <div className="flex items-center gap-2.5" role="group" aria-label="Filter by source">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2" role="group" aria-label="Filter by source">
                   {SOURCE_FILTERS.map(renderFilterBox)}
                 </div>
 
-                <div className="w-px h-4 bg-mm-border-subtle" />
-
-                {/* Annotations cluster */}
-                <div className="flex items-center gap-2.5" role="group" aria-label="Filter by annotation">
+                {/* Annotations cluster: a line of its own at the window's full width, so no rule before it */}
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2" role="group" aria-label="Filter by annotation">
                   {ANNOTATION_FILTERS.map(renderFilterBox)}
                 </div>
 
@@ -1033,10 +1121,12 @@ export default function SearchPopover({
           </div>
         </div>
 
-        {/* Results area */}
+        {/* Results area. It gives way in a short window: at 640×360 the 400 px list stood the box
+            being typed in 92 px above the top edge (#1194's class, driven). 11rem is what is not the
+            list, two rows of boxes and the footer, with a margin. */}
         <div
           id="search-results-list"
-          className="max-h-[400px] overflow-y-auto"
+          className="max-h-[min(400px,calc(100dvh-11rem))] overflow-y-auto"
           role="listbox"
           aria-label="Search results"
           aria-busy={searchLoad.status === 'loading'}
@@ -1074,6 +1164,18 @@ export default function SearchPopover({
                   </ResultSection>
                 )}
 
+                {/* Participants (row 64): above the material, because a name is typed to find its person */}
+                {displayParticipants && displayParticipants.count > 0 && (
+                  <ResultSection
+                    title="Participants" icon={<Users className="w-4 h-4" />}
+                    count={displayParticipants.count} showingCount={displayParticipants.items.length}
+                    onShowAll={() => handleShowAll('participants')}
+                  >
+                    {displayParticipants.items.map(person =>
+                      renderParticipant(person, { type: 'participant', data: person }))}
+                  </ResultSection>
+                )}
+
                 {/* Segments (display-filtered) */}
                 {displaySegments && displaySegments.count > 0 && (
                   <ResultSection
@@ -1099,6 +1201,28 @@ export default function SearchPopover({
                       const item: FlatResultItem = { type: 'document', data: doc }
                       return renderDocument(doc, item)
                     })}
+                  </ResultSection>
+                )}
+
+                {/* Datasets, then variables (row 64): beside the answers they hold */}
+                {displayDatasets && displayDatasets.count > 0 && (
+                  <ResultSection
+                    title="Datasets" icon={<Table2 className="w-4 h-4" />}
+                    count={displayDatasets.count} showingCount={displayDatasets.items.length}
+                    onShowAll={() => handleShowAll('datasets')}
+                  >
+                    {displayDatasets.items.map(dataset =>
+                      renderDataset(dataset, { type: 'dataset', data: dataset }))}
+                  </ResultSection>
+                )}
+                {displayVariables && displayVariables.count > 0 && (
+                  <ResultSection
+                    title="Variables" icon={<Columns3 className="w-4 h-4" />}
+                    count={displayVariables.count} showingCount={displayVariables.items.length}
+                    onShowAll={() => handleShowAll('variables')}
+                  >
+                    {displayVariables.items.map(variable =>
+                      renderVariable(variable, { type: 'variable', data: variable }))}
                   </ResultSection>
                 )}
 
@@ -1133,7 +1257,7 @@ export default function SearchPopover({
                 {/* Conversations */}
                 {displayConversations && displayConversations.count > 0 && (
                   <ResultSection
-                    title="Conversations" icon={<Users className="w-4 h-4" />}
+                    title="Conversations" icon={<MessageSquare className="w-4 h-4" />}
                     count={displayConversations.count} showingCount={displayConversations.items.length}
                     onShowAll={() => handleShowAll('conversations')}
                   >
@@ -1175,7 +1299,7 @@ export default function SearchPopover({
                 {/* Memos */}
                 {searchResults!.memos && searchResults!.memos.count > 0 && (
                   <ResultSection
-                    title="Memos" icon={<MessageSquare className="w-4 h-4" />}
+                    title="Memos" icon={<NotebookPen className="w-4 h-4" />}
                     count={searchResults!.memos.count} showingCount={searchResults!.memos.items.length}
                     onShowAll={() => handleShowAll('memos')}
                   >
@@ -1193,24 +1317,32 @@ export default function SearchPopover({
           {showResults && hasResults && expandedType && (() => {
             globalIdx = 0
             return (
-              <div>
+              <div role="group" aria-labelledby={expandedHeadingId}>
                 <div className="sticky top-0 bg-[hsl(var(--mm-green)/0.08)] px-3 py-2 border-b flex items-center gap-2 z-10">
                   <button className="text-sm text-mm-green-text hover:underline" onClick={handleBackFromExpanded}>
                     &larr; Back
                   </button>
-                  <span className="text-sm font-medium capitalize">
-                    All {expandedType} ({
-                      expandedType === 'segments'
-                        ? (displaySegments?.count ?? 0)
-                        : (searchResults?.[expandedType]?.count ?? 0)
-                    })
-                  </span>
+                  {expandedSet && expandedSet.count > expandedSet.items.length ? (
+                    <span id={expandedHeadingId} className="text-sm font-medium">
+                      The first {expandedSet.items.length.toLocaleString()} of {expandedSet.count.toLocaleString()} {expandedType}
+                    </span>
+                  ) : (
+                    <span id={expandedHeadingId} className="text-sm font-medium capitalize">
+                      All {expandedType} ({expandedSet?.count ?? 0})
+                    </span>
+                  )}
                 </div>
                 <div className="divide-y divide-border/50">
                   {expandedType === 'codes' && searchResults?.codes?.items.map(code => {
                     const item: FlatResultItem = { type: 'code', data: code }
                     return renderCode(code, item)
                   })}
+                  {expandedType === 'participants' && displayParticipants?.items.map(person =>
+                    renderParticipant(person, { type: 'participant', data: person }))}
+                  {expandedType === 'datasets' && displayDatasets?.items.map(dataset =>
+                    renderDataset(dataset, { type: 'dataset', data: dataset }))}
+                  {expandedType === 'variables' && displayVariables?.items.map(variable =>
+                    renderVariable(variable, { type: 'variable', data: variable }))}
                   {expandedType === 'segments' && displaySegments?.items.map(segment => {
                     const item: FlatResultItem = { type: 'segment', data: segment }
                     return renderSegment(segment, item)
@@ -1283,22 +1415,28 @@ export default function SearchPopover({
   )
 }
 
+/** "1 record", "40 records". */
+const countOf = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
+
 function ResultSection({
   title, icon, count, showingCount, onShowAll, children,
 }: {
   title: string; icon: React.ReactNode; count: number; showingCount: number; onShowAll: () => void; children: React.ReactNode
 }) {
+  // #2268 (c): a result says only what it is called ("E180"), so its kind is the name of the group it is in.
+  const headingId = useId()
   return (
-    <div>
+    <div role="group" aria-labelledby={headingId}>
       <div className="flex items-center justify-between px-3 py-2 bg-[hsl(var(--mm-green)/0.08)] border-b" role="presentation">
-        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <div id={headingId} className="flex items-center gap-2 text-sm font-medium text-foreground">
           {icon}
-          {title}
+          {title}{' '}
           <span className="text-muted-foreground font-normal">({count})</span>
         </div>
         {count > showingCount && (
-          <button className="text-xs text-mm-green-text hover:underline flex items-center gap-1" onClick={onShowAll}>
-            Show all {count}
+          // `relative`: this scrolling list must not let the hidden words out of the button (#1156).
+          <button className="relative text-xs text-mm-green-text hover:underline flex items-center gap-1" onClick={onShowAll}>
+            Show all {count}{' '}<span className="sr-only">in {title}</span>
             <ChevronDown className="w-3 h-3" />
           </button>
         )}

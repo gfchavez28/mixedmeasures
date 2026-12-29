@@ -34,7 +34,9 @@ from ..services.media_duration import (  # noqa: F401 — re-exported, see __all
     _mp4_duration,
     _mp4_find_box,
     _webm_duration,
+    BoundedReads,
     MAX_MEDIA_DURATION_SECONDS,
+    TooManyPieces,
     sane_duration,
     sanitize_duration_hint,
 )
@@ -95,14 +97,13 @@ def _detect_format(header: bytes) -> str | None:
 _MP4_CONTAINER_BOXES = frozenset({b"moov", b"trak", b"mdia"})
 
 
-def _mp4_handler_types(f, start: int, end: int, depth: int = 0) -> set[bytes]:
-    """Walk MP4 boxes in [start, end) collecting hdlr handler types.
+def _mp4_handler_types(f, start: int, end: int, handlers: set[bytes], depth: int = 0) -> None:
+    """Walk MP4 boxes in [start, end) collecting hdlr handler types into `handlers`.
 
     Header-seek walk: payloads are never read (an mdat of gigabytes is skipped
     by one seek), only container boxes are recursed. Malformed sizes abort the
     walk rather than raise — the caller treats an inconclusive walk as audio.
     """
-    handlers: set[bytes] = set()
     pos = start
     while pos + 8 <= end:
         f.seek(pos)
@@ -127,11 +128,8 @@ def _mp4_handler_types(f, start: int, end: int, depth: int = 0) -> set[bytes]:
             if len(payload) == 12:
                 handlers.add(payload[8:12])
         elif box_type in _MP4_CONTAINER_BOXES and depth < 6:
-            handlers |= _mp4_handler_types(
-                f, pos + header_len, min(pos + size, end), depth + 1
-            )
+            _mp4_handler_types(f, pos + header_len, min(pos + size, end), handlers, depth + 1)
         pos += size
-    return handlers
 
 
 def _refine_mp4_family(filepath: Path) -> str:
@@ -139,18 +137,23 @@ def _refine_mp4_family(filepath: Path) -> str:
 
     A 'vide' track handler is authoritative for video; an 'M4A ' major brand is
     authoritative for audio. Anything inconclusive (no moov, malformed boxes,
-    read errors) falls back to 'm4a' — the pre-video behavior.
+    read errors) falls back to 'm4a' — the pre-video behavior. A file of more
+    pieces than a recording has is judged by those seen (#2195).
     """
+    handlers: set[bytes] = set()
     try:
         file_size = filepath.stat().st_size
-        with open(filepath, "rb") as f:
+        with open(filepath, "rb") as raw:
+            f = BoundedReads(raw)
             brand = b""
             header = f.read(12)
             if len(header) >= 12 and header[4:8] == b"ftyp":
                 brand = header[8:12]
             if brand == b"M4A ":
                 return "m4a"
-            handlers = _mp4_handler_types(f, 0, file_size)
+            _mp4_handler_types(f, 0, file_size, handlers)
+    except TooManyPieces as e:
+        logger.warning("MP4-family probe stopped for %s: %s", filepath, e)
     except OSError as e:
         logger.warning("MP4-family probe failed for %s: %s", filepath, e)
         return "m4a"

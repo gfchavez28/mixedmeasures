@@ -3,7 +3,7 @@
  * while one runs.
  *
  * The header's Refresh button is disabled while its request runs, but the
- * per-column *Refresh scores* item (the column menu and the column editor, both
+ * per-column *Refresh the table* item (the column menu and the column editor, both
  * through `handleRecompute`) was not — and two refreshes at once raced into the
  * database: one died on a unique index and marked the other's fresh scores out of
  * date. The server now refuses the second (409); the page spares the request and

@@ -28,6 +28,8 @@ interface SaturationCurveProps {
    * sit beside them — the rest of the page counts their answers.
    */
   answersSelected: boolean
+  /** Whether the line draws itself in. A Canvas embed is photographed, so it says no (#2082). */
+  isAnimationActive?: boolean | 'auto'
 }
 
 /** The "Total: N" label: drawn beside the reference line's right end, outside the plot. */
@@ -73,7 +75,7 @@ function SaturationTooltip({ active, payload, label }: RechartsTooltipProps) {
   )
 }
 
-export default function SaturationCurve({ data, answersSelected }: SaturationCurveProps) {
+export default function SaturationCurve({ data, answersSelected, isAnimationActive = 'auto' }: SaturationCurveProps) {
   const chartTheme = useChartColors()
 
   const chartData = useMemo(() => {
@@ -184,6 +186,7 @@ export default function SaturationCurve({ data, answersSelected }: SaturationCur
               strokeWidth={2}
               dot={{ fill: chartTheme.accent, r: 3 }}
               activeDot={{ r: 5 }}
+              isAnimationActive={isAnimationActive}
             />
             <SlantedNameStep categories={categories} widths={nameWidths} depth={NAME_DEPTH} angleDeg={NAME_ANGLE} onStep={setNameStep} />
           </LineChart>

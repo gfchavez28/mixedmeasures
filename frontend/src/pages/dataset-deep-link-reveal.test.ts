@@ -45,7 +45,18 @@ describe('the Data view reveals a linked record on the page already showing', ()
   })
 
   it('the reveal effect runs on a request, not only on new data', () => {
-    expect(src).toMatch(/revealRecordCell\(tableRef\.current[\s\S]{0,400}?\}, \[data, revealRequest\]\)/)
+    expect(src).toMatch(/revealRecordCell\(tableRef\.current[\s\S]{0,400}?\}, \[data, isPlaceholderData, revealRequest\]\)/)
+  })
+
+  it('#1627: never on the page before, and in the dataset’s own order', () => {
+    // A sorted grid may show the record already, where it is about to leave it.
+    expect(src).toMatch(/if \(!pending \|\| !data \|\| isPlaceholderData \|\| !tableRef\.current\) return/)
+    expect(src).toMatch(/const next = putRecordView\(new URLSearchParams\(prev\), EVERY_RECORD\)\s*next\.delete\('row'\)/)
+    expect(src).toContain('openInOriginalOrder(pos.offset)')
+  })
+
+  it('#1627: a link that was followed can be followed again', () => {
+    expect(src).toContain('if (focusRowId == null) { handledFocusRef.current = null; return }')
   })
 
   it('the arming matcher would catch a site that forgets', () => {

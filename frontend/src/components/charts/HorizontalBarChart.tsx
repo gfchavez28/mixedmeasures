@@ -29,7 +29,8 @@ interface HorizontalBarChartProps {
   sortOrder?: SortOrder
   showPercentage?: boolean
   fixedDimensions?: { width: number; height: number }
-  isAnimationActive?: boolean
+  /** Whether bars and whiskers grow in. A Canvas embed is photographed, so it says no (#2082). */
+  isAnimationActive?: boolean | 'auto'
   showVariableN?: VariableNMode
   chartN?: number
   showCI?: boolean
@@ -301,6 +302,7 @@ export default function HorizontalBarChart({
             width={3}
             stroke={colors.reference}
             strokeWidth={1.5}
+            isAnimationActive={isAnimationActive !== false}
           />
         )}
       </Bar>

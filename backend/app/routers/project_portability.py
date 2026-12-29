@@ -36,6 +36,7 @@ from ..services.project_portability import (
     MAX_UPLOAD_SIZE,
     MergeDivergenceError,
     ProjectTooLargeError,
+    build_file_coder_preview,
     build_merge_coder_preview,
     build_merge_code_preview,
     export_project,
@@ -48,6 +49,7 @@ from ..services.project_portability import (
 from .helpers import (
     _get_project_or_404,
     apply_project_owner_filter,
+    in_pieces,
     read_upload_with_limit,
 )
 
@@ -165,7 +167,7 @@ def export_project_endpoint(
     db.commit()
 
     return StreamingResponse(
-        buf,
+        in_pieces(buf),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -354,7 +356,7 @@ def _validate_import_result(db: Session, tmp_path, user: User) -> dict:
             # lands nobody by name (#1352 — every install's first coder is
             # "Researcher"), so the dialog reads this preview to ask which of the
             # file's people is you (D2); a coder known by identity needs no answer.
-            file_coders = build_merge_coder_preview(db, tmp_path)
+            file_coders = build_file_coder_preview(db, tmp_path)
         if match:
             existing_project = {"id": match.id, "name": match.name}
             # #1813 (a): a file every in-place import would refuse for its values (#1722's

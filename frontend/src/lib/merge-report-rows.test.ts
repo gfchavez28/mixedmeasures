@@ -35,6 +35,10 @@ describe('mergeReportRows', () => {
     ['records_reinserted_unlinked', UNLINKED],
     ['magnitude_conflicts', 'Rating differences flagged for reconciliation'],
     ['ratings_out_of_range', 'Ratings outside a code’s scale, kept as differences'],
+    ['coding_marks_added', '“Fully coded” marks brought in'],
+    ['coding_marks_updated', '“Fully coded” marks updated'],
+    ['coding_marks_duplicates_skipped', 'Duplicate “fully coded” marks skipped'],
+    ['question_marks_dropped', '“Fully coded” marks not kept'],
   ] as const)('%s: shown with its count when not zero, absent at zero and when absent', (field, label) => {
     expect(count({ ...base, [field]: 4 }, label)).toBe(4)
     expect(count({ ...base, [field]: 1 }, label)).toBe(1)
@@ -72,5 +76,16 @@ describe('mergeReportNotes', () => {
       'The file held 2 participants who withdrew from this project; nothing of theirs was brought back.',
     ])
     expect(mergeReportNotes({ ...base, withdrawn_participants_skipped: 1 })[0]).toMatch(/^The file held 1 participant who/)
+  })
+
+  it('#1629: says why a question’s mark was not kept, and how to have it again — a mark brought in needs no words', () => {
+    expect(mergeReportNotes({
+      ...base, coding_marks_added: 3, coding_marks_updated: 1, coding_marks_duplicates_skipped: 2,
+      question_marks_dropped: 0,
+    })).toEqual([])
+    expect(mergeReportNotes({ ...base, question_marks_dropped: 2 })).toEqual([
+      'A “fully coded” mark on an open-text question is kept only when both copies hold the same '
+      + 'answers. Check the answers you had not seen in Text Coding, then mark the question again.',
+    ])
   })
 })

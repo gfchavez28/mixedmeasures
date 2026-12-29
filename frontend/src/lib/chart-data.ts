@@ -935,11 +935,16 @@ export function isMetricCompatible(
 // ── N computation types ───────────────────────────────────────────────────────
 
 export interface ChartNInfo {
+  /** What *Chart N* prints (`statedChartN`). */
   chartN: number
+  /** The variables drawn do not all have that many: the asterisk, and its footnote. */
   hasVaryingN: boolean
+  /** Where `chartN` counts a variable group's pooled answers, the records they came from. */
+  records: number | null
 }
 
-export interface DumbbellNInfo extends ChartNInfo {
+/** Each group's own n, and whether it differs from variable to variable. */
+export interface GroupNInfo {
   groupNs: Record<string, number>
   hasVaryingGroupN: Record<string, boolean>
 }
@@ -1136,9 +1141,25 @@ export function getGroupValues(metrics: MetricDefinitionResponse[]): string[] {
   return Array.from(s).sort(compareValueLabels)
 }
 
-/** Check if any metrics have grouped (multi-result) data. */
-export function isGroupedMetrics(metrics: MetricDefinitionResponse[]): boolean {
-  return metrics.some(m => m.results.length > 1 && m.results.some(r => r.group_value != null))
+/** What the grouping questions below read of a metric, so a figure's baseline can ask them too. */
+export interface GroupableMetric {
+  grouping_column_id?: number | null
+  grouping_mode?: string | null
+  input_source_type?: string
+  results: { group_value: string | null; valid_n: number; result_data: unknown }[]
+}
+
+/**
+ * Whether these metrics were asked for BY GROUP — the question, never the number of results.
+ *
+ * 🔴 #2030: this counted results (two or more), so a chart by a code nobody was finished for, and
+ * one whose records all fell in ONE group, was drawn as an ordinary ungrouped chart: everyone's
+ * number under a chart the researcher had grouped. Where no group is left at all the sentence
+ * stands in place of the chart (`lib/chart-groups.ts::groupsUnavailable`).
+ */
+export function isGroupedMetrics(metrics: readonly GroupableMetric[]): boolean {
+  return metrics.some(m => m.grouping_column_id != null || m.grouping_mode === 'dataset'
+    || m.results.some(r => r.group_value != null))
 }
 
 // ── Data shaping functions ─────────────────────────────────────────────────────
@@ -1767,48 +1788,54 @@ export function buildColumnDomainColorMap(
 
 // ── N computation functions ───────────────────────────────────────────────────
 
-/** Compute chart-level N and whether it varies across bars. */
-export function computeBarChartN(bars: BarDatum[]): ChartNInfo {
-  const ns = bars.map(b => b.n).filter((n): n is number => n != null)
-  if (ns.length === 0) return { chartN: 0, hasVaryingN: false }
-  const chartN = Math.max(...ns)
-  const hasVaryingN = ns.some(n => n !== chartN)
-  return { chartN, hasVaryingN }
+/** The records behind a variable group's pooled answers (#1330), or `null` where an answer IS a
+ *  record. */
+function recordsBehind(m: GroupableMetric, drawn: GroupableMetric['results']): number | null {
+  if (m.input_source_type !== 'dataset_domain') return null
+  let sum = 0
+  for (const r of drawn) {
+    const records = (r.result_data as JsonRecord | null)?.record_count
+    if (typeof records !== 'number' || !Number.isFinite(records)) return null   // computed before 1.5.9
+    sum += records
+  }
+  return sum
 }
 
-/** Compute chart-level N for per-question frequency bars (avoids shaping into heatmap). */
-export function computeFreqBarChartN(metrics: MetricDefinitionResponse[]): ChartNInfo {
-  const ns = metrics
-    .flatMap(m => m.results)
-    .filter(r => r.valid_n > 0)
-    .map(r => r.valid_n)
-  if (ns.length === 0) return { chartN: 0, hasVaryingN: false }
-  const chartN = Math.max(...ns)
-  const hasVaryingN = ns.some(n => n !== chartN)
-  return { chartN, hasVaryingN }
+/**
+ * THE N a chart states (*Chart N*): what it DRAWS of a variable, all its shown groups together,
+ * and the largest of those where the variables differ (the asterisk).
+ *
+ * 🔴 Every chart asks this one function. Each had its own, over the bars, cells or dots it drew,
+ * and took the largest: on a grouped chart that is the largest GROUP, so the bundled example's
+ * grade by gender drew 120 students under "N = 59", with a footnote saying some had no value
+ * (#2032). A histogram draws every group as one, and whoever is in none, so it counts them all.
+ *
+ * A record is in one group of a variable, so adding the groups counts nobody twice. A variable
+ * group pools several answers of each record, and its groups' own n's count answers, so this does
+ * too and says how many records they came from (`records`, `chartNText`).
+ */
+export function statedChartN(
+  metrics: readonly GroupableMetric[],
+  options?: { chartType?: ChartType | null; hiddenGroupValues?: string[] },
+): ChartNInfo {
+  const grouped = isGroupedMetrics(metrics)
+  const pooled = options?.chartType === 'histogram'
+  const hidden = new Set(options?.hiddenGroupValues ?? [])
+  const ns = (pooled ? metrics.slice(0, 1) : metrics)
+    .map(m => {
+      const drawn = !grouped ? m.results.slice(0, 1)
+        : pooled ? m.results
+          : m.results.filter(r => r.group_value != null && !hidden.has(r.group_value))
+      return { n: drawn.reduce((sum, r) => sum + r.valid_n, 0), records: recordsBehind(m, drawn) }
+    })
+    .filter(v => v.n > 0)
+  if (ns.length === 0) return { chartN: 0, hasVaryingN: false, records: null }
+  const most = ns.reduce((a, b) => (b.n > a.n ? b : a))
+  return { chartN: most.n, hasVaryingN: ns.some(v => v.n !== most.n), records: most.records }
 }
 
-/** Compute chart-level N for grouped scalar bar sections. */
-export function computeGroupedScalarChartN(sections: GroupedScalarSection[]): ChartNInfo {
-  const ns = sections.flatMap(s => s.groups.map(g => g.n)).filter(n => n > 0)
-  if (ns.length === 0) return { chartN: 0, hasVaryingN: false }
-  const chartN = Math.max(...ns)
-  const hasVaryingN = ns.some(n => n !== chartN)
-  return { chartN, hasVaryingN }
-}
-
-/** Compute chart-level N and whether it varies across heatmap rows. */
-export function computeHeatmapChartN(data: HeatmapData): ChartNInfo {
-  const ns = data.rows.map(r => r.totalN).filter(n => n > 0)
-  if (ns.length === 0) return { chartN: 0, hasVaryingN: false }
-  const chartN = Math.max(...ns)
-  const hasVaryingN = ns.some(n => n !== chartN)
-  return { chartN, hasVaryingN }
-}
-
-/** Compute chart-level N, per-group N, and whether each varies across dumbbell rows. */
-export function computeDumbbellChartN(data: DumbbellData): DumbbellNInfo {
-  const allNs: number[] = []
+/** Each group's n across a dumbbell's rows. */
+export function dumbbellGroupNs(data: DumbbellData): GroupNInfo {
   const groupNsMap: Record<string, number[]> = {}
 
   for (const gv of data.groupValues) {
@@ -1816,15 +1843,11 @@ export function computeDumbbellChartN(data: DumbbellData): DumbbellNInfo {
   }
   for (const row of data.rows) {
     for (const dot of row.dots) {
-      allNs.push(dot.n)
       if (groupNsMap[dot.groupValue]) {
         groupNsMap[dot.groupValue].push(dot.n)
       }
     }
   }
-
-  const chartN = allNs.length > 0 ? Math.max(...allNs) : 0
-  const hasVaryingN = allNs.some(n => n !== chartN)
 
   const groupNs: Record<string, number> = {}
   const hasVaryingGroupN: Record<string, boolean> = {}
@@ -1839,7 +1862,7 @@ export function computeDumbbellChartN(data: DumbbellData): DumbbellNInfo {
     }
   }
 
-  return { chartN, hasVaryingN, groupNs, hasVaryingGroupN }
+  return { groupNs, hasVaryingGroupN }
 }
 
 // ── Chart type applicability ────────────────────────────────────────────────
@@ -2139,19 +2162,6 @@ export function shapeStackedBars(
   }
 
   return { rows, responseLabels, colors }
-}
-
-/**
- * Compute chart-level N for stacked bar chart.
- * Note: reads from StackedBarData.rows produced by shapeStackedBars() — separator
- * rows for visual spacing are added in the chart component and don't appear here.
- */
-export function computeStackedBarChartN(data: StackedBarData): ChartNInfo {
-  const ns = data.rows.map(r => r.totalN).filter(n => n > 0)
-  if (ns.length === 0) return { chartN: 0, hasVaryingN: false }
-  const chartN = Math.max(...ns)
-  const hasVaryingN = ns.some(n => n !== chartN)
-  return { chartN, hasVaryingN }
 }
 
 // ── Summary statistics data ─────────────────────────────────────────────────
@@ -2614,9 +2624,8 @@ export function shapeLineChart(
   return { series, xLabels }
 }
 
-/** Compute chart-level N for line chart. */
-export function computeLineChartN(data: LineChartData): DumbbellNInfo {
-  const allNs: number[] = []
+/** Each group's n across a line chart's points. */
+export function lineGroupNs(data: LineChartData): GroupNInfo {
   const groupNsMap: Record<string, number[]> = {}
 
   for (const s of data.series) {
@@ -2624,14 +2633,10 @@ export function computeLineChartN(data: LineChartData): DumbbellNInfo {
     if (!groupNsMap[key]) groupNsMap[key] = []
     for (const p of s.points) {
       if (p.n > 0) {
-        allNs.push(p.n)
         groupNsMap[key].push(p.n)
       }
     }
   }
-
-  const chartN = allNs.length > 0 ? Math.max(...allNs) : 0
-  const hasVaryingN = allNs.some(n => n !== chartN)
 
   const groupNs: Record<string, number> = {}
   const hasVaryingGroupN: Record<string, boolean> = {}
@@ -2645,7 +2650,7 @@ export function computeLineChartN(data: LineChartData): DumbbellNInfo {
     }
   }
 
-  return { chartN, hasVaryingN, groupNs, hasVaryingGroupN }
+  return { groupNs, hasVaryingGroupN }
 }
 
 // ── Frequency table data ────────────────────────────────────────────────────

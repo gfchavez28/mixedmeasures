@@ -470,6 +470,11 @@ export default function CanvasView() {
     queryFn: () => canvasApi.get(projectId, canvasId!),
     enabled: canvasId != null && !isNaN(projectId),
     staleTime: 10_000,
+    // #2128 — read again on every visit and every return to the window, however fresh: a source
+    // renamed on another page seconds ago would keep its old name under its quotes, here and in
+    // the Markdown and HTML files. `ThemeEditor` puts the new one in.
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
   })
 
   // Snapshots
@@ -1310,6 +1315,7 @@ export default function CanvasView() {
         {/* Canvas name */}
         {canvas && (
           <InlineEditableText
+            editOn="double-click"
             value={canvas.name}
             placeholder="Canvas name"
             onSave={handleRenameSave}

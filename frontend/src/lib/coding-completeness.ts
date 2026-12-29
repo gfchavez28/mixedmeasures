@@ -2,9 +2,9 @@
  * #1626 (D243/D244): participants with material and NO coding in scope.
  *
  * The code-by-group comparison and the joint display count a participant who has
- * material in the sources compared but no coding there as "did not use" every code —
+ * material in the sources compared but no coding there as "not applied" for every code —
  * true only once their material has been coded. While coding is in progress that makes
- * every share too low, and a group coded less far reads as using codes less. The
+ * every share too low, and a group coded less far reads as if codes apply to it less. The
  * denominator and the test stay #1323's D5; the result SAYS how many there are per group
  * (`group_totals[g].without_coding`, the joint display's `groups[i].without_coding`) and
  * whose coding it is about (`scope.no_coding_scope`, stated by the server — never
@@ -28,7 +28,7 @@ export const NO_CODING_PHRASES = {
   machine: 'no coding by the model',
 } as const satisfies Record<NoCodingScope, string>
 
-export const NO_CODING_NOTE_TAIL = 'They count as not using any code. If their material has not been coded yet, these shares are too low, and a group coded less far will look as if it uses codes less.'
+export const NO_CODING_NOTE_TAIL = 'They count as “not applied” for every code. If their material has not been coded yet, these shares are too low, and a group coded less far will look as if codes apply to it less.'
 
 /** An unknown or absent scope (a payload from an older server) reads as every coder. */
 export function noCodingScope(raw: string | null | undefined): NoCodingScope {

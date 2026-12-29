@@ -13,7 +13,7 @@
  * (panel cards). Their data filters are designed to be disjoint:
  *
  *   - Brackets render columns from `domains[].members[]` (member_type='column')
- *   - Panel renders `computeUnassignedColumns(allColumns, domainMemberColumnIds)`
+ *   - Panel renders `computeUnassignedColumns(…)`: what the brackets do not
  *
  * If a future refactor adds a third surface, drifts the panel's exclusion
  * filter (the #334 root-cause class), or re-introduces a synthetic-row case

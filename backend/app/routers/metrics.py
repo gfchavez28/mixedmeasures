@@ -49,10 +49,14 @@ from ..services.metrics import (
     resolve_input_source_labels,
     find_or_create_metric,
     decompose_domain_sources,
+    grouping_names,
+    groups_of_a_result,
     _check_source_exists,
     _parse_json,
 )
-from ..services.metric_cleanup import cleanup_auto_metrics
+from ..services.metric_cleanup import cleanup_auto_metrics, emptied_metric_ids
+from ..services.participant_dataset import get_participant_dataset
+from ..services.participant_table_freshness import reads_out_of_date_table  # #2036
 from ..services.scale_scores import pick_scale_scores  # #1177
 from ..services.equivalence_validators import assert_domain_members_numeric_eligible
 from ..services.audit import log_action
@@ -151,6 +155,8 @@ def _build_metric_response(
             computed_at=r.computed_at,
         ))
 
+    groups = groups_of_a_result(db, metric, [] if withheld else metric.results)
+
     # Use decompose_label as input_source_label when present
     decompose_label = config.get("decompose_label")
     source_label = decompose_label or label_map.get(
@@ -177,6 +183,9 @@ def _build_metric_response(
         stale=metric.stale,
         result_type=metric.result_type,
         results=results,
+        grouping_names=grouping_names(db, metric),
+        unavailable_reason=groups.unavailable_reason,
+        left_out=groups.left_out,
         withheld_while_blind=withheld,
         last_accessed_at=metric.last_accessed_at,
         created_at=metric.created_at,
@@ -375,6 +384,10 @@ async def list_metrics(
         )
         .all()
     )
+
+    # #2081: a measure the weekly clean-up emptied is kept for its id alone, not to be offered.
+    emptied = emptied_metric_ids(db, project_id)
+    rows = [row for row in rows if row[0].id not in emptied]
 
     # Extract metrics for label resolution
     metrics = [row[0] for row in rows]
@@ -736,10 +749,24 @@ async def quick_compute(
         for m in all_metrics
     ]
 
+    # #2036 — what the charts drawn READ: their variables and groupings. A recompute here
+    # reads the participant table's cells as its last refresh left them, so a chart is no
+    # fresher than the table: this marker is not one a recompute clears (`statistics.md`:
+    # "ask it of every freshness marker").
+    drawn = [m for m in all_metrics if m.id not in withheld_ids]
+    out_of_date = reads_out_of_date_table(
+        db, project_id,
+        column_ids=[c for m in drawn for c in (
+            m.input_source_id if m.input_source_type == "dataset_column" else None,
+            m.grouping_column_id, m.grouping_column_id_2)],
+        domain_ids=[m.input_source_id for m in drawn if m.input_source_type == "dataset_domain"],
+    )
+
     return QuickComputeResponse(
         metrics=responses,
         computed_count=computed_count,
         reused_count=reused_count,
+        participant_table_out_of_date=out_of_date,
     )
 
 
@@ -759,7 +786,7 @@ async def get_analysis_columns(
     computed from one, and a variable group holding one — is MARKED
     ``withheld_while_blind``, never dropped: the picker says why it is not offered.
     """
-    from ..models.dataset import Dataset, DatasetColumn
+    from ..models.dataset import Dataset, DatasetColumn, SHARED_GROUPING_TYPES
     from ..models.analysis_domain import AnalysisDomain, AnalysisDomainMember
 
     _get_project_or_404(db, project_id, user.id)
@@ -804,34 +831,24 @@ async def get_analysis_columns(
         if col_type in ("skip", "open_text", "identifier"):
             continue
 
+        # `demographics` (named for API stability) is what a variable group's datasets
+        # are paired by on the page: the one set the server pairs by too
+        # (`SHARED_GROUPING_TYPES`), nominal among them since #371. ⚠️ It is not the list
+        # of what may group: the page's menus read every categorical column of the
+        # payload (#2026). Do NOT `continue` for a nominal one, which stays in the
+        # selectable per-dataset columns below (a valid metric input, frequency).
+        if col.column_type in SHARED_GROUPING_TYPES:
+            demographics.append(AnalysisDemographicItem(
+                id=col.id,
+                column_name=col.column_name,
+                column_text=col.column_text or "",
+                dataset_id=ds_id,
+                dataset_name=ds_name,
+                subtype=col.demographic_subtype,
+                withheld_while_blind=col.id in withheld,
+            ))
         if col_type == "demographic":
-            demographics.append(AnalysisDemographicItem(
-                id=col.id,
-                column_name=col.column_name,
-                column_text=col.column_text or "",
-                dataset_id=ds_id,
-                dataset_name=ds_name,
-                subtype=col.demographic_subtype,
-                withheld_while_blind=col.id in withheld,
-            ))
             continue
-
-        # Group-by candidates: nominal columns ARE valid grouping/cross-tab
-        # partners (#371) — the compute path buckets by value_text, so a chart
-        # can be split by e.g. Department the same way it splits by Gender. Add
-        # nominal to the group-by list (named `demographics` for API stability)
-        # but do NOT `continue` — nominal stays in the selectable per-dataset
-        # columns below so it remains a valid metric input (frequency).
-        if col_type == "nominal":
-            demographics.append(AnalysisDemographicItem(
-                id=col.id,
-                column_name=col.column_name,
-                column_text=col.column_text or "",
-                dataset_id=ds_id,
-                dataset_name=ds_name,
-                subtype=col.demographic_subtype,
-                withheld_while_blind=col.id in withheld,
-            ))
 
         # Parse scale_labels
         scale_labels = None
@@ -862,8 +879,18 @@ async def get_analysis_columns(
             datasets_map[ds_id] = {"id": ds_id, "name": ds_name, "columns": []}
         datasets_map[ds_id]["columns"].append(column)
 
+    # #1357 LIVE-07: which datasets have a record linked to a participant — one seek per dataset
+    # on `uq_dataset_rows_dataset_participant` (partial, `participant_id IS NOT NULL`), never a
+    # read of every row (BES's datasets hold tens of thousands).
+    from ..models.dataset import DatasetRow
+
+    def _participant_linked(ds_id: int) -> bool:
+        return db.query(DatasetRow.id).filter(
+            DatasetRow.dataset_id == ds_id, DatasetRow.participant_id.isnot(None),
+        ).first() is not None
+
     dataset_groups = [
-        AnalysisDatasetGroup(**ds_data)
+        AnalysisDatasetGroup(**ds_data, participant_linked=_participant_linked(ds_data["id"]))
         for ds_data in datasets_map.values()
     ]
 
@@ -911,10 +938,12 @@ async def get_analysis_columns(
             withheld_while_blind=bool(member_col_ids & withheld),
         ))
 
+    people = get_participant_dataset(db, project_id)
     return AnalysisColumnsResponse(
         datasets=dataset_groups,
         domains=domain_items,
         demographics=demographics,
+        people_dataset_id=people.id if people else None,
     )
 
 
@@ -974,6 +1003,8 @@ async def cross_tabulation(
         row_column_label=result["row_column_label"],
         col_column_label=result["col_column_label"],
         chi_square=chi_result,
+        participant_table_out_of_date=reads_out_of_date_table(  # #2036
+            db, project_id, column_ids=[data.row_column_id, data.col_column_id]),
     )
 
 

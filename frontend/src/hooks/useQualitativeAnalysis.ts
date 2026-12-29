@@ -26,6 +26,7 @@ import type { DemographicFilter, MaterialResponse } from '@/lib/api'
 import { asLayerScope, type LayerScope } from '@/lib/coding-layers'
 import { choiceProducedList, resolveFilterValues, type FilterChoice, type FilterValues } from '@/lib/participant-filter'
 import { savedCooccurrenceDrawsEveryCode } from '@/components/canvas/inline-chart-params'
+import { qualGroupingFrom, type QualGrouping } from '@/lib/qual-grouping'
 
 function getDefaultForKey(key: string): string {
   switch (key) {
@@ -115,7 +116,10 @@ export interface QualitativeAnalysisState {
   /** The *Patterns* option beside the comparison palette (`compPatterns`, saved `comparison_patterns`). */
   comparisonPatterns: PatternMode
   showEffectSize: boolean
-  groupBy: string | null
+  /** What the comparison and the bar chart group participants by (#1357 LIVE-07) — URL
+   *  `groupBy` (an attribute's subtype) or `groupCol` (a column id), never both;
+   *  `lib/qual-grouping.ts`. */
+  grouping: QualGrouping | null
 
   // Content
   contentMode: QualContentMode
@@ -157,6 +161,9 @@ export interface QualitativeAnalysisState {
 
   // Palette
   activeMaterialId: number | null
+  /** The address holds settings beside the saved analysis it names: the page was loaded again, or Back. The codes
+   *  cannot say so, because no code ticked is every code. */
+  addressHoldsSettings: boolean
 }
 
 export interface QualitativeAnalysisActions {
@@ -196,7 +203,8 @@ export interface QualitativeAnalysisActions {
   setComparisonPalette: (palette: string) => void
   setComparisonPatterns: (mode: PatternMode) => void
   setShowEffectSize: (show: boolean) => void
-  setGroupBy: (groupBy: string | null) => void
+  /** The ONE writer of both grouping params, so an attribute and a column are never both set. */
+  setGrouping: (grouping: QualGrouping | null) => void
   setDescTitle: (v: string) => void
   setDescSubtitle: (v: string) => void
   setDescFootnote: (v: string) => void
@@ -227,6 +235,8 @@ export interface QualitativeAnalysisActions {
   /** #683 — takes the BLIND-FORCED coder scope; required so a caller cannot forget it. */
   buildCurrentConfig: (effectiveCoderIds: number[]) => Record<string, unknown>
   loadMaterial: (element: MaterialResponse) => void
+  /** Only what no address holds: the words over the chart and its formatting (#2227). */
+  restoreUnaddressed: (element: MaterialResponse) => void
   setUrlParam: (key: string, value: string) => void
 }
 
@@ -290,6 +300,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
   const showRowNRaw = searchParams.get('showRowN') ?? '1'
   const showChartNRaw = searchParams.get('showChartN') ?? ''
   const groupByRaw = searchParams.get('groupBy') ?? ''
+  const groupColRaw = searchParams.get('groupCol') ?? ''
   const contentModeRaw = searchParams.get('contentMode') || 'by-code'
   const contentCodeRaw = searchParams.get('contentCode') ?? ''
   const contentSrcRaw = searchParams.get('contentSrc') ?? ''
@@ -364,7 +375,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
   const showSummaryRow = showSumRaw !== '0'
   const showRowN = showRowNRaw !== '0'
   const showChartN = showChartNRaw === '1'
-  const groupBy = groupByRaw || null
+  const grouping = useMemo(() => qualGroupingFrom(groupByRaw, groupColRaw), [groupByRaw, groupColRaw])
   const contentMode = contentModeRaw as QualContentMode
   const contentCodeId = useMemo(() => parseIntParam(contentCodeRaw || null), [contentCodeRaw])
   const contentSource = contentSrcRaw || null
@@ -383,6 +394,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     return customOrderRaw.split(',').map(Number).filter(n => !isNaN(n) && n > 0)
   }, [customOrderRaw])
   const activeMaterialId = useMemo(() => parseIntParam(elementRaw || null), [elementRaw])
+  const addressHoldsSettings = [...searchParams.keys()].some(key => key !== 'material' && key !== 'element')
 
   // ── URL param helper ─────────────────────────────────────────────────
 
@@ -551,7 +563,17 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
   const setShowRowN = useCallback((v: boolean) => setUrlParam('showRowN', v ? '1' : '0'), [setUrlParam])
   const setShowChartN = useCallback((v: boolean) => setUrlParam('showChartN', v ? '1' : ''), [setUrlParam])
 
-  const setGroupBy = useCallback((v: string | null) => setUrlParam('groupBy', v ?? ''), [setUrlParam])
+  // #1357 LIVE-07: both params in ONE write, so choosing a column clears an attribute and back.
+  const setGrouping = useCallback((g: QualGrouping | null) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      if (g?.kind === 'attribute') next.set('groupBy', g.subtype)
+      else next.delete('groupBy')
+      if (g?.kind === 'column') next.set('groupCol', String(g.columnId))
+      else next.delete('groupCol')
+      return next
+    }, { replace: true })
+  }, [setSearchParams])
   const setContentMode = useCallback((v: QualContentMode) => setUrlParam('contentMode', v), [setUrlParam])
 
   const setContentCodeId = useCallback((v: number | null) => {
@@ -704,7 +726,10 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       // Stored only when on, so a chart saved with Off is byte-for-byte what it was.
       comparison_patterns: comparisonPatterns !== 'off' ? comparisonPatterns : undefined,
       show_effect_size: showEffectSize,
-      group_by: groupBy,
+      group_by: grouping?.kind === 'attribute' ? grouping.subtype : null,
+      // #1357 LIVE-07: stored only for a column, so a chart grouped by an attribute (or not at all)
+      // is byte-for-byte what it was; an id key, remapped by a `.mmproject` import (`ID_KEYS`).
+      group_by_column_id: grouping?.kind === 'column' ? grouping.columnId : undefined,
       content_mode: contentMode,
       content_code_id: contentCodeId,
       content_source: contentSource,
@@ -736,10 +761,37 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     tab, source, codeMode, selectedCodeIds, selectedConversationIds,
     selectedTextColumnIds, selectedDocumentIds, selectedObservationIds, excludeFacilitator, participantIds, layerScope,
     chartType, valueMode, denominatorMode, sortOrder, orientRaw,
-    relView, cooccurrenceLevel, showProportion, cooccurrencePreset, comparisonChartMode, timelineTableMode, comparisonPalette, comparisonPatterns, showEffectSize, showSummaryRow, showRowN, showChartN, groupBy, contentMode, contentCodeId, contentSource,
+    relView, cooccurrenceLevel, showProportion, cooccurrencePreset, comparisonChartMode, timelineTableMode, comparisonPalette, comparisonPatterns, showEffectSize, showSummaryRow, showRowN, showChartN, grouping, contentMode, contentCodeId, contentSource,
     descTitle, descSubtitle, descFootnote, relTitle, relSubtitle, relFootnote,
     formatting, customOrder,
   ])
+
+  /**
+   * What a saved analysis holds and no address does. 🔴 A new setting kept in this hook's own state is
+   * restored HERE, never in `loadMaterial`, or it is lost when the page is loaded again (#2227).
+   */
+  const restoreUnaddressed = useCallback((element: MaterialResponse) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const config = (element.config || {}) as Record<string, any>
+    setFormatting({ ...DEFAULT_FORMATTING, ...(config.formatting || {}) })
+
+    // The words are kept per tab: both are cleared, then the saved tab's are set.
+    setDescTitle('')
+    setDescSubtitle('')
+    setDescFootnote('')
+    setRelTitle('')
+    setRelSubtitle('')
+    setRelFootnote('')
+    if (config.tab === 'relationships') {
+      setRelTitle(config.title || '')
+      setRelSubtitle(config.subtitle || '')
+      setRelFootnote(config.footnote || '')
+    } else {
+      setDescTitle(config.title || '')
+      setDescSubtitle(config.subtitle || '')
+      setDescFootnote(config.footnote || '')
+    }
+  }, [])
 
   const loadMaterial = useCallback((element: MaterialResponse) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -845,8 +897,12 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       if (config.show_effect_size === false) next.set('showEffect', '0')
       else next.delete('showEffect')
 
-      if (config.group_by) next.set('groupBy', config.group_by)
+      // #1357 LIVE-07: through the one reader, so a saved column wins over a saved attribute.
+      const savedGrouping = qualGroupingFrom(config.group_by, config.group_by_column_id)
+      if (savedGrouping?.kind === 'attribute') next.set('groupBy', savedGrouping.subtype)
       else next.delete('groupBy')
+      if (savedGrouping?.kind === 'column') next.set('groupCol', String(savedGrouping.columnId))
+      else next.delete('groupCol')
 
       // Content
       if (config.content_mode && config.content_mode !== 'by-code') next.set('contentMode', config.content_mode)
@@ -876,32 +932,8 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
       return next
     }, { replace: true })
 
-    // Restore formatting (non-URL state)
-    if (config.formatting) {
-      setFormatting({ ...DEFAULT_FORMATTING, ...config.formatting })
-    } else {
-      setFormatting({ ...DEFAULT_FORMATTING })
-    }
-
-    // Restore title/subtitle/footnote (per-tab, non-URL state)
-    // Clear both tabs first, then set the target tab's values
-    setDescTitle('')
-    setDescSubtitle('')
-    setDescFootnote('')
-    setRelTitle('')
-    setRelSubtitle('')
-    setRelFootnote('')
-    const isRelTab = config.tab === 'relationships'
-    if (isRelTab) {
-      setRelTitle(config.title || '')
-      setRelSubtitle(config.subtitle || '')
-      setRelFootnote(config.footnote || '')
-    } else {
-      setDescTitle(config.title || '')
-      setDescSubtitle(config.subtitle || '')
-      setDescFootnote(config.footnote || '')
-    }
-  }, [setSearchParams])
+    restoreUnaddressed(element)
+  }, [setSearchParams, restoreUnaddressed])
 
   return {
     // State
@@ -941,7 +973,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     relTitle,
     relSubtitle,
     relFootnote,
-    groupBy,
+    grouping,
     contentMode,
     contentCodeId,
     contentSource,
@@ -958,6 +990,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     formatting,
     customOrder,
     activeMaterialId,
+    addressHoldsSettings,
     // Actions
     setTab,
     setSource,
@@ -996,7 +1029,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     setRelTitle,
     setRelSubtitle,
     setRelFootnote,
-    setGroupBy,
+    setGrouping,
     setContentMode,
     setContentCodeId,
     setContentSource,
@@ -1017,6 +1050,7 @@ export function useQualitativeAnalysis(): QualitativeAnalysisState & Qualitative
     viewCodeInContent,
     buildCurrentConfig,
     loadMaterial,
+    restoreUnaddressed,
     setUrlParam,
   }
 }

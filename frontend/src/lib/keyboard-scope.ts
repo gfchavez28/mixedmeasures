@@ -24,6 +24,11 @@
  * pressed WITH Ctrl, Cmd or Alt is a command to the browser or the system, never a
  * one-key shortcut. It is used beyond the hook, by every listener that matches a letter.
  *
+ * ⚠️ **A fourth rule keeps a key from ever ARRIVING: `keepKeyInOverlay` (#2016)** — a bare key
+ * pressed inside a popover, a dialog, a menu or a select stops in it, in the `components/ui`
+ * wrappers, so a page listener never sees it; a hand-built overlay wires it itself, with the
+ * keys its own listeners need named (`keepKeyInOverlayExcept`, #2042).
+ *
  * ⚠️ **The sibling stand-down is NOT here** — it is one line in the hook
  * (`if (e.defaultPrevented) return`). Radix menus and dialogs handle their own
  * navigation and `preventDefault` before this window-bubble listener runs, so
@@ -219,4 +224,62 @@ export function isBareKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' |
   if (e.metaKey) return false
   if (e.altKey) return TYPED_SYMBOL.test(e.key)
   return !e.ctrlKey
+}
+
+/** What `keepKeyInOverlay` reads of a key event: a DOM one or React's. */
+type OverlayKeyEvent = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'stopPropagation'>
+
+/**
+ * A key pressed INSIDE an overlay — a popover, a dialog, a menu, a select — stays in it (#2016).
+ *
+ * The coding pages' shortcuts listen on `window`, and a digit CODES the selected passage. An
+ * overlay's controls cancel nothing for a digit or a letter, so a `0` pressed in the conversation
+ * page's *Speaker* filter, a code's colour or *Options* popover, a turn's *Add code* list, the
+ * keyboard-shortcuts dialog or a turn's right-click menu wrote a coding to the turn behind it
+ * (MEASURED on the bundled example, 2026-12-18c, one fresh page each). React also bubbles a
+ * portal's events through its React ancestors, so the same keys reached `CodePanel`'s container
+ * handler (#1041) and moved its list.
+ *
+ * So every overlay's content, in its `components/ui` wrapper, stops a BARE key leaving it:
+ * - **stopped, never cancelled** — `preventDefault` would stop typing in the overlay's own fields,
+ *   arrows scrolling it and a menu's type-ahead;
+ * - **Escape is left alone** — Radix closes the overlay on it (on `document`, in the capture
+ *   phase, before this runs), and the page's Escape ladder stands down on `defaultPrevented`;
+ * - **a key with Ctrl, Cmd or Alt still leaves** (`isBareKey`): Ctrl+Z undoes from anywhere, and
+ *   a command belongs to the browser or the app wherever it is pressed.
+ *
+ * ⚠️ A listener that must hear EVERY key — the inactivity timer — listens in the CAPTURE phase,
+ * which runs before any of this (`lib/auth-context.tsx`).
+ */
+export function keepKeyInOverlay(e: OverlayKeyEvent): void {
+  if (e.key !== 'Escape' && isBareKey(e)) e.stopPropagation()
+}
+
+/**
+ * The overlay wrappers' `onKeyDown`: the caller's own handler first, then `keepKeyInOverlay`.
+ * Every Radix overlay content in `components/ui` goes through it, and
+ * `components/ui/overlay-keys-2016.test.ts` fails one that does not.
+ */
+export function overlayKeyDown<E extends OverlayKeyEvent>(own?: (e: E) => void): (e: E) => void {
+  return e => {
+    own?.(e)
+    keepKeyInOverlay(e)
+  }
+}
+
+/**
+ * A HAND-BUILT overlay's `onKeyDown` (#2042): `keepKeyInOverlay`, except for the bare keys
+ * named in `lets`, which a listener OUTSIDE the overlay must still hear.
+ *
+ * A hand-built overlay is one no `components/ui` wrapper draws — the top bar's menus, its
+ * *Help* panel, the floating *Create code* and *Create note* boxes, the focus-trapped panels —
+ * and each keeps its own `document` key handling, so what may leave is decided per overlay,
+ * never pasted: `Tab` where `hooks/useFocusTrap` wraps focus (`keepKeyInTrap`), `?` where the
+ * overlay tells the reader to press it. Escape and a command leave anyway.
+ * `components/hand-built-overlay-keys-2042.test.tsx` fails an unwired one.
+ */
+export function keepKeyInOverlayExcept(...lets: string[]): (e: OverlayKeyEvent) => void {
+  return e => {
+    if (!lets.includes(e.key)) keepKeyInOverlay(e)
+  }
 }

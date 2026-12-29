@@ -45,9 +45,9 @@ import { stripComments } from './strip-comments'
 const SRC = join(__dirname, '..')
 const read = (rel: string) => stripComments(readFileSync(join(SRC, rel), 'utf8'), rel)
 
-/** Every trigger this run measured nameless in the tree, with the name it got. */
+/** Every trigger this run measured nameless in the tree, with the name it got. (Append's
+ *  *File Encoding* was the other; the list itself went with #1233.) */
 const NAMED_TRIGGERS = [
-  { file: 'pages/AppendImport.tsx', name: 'File Encoding' },
   { file: 'components/MemosPanelContent.tsx', name: 'What this memo is about' },
 ] as const
 
@@ -80,9 +80,9 @@ describe('#892 — controls the sweep found nameless are named', () => {
   it('the stripper still reaches the real markup (a blind scan passes)', () => {
     // #823f: a scan that can no longer see its target reports clean. Prove the
     // stripped source retains a line only the JSX can supply.
-    const src = read('pages/AppendImport.tsx')
+    const src = read('components/MemosPanelContent.tsx')
     expect(src).toContain('<SelectTrigger')
-    expect(src).toContain('aria-label="File Encoding"')
+    expect(src).toContain('aria-label="What this memo is about"')
   })
 
   it('the four source lists name their sort trigger through the shared toolbar (#1008)', () => {

@@ -2,12 +2,11 @@
 
 ## Why a canvas needs its own pass
 
-An `excerpt-embed` is a SNAPSHOT: `displayText` is the quote's words as they were
-when it was inserted, and nothing re-reads them (`frontend/src/components/canvas/
-the internal design notes). That is right for a researcher's writing — a quote should not change
-under them — and it means deleting an `Excerpt` leaves the words on the canvas, in
+An `excerpt-embed` is a COPY of the quote's words, `displayText`. A corrected line
+reaches it (#2133, `canvas_quote_sources.py`); deleting an `Excerpt` does not, on
+purpose — the researcher's writing rests on it — so the words stay on the canvas, in
 `searchable_text`, in every snapshot, in the Canvas DOCX and in the `.mmproject`.
-A withdrawal is the one act that must reach them, so it rewrites them itself.
+A withdrawal is the one act that must reach those, so it rewrites them itself.
 
 ⚠️ **Not `refresh_theme_content`.** It re-reads a LIVE excerpt by id, so for a
 deleted one it does nothing (`{"refreshed": false}`, measured), and with SQLite's id
@@ -108,6 +107,8 @@ if TYPE_CHECKING:  # the walk's module reaches the report's, which reaches this 
 EXCERPT_EMBED = "excerpt-embed"
 #: The `CanvasPendingItem.item_type` of a quote in a canvas's inbox.
 EXCERPT_ITEM_TYPE = "excerpt"
+MEMO_EMBED = "memo-embed"
+MEMO_ITEM_TYPE = "memo"
 
 
 class CanvasScrubError(RuntimeError):
@@ -914,3 +915,83 @@ def scrub_excerpt_embeds(
             )
     db.flush()
     return out
+
+
+# ── Memos about a person (ROADMAP row 63, D421) ─────────────────────────────────────────────
+#
+# A `memo-embed` holds its memo's title and first 200 characters, so a memo a withdrawal removes
+# is still readable wherever it was put. Which memos are theirs is `participant_memos.py`'s.
+
+def _memo_embeds(doc, memo_ids: set[int]) -> list[dict]:
+    """The live attributes of every embed of one of ``memo_ids`` in one document."""
+    found: list[dict] = []
+
+    def _collect(node: dict) -> None:
+        attrs = node.get("attrs")
+        if isinstance(attrs, dict) and _as_int(attrs.get("memoId")) in memo_ids:
+            found.append(attrs)
+
+    walk_tiptap_nodes(doc, {MEMO_EMBED}, _collect)
+    return found
+
+
+def count_memo_embeds(memo_ids: set[int], *, copies: _Copies) -> int:
+    """The report's count, BEFORE the act — the walk the act clears with."""
+    return sum(len(_memo_embeds(doc, memo_ids)) for _where, doc in copies.docs())
+
+
+def scrub_memo_embeds(db: Session, project_id: int, memo_ids: set[int], *,
+                      replacement_text: str, copies: _Copies) -> int:
+    """Clear every canvas copy of ``memo_ids``: embeds in sections and snapshots, and inbox items.
+
+    An embed stays, saying it was removed, as a quote's does. Its number goes with its link (a
+    project gives a freed memo number out again), and so does the line written beside it
+    (``tagNote``), which is about that memo (#1674 D356's rule for a pin). Returns the embeds
+    cleared. ``copies`` is the caller's one read, shared with its other scrubs (#1676 D363).
+    Flushes, does not commit.
+    """
+    cleared = 0
+
+    def _clear(doc) -> int:
+        embeds = _memo_embeds(doc, memo_ids)
+        for attrs in embeds:
+            attrs.update(memoId=None, numericId=None, title="", preview=replacement_text,
+                         tagNote=None)
+        return len(embeds)
+
+    for theme, _canvas_name, doc in copies.themes:
+        hits = _clear(doc)
+        if hits:
+            update_theme_content(db, theme, doc)
+            cleared += hits
+    for snap, _canvas_name, data, items in copies.snapshots:
+        changed = False
+        for item, doc in items:
+            hits = _clear(doc)
+            if hits:
+                item["content"] = json.dumps(doc) if doc else None
+                item["searchable_text"] = extract_theme_searchable_text(doc)
+                refs = extract_referenced_source_ids(doc)
+                item["referenced_source_ids"] = json.dumps(refs) if refs else None
+                cleared += hits
+                changed = True
+        pending = data.get("pending_items")
+        if isinstance(pending, list):
+            kept = [p for p in pending if not (
+                isinstance(p, dict) and p.get("item_type") == MEMO_ITEM_TYPE
+                and _as_int(p.get("source_id")) in memo_ids)]
+            if len(kept) != len(pending):
+                data["pending_items"] = kept
+                changed = True
+        if changed:
+            snap.snapshot_data = json.dumps(data)
+
+    canvas_ids = [cid for (cid,) in db.query(Canvas.id).filter(Canvas.project_id == project_id)]
+    if canvas_ids:
+        db.query(CanvasPendingItem).filter(
+            CanvasPendingItem.canvas_id.in_(canvas_ids),
+            CanvasPendingItem.item_type == MEMO_ITEM_TYPE,
+            CanvasPendingItem.source_id.in_(sorted(memo_ids)),
+        ).delete(synchronize_session=False)
+    db.flush()
+    return cleared

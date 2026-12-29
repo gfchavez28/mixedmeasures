@@ -15,6 +15,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PARTICIPANT_FILTER_RULE } from '@/lib/participant-filter'
 import { COMPARISON_NEEDS_COMPARE_BY } from '@/lib/qual-comparison'
+import { resetTriedCacheForTests, triedStorageKey } from '@/lib/groupings-tried'
 
 const frequencies = vi.fn()
 const demographicFilters = vi.fn()
@@ -292,5 +293,50 @@ describe('#1842 (a) — Comparison CSV says why it waits for a Compare By', () =
     expect(screen.queryByText(COMPARISON_NEEDS_COMPARE_BY)).toBeNull()
     fireEvent.click(door)
     expect(demographicComparisonCsv).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1607 E-2: the menu\'s door sends the visit as it stands at the click, this grouping marked', async () => {
+    resetTriedCacheForTests()
+    sessionStorage.setItem(triedStorageKey(1, 1, 'qualitative-comparison'), JSON.stringify({
+      groupings: [{ token: 'a:role', name: 'Role' }, { token: 'a:group', name: 'Group' }], variables: [] }))
+    try {
+      renderPage('&docs=201&groupBy=group')
+      await openExports()
+      fireEvent.click(exportsList().getByRole('button', { name: 'Comparison CSV' }))
+      const sent = (demographicComparisonCsv.mock.calls[0][1] as Record<string, string>).groupings_tried
+      expect(JSON.parse(sent)).toEqual({ groupings: ['Role', 'Group'], current: 'Group', variables: null })
+    } finally {
+      sessionStorage.clear()
+      resetTriedCacheForTests()
+    }
+  })
+})
+
+// #1357 LIVE-07 — a column chosen as the groups reaches every read and file the page makes, by id.
+describe('#1357 LIVE-07 — the page groups by a column', () => {
+  const body = (call: unknown[] | undefined) => (call?.[1] ?? {}) as Record<string, unknown>
+  const last = (fn: { mock: { calls: unknown[][] } }) => fn.mock.calls[fn.mock.calls.length - 1]
+
+  it('the comparison asks by `group_by_column_id`, and the page’s Comparison CSV writes it', async () => {
+    renderPage('&tab=relationships&relView=comparisons&docs=201&groupCol=91')
+    await waitFor(() => expect(demographicComparison).toHaveBeenCalled())
+    expect(body(last(demographicComparison))).toMatchObject({ group_by_column_id: 91 })
+    expect('group_by_subtype' in body(last(demographicComparison))).toBe(false)
+    await openExports()
+    fireEvent.click(exportsList().getByRole('button', { name: 'Comparison CSV' }))
+    expect(demographicComparisonCsv).toHaveBeenCalledTimes(1)
+    expect(demographicComparisonCsv.mock.calls[0][1]).toMatchObject({ group_by_column_id: '91' })
+    expect('group_by_subtype' in (demographicComparisonCsv.mock.calls[0][1] as object)).toBe(false)
+  })
+
+  it('the bar chart asks by it too — and no other Descriptives chart does', async () => {
+    renderPage('&chart=bar&docs=201&groupCol=91')
+    await waitFor(() => expect(sourceFrequencies).toHaveBeenCalled())
+    expect(body(last(sourceFrequencies))).toMatchObject({ group_by_column_id: 91 })
+    cleanup()
+    sourceFrequencies.mockClear()
+    renderPage('&chart=heatmap&docs=201&groupCol=91')
+    await waitFor(() => expect(sourceFrequencies).toHaveBeenCalled())
+    expect('group_by_column_id' in body(last(sourceFrequencies))).toBe(false)
   })
 })

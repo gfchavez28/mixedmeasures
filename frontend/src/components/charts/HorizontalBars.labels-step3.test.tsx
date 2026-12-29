@@ -300,7 +300,7 @@ describe('the qualitative grouped bar (QualBarChart) — its labels had no fit c
 
   it('inside: the label that fits its bar is drawn, the one that does not is counted under the chart', () => {
     const { container } = render(
-      <QualBarChart data={freq({ Staff: 400, Visitor: 1 })} valueMode="count" denominatorMode="total" sortOrder="alpha" customOrder={[]} groupBy="role" dataLabels="inside" />,
+      <QualBarChart data={freq({ Staff: 400, Visitor: 1 })} valueMode="count" denominatorMode="total" sortOrder="alpha" customOrder={[]} grouped dataLabels="inside" />,
     )
     expect(bars(container)).toHaveLength(2)
     expect(valueLabels(container).map(l => l.text)).toEqual(['400'])

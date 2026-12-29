@@ -181,7 +181,7 @@ class TestBothAppendDoorsRefuse:
         with pytest.raises(HTTPException) as exc:
             _run(append_import(
                 project_id=1, dataset_id=ds.id, file=_csv(3),
-                import_config=_config(db, ds), encoding="utf-8",
+                import_config=_config(db, ds),
                 user=_user(db), db=db,
             ))
 
@@ -200,7 +200,7 @@ class TestBothAppendDoorsRefuse:
 
         resp = _run(append_import(
             project_id=1, dataset_id=ds.id, file=_csv(2),
-            import_config=_config(db, ds), encoding="utf-8",
+            import_config=_config(db, ds),
             user=_user(db), db=db,
         ))
         assert resp.rows_created == 2
@@ -216,7 +216,7 @@ class TestBothAppendDoorsRefuse:
         with pytest.raises(HTTPException) as exc:
             _run(append_preview(
                 project_id=1, dataset_id=ds.id, file=_csv(3),
-                encoding="utf-8", sheet_name=None, user=_user(db), db=db,
+                sheet_name=None, user=_user(db), db=db,
             ))
 
         assert exc.value.status_code == 400
@@ -234,7 +234,7 @@ class TestBothAppendDoorsRefuse:
         with pytest.raises(HTTPException) as exc:
             _run(append_import(
                 project_id=1, dataset_id=ds.id, file=_csv(2),
-                import_config=_config(db, ds), encoding="utf-8",
+                import_config=_config(db, ds),
                 user=_user(db), db=db,
             ))
         assert "4 variables" in exc.value.detail
@@ -265,7 +265,7 @@ class TestBothAppendDoorsRefuse:
             with pytest.raises(HTTPException):
                 _run(append_import(
                     project_id=1, dataset_id=ds.id, file=_csv(3),
-                    import_config=_config(db, ds), encoding="utf-8",
+                    import_config=_config(db, ds),
                     user=_user(db), db=db,
                 ))
         finally:

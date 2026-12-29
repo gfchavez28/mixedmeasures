@@ -47,7 +47,7 @@ const COLUMNS = [col(905, 'Pre', 'manual'), col(906, 'Post', 'manual')]
 
 const row = (id: number, a: number, b: number): DatasetDataRow => ({
   id, participant_id: null, participant_display_name: null,
-  row_identifier: `R${id}`, submitted_at: null,
+  row_identifier: `R${id}`, record_number: null, submitted_at: null, found: null,
   values: {
     '905': { id: id * 10 + 1, value_text: String(a), value_numeric: a },
     '906': { id: id * 10 + 2, value_text: String(b), value_numeric: b },

@@ -190,17 +190,29 @@ type MoveMutationContext = MoveSnapshot
  *     response arrives).
  *   - If columns all came from null EG (e.g. dragged from Unassigned),
  *     inverse mode is 'strip'.
+ *
+ * Only the columns that CAME into the target are taken back out. Dropping a
+ * card beside a row sends both columns, and undoing that emptied the row: the
+ * one that had been in the group all along left it too (#2157).
  */
 function buildInversePlan(
   request: MoveMembersRequest,
   prevColumns: ProjectColumnInfo[],
+  prevDomains: AnalysisDomainResponse[],
 ): { inversePlan: MoveMembersRequest | null; sourceEgLabel: string | null } {
   const colsById = new Map(prevColumns.map(c => [c.id, c]))
+  const alreadyThere = new Set(
+    request.source_domain_id === request.target_domain_id
+      ? []
+      : prevDomains.find(d => d.id === request.target_domain_id)?.members.map(m => m.member_id),
+  )
+  const moved = request.column_ids.filter(id => !alreadyThere.has(id))
+  if (moved.length === 0) return { inversePlan: null, sourceEgLabel: null }
   const tuples = new Set<string>()
   let prevEgId: number | null = null
   let prevEgLabel: string | null = null
   let firstSeen = false
-  for (const cid of request.column_ids) {
+  for (const cid of moved) {
     const col = colsById.get(cid)
     if (!col) {
       // Snapshot doesn't know about this column — bail.
@@ -220,7 +232,7 @@ function buildInversePlan(
   }
 
   const inverse: MoveMembersRequest = {
-    column_ids: [...request.column_ids],
+    column_ids: moved,
     // Source/target swap: undo lands the columns back where they came from.
     source_domain_id: request.target_domain_id,
     target_domain_id: request.source_domain_id,
@@ -229,6 +241,35 @@ function buildInversePlan(
     target_eg_label: undefined,
   }
   return { inversePlan: inverse, sourceEgLabel: prevEgLabel }
+}
+
+// ─── Unassigned variables that leave a link when they join a group (#2129) ────
+
+const BULK_ASSIGN_TOAST_ID = 'crosswalk-bulk-assign'
+
+/** Columns that share a link with a column that is NOT joining with them. */
+interface PartedLink {
+  groupId: number
+  columnIds: number[]
+}
+
+/** Which of the joining columns the server will part from their link — the
+ * client's half of `link_partners.py`, for the Undo alone. The caller's columns
+ * are in no group, and neither is anything linked with them
+ * (`computeUnassignedColumns`). */
+function partedLinks(joining: number[], allColumns: ProjectColumnInfo[]): PartedLink[] {
+  const ids = new Set(joining)
+  const coming = new Map<number, number[]>()
+  const staying = new Set<number>()
+  for (const col of allColumns) {
+    const link = col.equivalence_group_id
+    if (link == null) continue
+    if (ids.has(col.id)) coming.set(link, [...(coming.get(link) ?? []), col.id])
+    else staying.add(link)
+  }
+  return [...coming]
+    .filter(([link]) => staying.has(link))
+    .map(([groupId, columnIds]) => ({ groupId, columnIds }))
 }
 
 // ─── Options ──────────────────────────────────────────────────────────────────
@@ -559,6 +600,9 @@ export function useCrosswalkMutations({
   const deleteDomainMutation = useMutation<unknown, unknown, { domainId: number; domainName: string }>({
     mutationFn: ({ domainId }) => domainsApi.delete(projectId, domainId),
     onSuccess: (_data, { domainName }) => {
+      // Their Undo takes variables out of a group, and this one may be gone.
+      toast.dismiss(BULK_ASSIGN_TOAST_ID)
+      toast.dismiss('crosswalk-move-toast')
       toast.success(`Deleted "${domainName}"`, { id: 'crosswalk-delete-domain' })
     },
     onError: () => {
@@ -819,122 +863,81 @@ export function useCrosswalkMutations({
     },
   })
 
-  // ── bulkAssignMutation (A2 Promise.allSettled partial failure) ───────────
-  // For each column, creates a new equivalence group (row) and adds the
-  // column to the target domain. The Path A unified row model retired the
-  // earlier `as_additional` placement option — every column becomes a row.
+  // ── bulkAssignMutation (variables of Unassigned into a group) ────────────
+  // ONE request with the whole list: stored in the order given, all of them
+  // or none. It was two requests for each variable, all at once, so the order
+  // was the order they arrived in (#2146) and a refused variable was left
+  // with a link and no group, on no screen (#2129).
   //
-  // #335: when `equivalenceApi.create` succeeds but `domainsApi.addMembers`
-  // then rejects, the EG was created. The catch path attaches the partial
-  // groupId to the thrown error so the outer aggregator can surface it on
-  // `failed[].partialGroupId`, and the Undo action deletes those orphan
-  // EGs alongside the fully-succeeded ones.
+  // The server keeps a link whose variables all join together and parts one
+  // that joins without the others (`services/link_partners.py`), so Undo has
+  // to put such a variable back into the link it left.
   const bulkAssignMutation = useMutation<
-    {
-      succeeded: Array<{ columnId: number; groupId: number | null }>
-      failed: Array<{ columnId: number; error: unknown; partialGroupId: number | null }>
-    },
+    AnalysisDomainResponse,
     unknown,
-    {
-      domainId: number
-      domainName: string
-      columnIds: number[]
-      allColumns: ProjectColumnInfo[]
-    }
+    { domainId: number; columnIds: number[] },
+    { parted: PartedLink[] }
   >({
-    mutationFn: async ({ domainId, columnIds, allColumns }) => {
-      const byId = new Map<number, ProjectColumnInfo>()
-      for (const c of allColumns) byId.set(c.id, c)
-      const results = await Promise.allSettled(
-        columnIds.map(async (columnId) => {
-          const col = byId.get(columnId)
-          const label = col?.column_text?.slice(0, 80) ?? `Row for column ${columnId}`
-          const grp = await equivalenceApi.create(projectId, { label, column_ids: [columnId] })
-          try {
-            await domainsApi.addMembers(projectId, domainId, [
-              { member_type: 'column', member_id: columnId },
-            ])
-          } catch (err) {
-            // Partial-success: EG exists, addMembers failed. Wrap (don't
-            // mutate) the original error so concurrent rejections that
-            // share a single Error instance — e.g. a single rate-limit
-            // ApiError caught by multiple parallel calls — don't clobber
-            // each other's _partialGroupId. Caller reads err._partialGroupId
-            // off the wrapped instance via failed[].partialGroupId.
-            const cause = err instanceof Error ? err : new Error(String(err))
-            throw Object.assign(new Error(cause.message), {
-              _partialGroupId: grp.id,
-              cause,
+    mutationFn: ({ domainId, columnIds }) =>
+      domainsApi.addMembers(
+        projectId,
+        domainId,
+        columnIds.map((id) => ({ member_type: 'column' as const, member_id: id })),
+      ),
+    onMutate: ({ columnIds }) => ({
+      parted: partedLinks(
+        columnIds,
+        queryClient.getQueryData<{ columns: ProjectColumnInfo[] }>(['project-columns', projectId])
+          ?.columns ?? [],
+      ),
+    }),
+    onSuccess: (domain, { domainId, columnIds }, { parted }) => {
+      const undo = async () => {
+        try {
+          for (const { groupId, columnIds: ids } of parted) {
+            await crosswalkApi.moveMembers(projectId, {
+              column_ids: ids,
+              source_domain_id: domainId,
+              target_domain_id: null,
+              target_mode: 'existing_eg',
+              target_eg_id: groupId,
             })
           }
-          return { columnId, groupId: grp.id }
-        }),
-      )
-      const succeeded: Array<{ columnId: number; groupId: number | null }> = []
-      const failed: Array<{ columnId: number; error: unknown; partialGroupId: number | null }> = []
-      results.forEach((r, idx) => {
-        if (r.status === 'fulfilled') {
-          succeeded.push(r.value)
-        } else {
-          const partialGroupId =
-            (r.reason as { _partialGroupId?: number })?._partialGroupId ?? null
-          failed.push({ columnId: columnIds[idx], error: r.reason, partialGroupId })
+          const back = new Set(parted.flatMap((p) => p.columnIds))
+          const rest = columnIds.filter((id) => !back.has(id))
+          if (rest.length > 0) {
+            await domainsApi.removeMembers(
+              projectId,
+              domainId,
+              rest.map((id) => ({ member_type: 'column' as const, member_id: id })),
+            )
+          }
+          // No id: one that reuses the id of the message whose button was
+          // just pressed is never shown.
+          toast.success('Undone')
+        } catch (err) {
+          toastEquivalenceError(err, 'Could not undo')
         }
-      })
-      return { succeeded, failed }
-    },
-    onSuccess: (result, { domainName }) => {
-      const { succeeded, failed } = result
-      const orphanGroupIds = failed
-        .map((f) => f.partialGroupId)
-        .filter((g): g is number => g != null)
-      const undoAll = async () => {
-        // Delete both fully-succeeded EGs and orphan partial-success EGs.
-        // Backend cascade removes the domain member via orphan cleanup.
-        const idsToDelete = [
-          ...succeeded.filter((s) => s.groupId != null).map((s) => s.groupId!),
-          ...orphanGroupIds,
-        ]
-        await Promise.allSettled(
-          idsToDelete.map((gid) => equivalenceApi.delete(projectId, gid)),
-        )
         invalidateWithMetrics(queryClient, projectId)
-        toast.success('Undone', { id: 'crosswalk-bulk-assign' })
       }
-
-      if (failed.length === 0) {
-        toast.success(`${succeeded.length} added to "${domainName}"`, {
-          id: 'crosswalk-bulk-assign',
-          action: { label: 'Undo', onClick: undoAll },
-          duration: 8000,
-        })
-      } else if (succeeded.length === 0) {
-        // All-fail. Conditionally surface Undo when there are orphan EGs to
-        // clean up — without it the partial-success EGs leak silently.
-        toast.error(`Could not add ${failed.length} columns to "${domainName}"`, {
-          id: 'crosswalk-bulk-assign',
-          description: 'Check the column types and try again.',
-          ...(orphanGroupIds.length > 0
-            ? { action: { label: 'Undo', onClick: undoAll }, duration: 10000 }
-            : {}),
-        })
-      } else {
-        toast.error(
-          `${succeeded.length} of ${succeeded.length + failed.length} added to "${domainName}"; ${failed.length} failed.`,
-          {
-            id: 'crosswalk-bulk-assign',
-            action: { label: 'Undo partial', onClick: undoAll },
-            duration: 10000,
-          },
-        )
-      }
+      toast.success(`${columnIds.length} added to "${domain.name}"`, {
+        id: BULK_ASSIGN_TOAST_ID,
+        action: { label: 'Undo', onClick: undo },
+        duration: 8000,
+      })
     },
-    onError: () => {
-      toast.error('Bulk assign failed.')
+    onError: (err) => {
+      if (parseEquivalenceErrorDetail(err)?.error === 'cross_dataset_unpaired') {
+        toast.error('Nothing was added', {
+          description:
+            'Variables from different datasets share a group as pairs. With one of them in the group, drag the other onto the empty cell in its row.',
+        })
+        return
+      }
+      toastEquivalenceError(err, 'Nothing was added')
     },
     onSettled: () => {
-      // #335: the per-column inner fn calls domains.addMembers which marks
-      // metrics stale. invalidateWithMetrics keeps the Σ badge in sync.
+      // #335: the server marks the group's metrics stale.
       invalidateWithMetrics(queryClient, projectId)
     },
   })
@@ -987,7 +990,7 @@ export function useCrosswalkMutations({
         : null
 
       const { inversePlan, sourceEgLabel } = previousColumns
-        ? buildInversePlan(request, previousColumns.columns)
+        ? buildInversePlan(request, previousColumns.columns, previousDomains?.domains ?? [])
         : { inversePlan: null, sourceEgLabel: null }
 
       const columnCodes = request.column_ids.map(cid => colsById.get(cid)?.column_code ?? null)

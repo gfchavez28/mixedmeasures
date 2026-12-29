@@ -31,6 +31,7 @@ from ..schemas.excerpt import SegmentExcerptInfo
 from ..schemas.common import AppliedCodeDetail
 from ..auth import get_current_user
 from ..services.audit import log_action
+from ..services.canvas_quote_sources import follow_words, words_on  # #2133
 from ..services.coding_layers import CONSENSUS_ORIGIN
 from ..services.coding_counts import coded_segment_count
 from ..services.consensus import consensus_enabled
@@ -274,6 +275,7 @@ async def update_segment(
             raise HTTPException(status_code=400, detail="Speaker not found in this project")
 
     if data.text is not None:
+        said = words_on(db, conversation.project_id, segment)  # #2133
         details["old_text"] = segment.text
         details["new_text"] = data.text
         quote_rebase, rebase_audit = apply_text_edit(
@@ -284,11 +286,14 @@ async def update_segment(
             ],
         )
         details["quote_rebase"] = rebase_audit["quote_rebase"]
+        follow_words(db, conversation.project_id, segment, said)
 
     if speaker is not None:
         details["old_speaker_id"] = segment.speaker_id
         details["new_speaker_id"] = data.speaker_id
         segment.speaker_id = data.speaker_id
+        # D408 — the turn, and what it is coded with, is another person's now.
+        mark_participant_scores_stale(db, conversation.project_id)
 
     log_action(
         db,
@@ -357,10 +362,8 @@ async def update_segment_speaker_role(
         entity_id=segment.speaker.id,
         user_id=user.id,
         project_id=conversation.project_id if conversation else None,
-        details={
-            "speaker_name": segment.speaker.name,
-            "is_facilitator": data.is_facilitator
-        }
+        # No name: one written here outlives an ID typed over it (#2091). `entity_id` says who.
+        details={"is_facilitator": data.is_facilitator},
     )
     db.commit()
 

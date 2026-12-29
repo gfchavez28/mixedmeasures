@@ -17,6 +17,8 @@ import GroupComparisonTable from './GroupComparisonTable'
 afterEach(cleanup)
 
 const SIG = { show_05: true, show_01: true, show_001: true }
+/** One variable tested, so nothing to adjust for (#1859). */
+const ONE = { correction: 'holm', family_size: 1 }
 const NINE = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9']
 
 function row(groups: string[], test: Record<string, unknown>): ComparisonRow {
@@ -28,7 +30,7 @@ function row(groups: string[], test: Record<string, unknown>): ComparisonRow {
     test: {
       df: 8, df2: 81, effect_size: 0.4, effect_size_type: 'eta_squared', effect_size_label: 'large',
       omega_squared: 0.35, omega_squared_label: 'large', effect_size_ci_lower: null, effect_size_ci_upper: null,
-      p: 0.0004, post_hoc: null, statistic: 7.25, test_type: 'one_way_anova', ...test,
+      p: 0.0004, p_adjusted: 0.0004, post_hoc: null, statistic: 7.25, test_type: 'one_way_anova', ...test,
     },
     test_omitted_reason: null, untested_groups: [],
   } as unknown as ComparisonRow
@@ -46,7 +48,7 @@ function firstRowCells(container: HTMLElement): string[] {
 
 describe('#1768 — the test result is the first thing after the variable', () => {
   it('🔴 nine groups: F, p and the effect size are the first three cells, then the groups', () => {
-    const { container } = render(<GroupComparisonTable groups={NINE} rows={[row(NINE, {})]} sigLevels={SIG} />)
+    const { container } = render(<GroupComparisonTable groups={NINE} rows={[row(NINE, {})]} sigLevels={SIG} basis={ONE} />)
     const subHeaders = [...container.querySelectorAll('thead tr:nth-child(2) th')].map(th => th.textContent)
     expect(subHeaders.slice(0, 3)).toEqual(['F/t', 'p', 'ω²'])
     const colgroups = [...container.querySelectorAll('thead tr:first-child th[scope="colgroup"]')].map(th => th.textContent)
@@ -59,7 +61,7 @@ describe('#1768 — the test result is the first thing after the variable', () =
   })
 
   it('🔴 the test\'s name heads the table, not the footer', () => {
-    const { container } = render(<GroupComparisonTable groups={NINE} rows={[row(NINE, {})]} sigLevels={SIG} />)
+    const { container } = render(<GroupComparisonTable groups={NINE} rows={[row(NINE, {})]} sigLevels={SIG} basis={ONE} />)
     const name = screen.getByTestId('comparison-test-name')
     expect(name).toHaveTextContent('One-way ANOVA')
     // above the table in document order
@@ -76,7 +78,7 @@ describe('#1768 — the test result is the first thing after the variable', () =
         groups={groups}
         rows={[row(groups, { test_type: 'independent_t_test', statistic: 3.85, df: 13.8, df2: null,
           effect_size: 1.89, effect_size_type: 'cohens_d', omega_squared: null, omega_squared_label: null })]}
-        sigLevels={SIG}
+        sigLevels={SIG} basis={ONE}
       />,
     )
     const colgroups = [...container.querySelectorAll('thead tr:first-child th[scope="colgroup"]')].map(th => th.textContent)

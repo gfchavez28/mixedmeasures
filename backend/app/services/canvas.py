@@ -12,6 +12,7 @@ from ..models.canvas import (
     Canvas, CanvasTheme, CanvasThemeRelationship,
     CanvasPendingItem, CanvasSnapshot,
 )
+from . import kept_names
 from .joint_display_node import (
     JOINT_DISPLAY_NODE,
     display_of,
@@ -39,6 +40,16 @@ EMBED_TYPE_MAP: dict[str, tuple[str, str]] = {
     "chart-embed": ("material", "materialId"),
     "memo-embed": ("memo", "memoId"),
 }
+
+#: 🔴 #2068 — a chart embed's figure baseline (#808): the fingerprint of the numbers it last
+#: drew, their headline and the date. The fingerprint is a one-way hash over rows keyed by
+#: DATABASE ids (`components/canvas/figure-baseline.ts`), so it means nothing once those ids
+#: change, and an import cannot rewrite it as it rewrites an id: it REMOVES these
+#: (`project_portability._remap_canvas_content`). `duplicate_canvas` and a snapshot restore
+#: keep them — same project, same ids. ⚠️ `figureEpoch` is NOT one of them: it says which
+#: update the embed was placed under, no id is in it, and without it the copy would lose the
+#: *"An update changed how…"* notice its original shows.
+CHART_BASELINE_ATTRS: tuple[str, ...] = ("figureHash", "figureHeadline", "figureStampedAt")
 
 
 def walk_tiptap_nodes(doc: dict | None, node_types: set[str],
@@ -151,6 +162,9 @@ def update_theme_content(db: Session, theme: CanvasTheme,
                          content_json: dict | None) -> CanvasTheme:
     """Save Tiptap JSON to a theme, rebuilding searchable_text and
     referenced_source_ids from the document."""
+    # #2128: a quote's source line is the server's to say, never the page's.
+    from .canvas_quote_sources import settle_section
+    settle_section(db, theme, content_json)
     theme.content = json.dumps(content_json) if content_json else None
     theme.searchable_text = extract_theme_searchable_text(content_json)
     refs = extract_referenced_source_ids(content_json)
@@ -257,6 +271,7 @@ def update_canvas(db: Session, canvas: Canvas, name: str | None = None,
                   display_order: int | None = None,
                   introduction: str | None = None,
                   is_archived: bool | None = None) -> Canvas:
+    was = canvas.name
     if name is not None:
         canvas.name = name
     if display_order is not None:
@@ -266,6 +281,7 @@ def update_canvas(db: Session, canvas: Canvas, name: str | None = None,
     if is_archived is not None:
         canvas.is_archived = is_archived
     db.flush()
+    kept_names.follow_rename(db, canvas.project_id, canvas, was)
     return canvas
 
 

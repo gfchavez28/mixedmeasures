@@ -2,6 +2,7 @@ import * as React from "react"
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu"
 import { Check, ChevronRight, Circle } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { overlayKeyDown } from "@/lib/keyboard-scope"
 
 const ContextMenu = ContextMenuPrimitive.Root
 const ContextMenuTrigger = ContextMenuPrimitive.Trigger
@@ -44,7 +45,8 @@ function ContextMenuSubContent({
     <ContextMenuPrimitive.SubContent
       ref={ref}
       className={cn(
-        "z-50 min-w-[8rem] overflow-hidden rounded-md border bg-popover text-popover-foreground p-1 shadow-md animate-in fade-in-80 slide-in-from-left-1",
+        // #2234: as DropdownMenuContent's.
+        "z-50 min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overflow-x-hidden rounded-md border bg-popover text-popover-foreground p-1 shadow-md animate-in fade-in-80 slide-in-from-left-1",
         className
       )}
       {...props}
@@ -55,6 +57,7 @@ function ContextMenuSubContent({
 function ContextMenuContent({
   className,
   ref,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   return (
@@ -62,10 +65,13 @@ function ContextMenuContent({
       <ContextMenuPrimitive.Content
         ref={ref}
         className={cn(
-          "z-50 min-w-[8rem] overflow-hidden rounded-md border bg-popover text-popover-foreground p-1 shadow-md animate-in fade-in-80",
+          // #2234: as DropdownMenuContent's.
+          "z-50 min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overflow-x-hidden rounded-md border bg-popover text-popover-foreground p-1 shadow-md animate-in fade-in-80",
           className
         )}
         {...props}
+        // #2016: a bare key pressed in a menu is not one for the page behind it.
+        onKeyDown={overlayKeyDown(onKeyDown)}
       />
     </ContextMenuPrimitive.Portal>
   )

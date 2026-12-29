@@ -3,7 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Search, Plus, Link2, Link2Off, Paperclip, X, Archive } from 'lucide-react'
 import { memoPreview } from '@/lib/memo-preview'
 import { toast } from 'sonner'
-import { notesApi, type Note } from '@/lib/api'
+import { notesApi, type ListedNote, type Note } from '@/lib/api'
+import { placeOfNote } from '@/lib/note-passage-hidden'
 import { useListLoad } from '@/hooks/useListLoad'
 import { LoadState } from '@/components/LoadStatus'
 import { Button } from '@/components/ui/button'
@@ -228,11 +229,10 @@ const NotesPanel = forwardRef<NotesPanelHandle, NotesPanelProps>(function NotesP
     }
   }, [associatingNoteId, selectedSegmentId, updateNoteMutation])
 
-  const handleNoteClick = useCallback((note: Note) => {
-    if (note.segment_id) {
-      // Jump to the associated segment
-      onJumpToSegment(note.segment_id)
-    }
+  const handleNoteClick = useCallback((note: ListedNote) => {
+    // Jump to the segment that says its words
+    const place = placeOfNote(note)
+    if (place) onJumpToSegment(place)
   }, [onJumpToSegment])
 
   const handleDisassociate = useCallback((noteId: number) => {
@@ -331,8 +331,7 @@ const NotesPanel = forwardRef<NotesPanelHandle, NotesPanelProps>(function NotesP
           setAssociatingNoteId(null)
           setTimeout(() => inputRef.current?.focus(), 0)
         } else if (note.segment_id) {
-          // Jump to segment
-          onJumpToSegment(note.segment_id)
+          handleNoteClick(note)
         } else {
           // Enter association mode
           setAssociatingNoteId(note.id)
@@ -344,7 +343,7 @@ const NotesPanel = forwardRef<NotesPanelHandle, NotesPanelProps>(function NotesP
         setTimeout(() => inputRef.current?.focus(), 0)
       }
     }
-  }, [isFocused, filteredNotes, focusedIndex, associatingNoteId, selectedSegmentId, updateNoteMutation, onJumpToSegment, onNavigateToTranscript, onNavigateToPrevPanel, onNavigateToNextPanel])
+  }, [isFocused, filteredNotes, focusedIndex, associatingNoteId, selectedSegmentId, updateNoteMutation, handleNoteClick, onNavigateToTranscript, onNavigateToPrevPanel, onNavigateToNextPanel])
 
   const handleInputKeyDown = useCallback((e: React.KeyboardEvent) => {
     if ((e.key === 'Tab' || e.key === 'Enter') && newNoteContent.trim()) {

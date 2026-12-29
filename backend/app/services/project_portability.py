@@ -51,7 +51,11 @@ from .import_vocabulary import (
     refuse_unknown_values_in_file,
 )
 from .dataset_rows import materialise_manual_cells  # #897
+from .code_variables import remap_settings  # row 62
+from .codes_merged_here import MergedHere, follow as follow_codes_merged_here  # #2176
+from .combined_speakers import delete_unused_combined_speakers  # #2057
 from .id_set import in_id_set  # #994
+from .managed_spec import CODELESS_SPEC_KINDS  # row 62
 from .participant_dataset import MANAGED_COLUMN_SOURCE, clear_tool_column_rules  # #921, #1799
 from .participant_scores import (  # #922; the unarchive mark, Batch 6
     build_managed_spec, mark_participant_scores_stale, parse_managed_spec,
@@ -64,6 +68,9 @@ from .safety_copies import (  # #919, #977
 from .staleness import mark_metrics_stale  # #1168 door 5
 from .text_offsets import has_astral, utf16_to_codepoint
 from .text_similarity import similarity_ratio
+from . import kept_names  # #2183, #2185
+from .canvas_quote_sources import settle_chart_names, settle_imported  # #2248, #2128
+from .windows_text_repair import MAX_TEXT_ORIGINAL_BYTES, TEXT_FORMAT, repair_project_file  # #2104
 from .media_duration import MAX_MEDIA_OFFSET_SECONDS, sane_duration
 from .note_numbering import renumber_imported_notes
 from .project_deletion import delete_project_tree  # #1035
@@ -80,6 +87,7 @@ from ..models import (
     CodeCategory,
     CodeEquivalenceGroup,
     CodeSet,
+    CodingMark,
     TextCodingConfig,
     ComputedResult,
     Conversation,
@@ -107,21 +115,25 @@ from ..models import (
     Speaker,
     StatisticalTest,
 )
-from ..models.audit import AuditEntry
+from ..models.dataset import TEXT_CODEABLE_TYPES
+from ..models.memo import PARTICIPANT_MEMO
 from ..models.user import User
 from ..auth import (
     CODER_TYPE_CONSENSUS, CODER_TYPE_MACHINE, SYSTEM_CODER_TYPES, normalize_coder_type,
     unique_username,
 )
+from . import coding_marks as coding_mark_rules  # #1629
 from . import machine_coder
 from . import material_config
 from ..config import get_backup_dir
+from ..services.audit import move_project_audit
 from ..services.backup import APP_VERSION, STAGING_SUFFIX, _version_tuple
 from ..services.computed_columns import (  # #1368 D4
     QUOTED_ANSWER_RULE_VERSION, compares_a_quoted_answer,
 )
 from ..services.coding_layers import CONSENSUS_ORIGIN, code_usage_count_expr, non_consensus_filter
 from ..services.canvas import (
+    CHART_BASELINE_ATTRS,
     EMBED_NODE_TYPES,
     EMBED_TYPE_MAP,
     extract_referenced_source_ids,
@@ -229,7 +241,18 @@ logger = logging.getLogger(__name__)
 # silent-loss case. The release that ships the node also carries an Alembic revision
 # (`e7b3c5a9d2f4`), so a reinstalled older app refuses the DATABASE too (#1476).
 # Any other format change in that release rides v8.
-CURRENT_FORMAT_VERSION = 8
+#
+# v9 = CODES AS PARTICIPANT VARIABLES (ROADMAP row 62, D412) — `coding_marks`, a coder's
+# "I have finished coding this source" with the codes it covers (#1629), and the participant
+# table's code columns whose values rest on it.
+# 🔴 A REFUSAL GATE, and the columns are the reason (measured 2026-12-15 on a v8 build): it
+# does not know their `managed_spec` kinds, so it keeps the column with the SOURCE project's
+# code id in it — another code's, here — and its cells, which nothing there can refresh; and
+# it drops the marks, the only thing that says which people the cells are true of. All of it
+# without a word. The release that ships v9 carries an Alembic revision too
+# (`c7e2a94d5f16`), so a reinstalled older app refuses the DATABASE (#1476).
+# Any other format change in that release rides v9.
+CURRENT_FORMAT_VERSION = 9
 MAX_UPLOAD_SIZE = 500 * 1024 * 1024  # 500 MB
 
 #: #1321 — every value `import_project` acts on. The mode decides whether the file's
@@ -1143,7 +1166,7 @@ def export_project(
         for m in [
             Project, Participant, Speaker, Conversation, Document, Observation,
             SegmentGroup, Segment, CodeCategory, Code, CodeEquivalenceGroup,
-            CodeSet,
+            CodeSet, CodingMark,
             CodeApplication,
             Note, Memo, Excerpt, Dataset, DatasetColumn, DatasetRow,
             DatasetValue, RecodeDefinition, EquivalenceGroup,
@@ -1235,6 +1258,12 @@ def export_project(
     code_sets_rows = db.query(CodeSet).filter(
         CodeSet.project_id == project_id
     ).all()
+
+    # #1629 — who has finished coding what. Every coder's, whoever exports: a blind coder's
+    # file is the merge's transport, as their colleagues' codings in it are.
+    coding_marks = db.query(CodingMark).filter(
+        CodingMark.project_id == project_id
+    ).order_by(CodingMark.id).all()
 
     # CodeApplications: via segments or dataset values
     datasets = db.query(Dataset).filter(
@@ -1373,14 +1402,9 @@ def export_project(
     else:
         apps_per_coder, apps_per_code = {}, {}
 
-    # Coders referenced by this project's code applications (Track J · J1).
-    # ⚠️ Derived by QUERY now, not by walking the materialised list — that walk is what
-    # forced the applications to be materialised at all. Same predicate, so the roster
-    # cannot drift from the applications it is derived from. Since #860 it is the KEY SET
-    # of the tally above rather than a second DISTINCT over the same rows: one query
-    # fewer, and the roster and its counts can no longer disagree.
-    coder_ids = set(apps_per_coder)
-    coders = db.query(User).filter(User.id.in_(coder_ids)).all() if coder_ids else []
+    # The file's people are decided below, once the materials and the Canvas are read
+    # (`_people_the_file_names`, #2017 / #2037): every person the file NAMES, not only those
+    # who coded.
 
     # Note has no project_id either — same rule as segments: every Note parent
     # needs a branch or those notes silently never leave the project.
@@ -1489,6 +1513,27 @@ def export_project(
     ).all() if canvas_ids else []
     canvas_theme_ids = [t.id for t in canvas_themes]
 
+    # #2017 / #2037 — the file's people: everyone it NAMES, each with why (`named_by`). It
+    # was the owners of the codings alone (Track J · J1; since #860 the KEY SET of the tally
+    # above, so the list and its counts cannot disagree — still true: a person named only
+    # elsewhere counts 0), so a mark, a chart's coder filter, a joint display's author or
+    # drift stamp, or the code variables' chosen coder lost its person whenever that person
+    # had coded nothing.
+    named_by = _people_the_file_names(
+        apps_per_coder, coding_marks, materials_list, canvas_themes, datasets)
+    coders = [
+        c for c in (
+            db.query(User).filter(User.id.in_(sorted(named_by))).all() if named_by else []
+        )
+        # 🔴 A system coder travels only as the owner of codings ("Unattributed" does): a
+        # consensus id that a chart names would make the file refuse itself (#1039 d), so it
+        # stays dropped at the import, as before.
+        if NAMED_BY_CODINGS in named_by[c.id] or c.coder_type not in SYSTEM_CODER_TYPES
+    ]
+    marks_per_coder: dict[int, int] = {}
+    for mark in coding_marks:
+        marks_per_coder[mark.user_id] = marks_per_coder.get(mark.user_id, 0) + 1
+
     canvas_theme_relationships = db.query(CanvasThemeRelationship).filter(
         CanvasThemeRelationship.canvas_id.in_(canvas_ids)
     ).all() if canvas_ids else []
@@ -1519,6 +1564,10 @@ def export_project(
     serialized_code_categories = _serialize_all(code_categories, cols[CodeCategory])
     serialized_codes = _serialize_all(codes, cols[Code])
     serialized_coders = _serialize_all(coders, cols[User])
+    for item in serialized_coders:
+        # Not a `User` column: why this person is in the file. The import keeps only the
+        # portable fields (`_portable_coder_item`); a merge reads it (`merge_takes_coder`).
+        item[NAMED_BY_KEY] = sorted(named_by[item["_original_id"]])
 
     project_data = {
         "project": _serialize_row(project, cols[Project]),
@@ -1534,6 +1583,7 @@ def export_project(
         "code_equivalence_groups": _serialize_all(code_equivalence_groups, cols[CodeEquivalenceGroup]),
         "code_sets": _serialize_all(code_sets_rows, cols[CodeSet]),
         "coders": serialized_coders,
+        "coding_marks": _serialize_all(coding_marks, cols[CodingMark]),
         "code_applications": code_applications,  # _StreamedEntity (#958)
         "notes": _serialize_all(notes, cols[Note]),
         "memos": _serialize_all(memos, cols[Memo]),
@@ -1611,7 +1661,7 @@ def export_project(
 
     merge_preview = _merge_preview_block(
         serialized_coders, serialized_codes, serialized_code_categories,
-        apps_per_coder, apps_per_code,
+        apps_per_coder, apps_per_code, marks_per_coder,
     )
 
     # ── Write ZIP ───────────────────────────────────────────────────
@@ -1819,13 +1869,64 @@ MERGE_BLANKED_KEYS: tuple[str, ...] = (
 )
 MERGE_NULLED_KEYS: tuple[str, ...] = ("text_coding_config", "quote_board_config")
 
+#: #2017 / #2037 — why a person is in a project file (each person's `named_by` there): every
+#: place a file holds a `users.id`. `test_people_in_a_project_file_2017.py` holds this list to
+#: the foreign keys and the coder key spaces, so a new place fails until it is here.
+NAMED_BY_KEY = "named_by"
+NAMED_BY_CODINGS = "codings"            # code_applications.user_id
+NAMED_BY_MARKS = "marks"                # coding_marks.user_id
+NAMED_BY_CHARTS = "charts"              # a material's chart settings: `coder_ids`
+NAMED_BY_CANVAS = "canvas"              # a Canvas section: a chart's own copy of its settings,
+#                                         a joint display's author and drift stamp
+NAMED_BY_PARTICIPANT_TABLE = "participant_table"  # the code variables' chosen coder
+NAMED_BY_REASONS: frozenset[str] = frozenset({
+    NAMED_BY_CODINGS, NAMED_BY_MARKS, NAMED_BY_CHARTS, NAMED_BY_CANVAS,
+    NAMED_BY_PARTICIPANT_TABLE,
+})
+#: A merge brings in codings and marks; it blanks the materials and the Canvas
+#: (`MERGE_BLANKED_KEYS`) and keeps the target's participant table as it is.
+MERGE_NAMED_BY: frozenset[str] = frozenset({NAMED_BY_CODINGS, NAMED_BY_MARKS})
 
-def blank_for_merge(data: dict) -> None:
-    """Empty, in place, the sections a merge does not import (their loops become no-ops)."""
+
+_LEFT_OUT_PERSON_REFUSAL = (
+    "This file lists a person as named only by its charts or its Canvas, yet it holds their "
+    "codings or marks, which no export does, so the file has been edited by hand. Export "
+    "the project again."
+)
+
+
+def merge_takes_coder(item: dict) -> bool:
+    """Whether a merge takes this person of the file (#2017 / #2037): only someone named by
+    what a merge brings in. One named only by a chart, a display or the participant table
+    would be listed on the confirm step and created here with nothing of theirs arriving —
+    and a person created can turn the install's blind mode on (`useBlindMode`).
+
+    A file without `named_by` (v≤8, or a v9 build before #2017) listed only people who
+    coded, so each is taken, as before."""
+    named = item.get(NAMED_BY_KEY)
+    if not isinstance(named, list):
+        return True
+    return any(reason in MERGE_NAMED_BY for reason in named)
+
+
+def blank_for_merge(data: dict) -> frozenset:
+    """Empty, in place, the sections a merge does not import (their loops become no-ops),
+    and leave out the people it does not take (`merge_takes_coder`) — so the pre-flight,
+    the name reservations and the coder loop all read the one list. Returns the ids of the
+    people left out, for the import's hand-edit refusals."""
     for key in MERGE_BLANKED_KEYS:
         data[key] = []
     for key in MERGE_NULLED_KEYS:
         data[key] = None
+    coders = data.get("coders")
+    if not isinstance(coders, list):
+        return frozenset()
+    left_out = frozenset(
+        c.get("_original_id") for c in coders
+        if isinstance(c, dict) and not merge_takes_coder(c)
+    )
+    data["coders"] = [c for c in coders if not (isinstance(c, dict) and not merge_takes_coder(c))]
+    return left_out
 
 
 def read_project_json(file_path: Path) -> dict:
@@ -1886,6 +1987,7 @@ MEMO_ENTITY_REMAP = {
     "dataset_row": "dataset_rows",
     "dataset_column": "dataset_columns",
     "canvas": "canvases",
+    PARTICIPANT_MEMO: "participants",
 }
 
 # A saved chart's settings name rows by id. WHICH keys, and of what kind, is
@@ -2008,11 +2110,12 @@ def _remap_material_config(config_json: str | None, remap: dict) -> str | None:
     - 🔴 **`coder_ids` are INSTALL-global `users.id`s** (#1027's class through a
       JSON config — every chart saved while blind carries one, #683). An id that
       does not remap names SOMEONE ELSE on this install, so it is DROPPED, never
-      kept: the file's roster is every coder with a coding in the project, so an
-      unresolved id is a coder with none, and dropping it changes what the chart
-      shows only when every coder it named is dropped — a chart that showed no
+      kept. Since #2037 the file names every person a chart names
+      (`_people_the_file_names`, which runs THIS walker), so an unresolved id is a
+      system coder or one from a file written before: dropping it changes what the
+      chart shows only when every coder it named is dropped — a chart that showed no
       coding at all, which then shows every coder's. Logged, and stated in
-      `backend-invariants.md` §6 as the residual.
+      `backend-invariants-portability.md` §6 as the residual of older files.
     - 🔴 **`custom_order` holds whatever the chart's axis holds** — METRIC ids on a
       quantitative chart, code ids or CATEGORY ids on a qualitative one — so its
       table is decided per config (`material_config.order_kind`). The old map sent
@@ -2115,8 +2218,17 @@ def _remap_canvas_content(content_json: str | None, remap: dict) -> tuple[str | 
         every canvas chart in an imported or duplicated project asking for the
         SOURCE project's codes, sources and variables. An excerpt embed's
         `conversationId` / `observationId` is its "open the source" link.
+
+        🔴 #2068 — a chart embed's figure baseline is REMOVED, not remapped: it is a
+        hash over the source project's ids (`CHART_BASELINE_ATTRS`), so carried over it
+        said "The figures have changed" on 21 of the 26 charts of an unchanged copy. The
+        copy takes its own the first time each chart is drawn. ⚠️ The cost, accepted: a
+        chart whose figures really had moved in the original, and nobody had marked it
+        reviewed, says nothing in the copy.
         """
         if node_type == "chart-embed":
+            for key in CHART_BASELINE_ATTRS:
+                attrs.pop(key, None)
             config = attrs.get("config")
             if isinstance(config, str):
                 attrs["config"] = _remap_material_config(config, remap)
@@ -2168,6 +2280,73 @@ def _remap_canvas_content(content_json: str | None, remap: dict) -> tuple[str | 
 
     refs = extract_referenced_source_ids(content)
     return json.dumps(content), (json.dumps(refs) if refs else None)
+
+
+class _AskedOf:
+    """One table of `_CoderLookups`: answers every id with itself, writing down the coders'."""
+
+    def __init__(self, sink: set | None) -> None:
+        self._sink = sink
+
+    def get(self, old, default=None):
+        if self._sink is not None and isinstance(old, int) and not isinstance(old, bool):
+            self._sink.add(old)
+        return old
+
+    __getitem__ = get
+
+
+class _CoderLookups:
+    """Stands in for the import's ``remap`` (#2017 / #2037): every lookup is answered with
+    the id it asked for, and each `coders` id asked for is written down (``ids``).
+
+    🔴 The export runs the IMPORT's own walkers with it (`_remap_material_config`,
+    `_remap_canvas_content` → `joint_display_node.remap_display`, `remap_settings`), so the
+    people a file carries for its JSON are, by construction, the ones the import will look
+    up — a coder key added to any of them later is carried without anyone listing it. Every
+    lookup "succeeds", so a walker takes the branch it takes for a resolved id; what it
+    builds is thrown away."""
+
+    def __init__(self) -> None:
+        self.ids: set[int] = set()
+
+    def get(self, table, default=None) -> _AskedOf:
+        return _AskedOf(self.ids if table == "coders" else None)
+
+    __getitem__ = get
+
+
+def _people_the_file_names(
+    apps_per_coder: dict[int, int],
+    coding_marks: list,
+    materials: list,
+    canvas_themes: list,
+    datasets: list,
+) -> dict[int, set[str]]:
+    """Every person a project file names, each with why (#2017 / #2037): `users.id` → the
+    `NAMED_BY_*` reasons. The import resolves each through the file's list of people, so a
+    person left off it is lost: a mark dropped, a chart's coder filter emptied (and a chart
+    that showed no coding then shows everyone's), a display's author nulled, its drift stamp
+    unscoped, the code variables' chosen coder forgotten."""
+    named: dict[int, set[str]] = {}
+
+    def add(ids, reason: str) -> None:
+        for uid in ids:
+            if uid is not None:
+                named.setdefault(uid, set()).add(reason)
+
+    add(apps_per_coder, NAMED_BY_CODINGS)
+    add((m.user_id for m in coding_marks), NAMED_BY_MARKS)
+    for reason, walk in (
+        (NAMED_BY_CHARTS, lambda r: [_remap_material_config(m.config, r) for m in materials]),
+        (NAMED_BY_CANVAS, lambda r: [_remap_canvas_content(t.content, r) for t in canvas_themes]),
+        (NAMED_BY_PARTICIPANT_TABLE,
+         lambda r: [remap_settings(d.managed_settings, r) for d in datasets if d.managed_settings]),
+    ):
+        lookups = _CoderLookups()
+        walk(lookups)
+        add(lookups.ids, reason)
+    return named
 
 
 def _remap_json_id_array(
@@ -2296,7 +2475,9 @@ def _remap_managed_spec(
     if not raw:
         return raw, True
     spec = parse_managed_spec(raw)
-    if spec is None:
+    if spec is None or spec["kind"] in CODELESS_SPEC_KINDS:
+        # *Fully coded* names no code, so there is nothing to resolve. If every code column
+        # beside it stayed behind, the next refresh reaps it.
         return raw, True
     new_code_id = remap.get("codes", {}).get(spec["code_id"])
     if new_code_id is None:
@@ -2846,6 +3027,7 @@ def _merge_preview_block(
     code_categories: list[dict],
     apps_per_coder: dict[int, int],
     apps_per_code: dict[int, int],
+    marks_per_coder: dict[int, int],
 ) -> dict:
     """The two merge previews' inputs, projected from the exported dicts.
 
@@ -2871,6 +3053,13 @@ def _merge_preview_block(
                 "coder_type": c.get("coder_type"),
                 "archived": bool(c.get("archived", False)),
                 "app_count": apps_per_coder.get(c["_original_id"], 0),
+                # #2017 — a person can bring marks and no coding: the confirm step says so.
+                "mark_count": marks_per_coder.get(c["_original_id"], 0),
+                # #2017 / #2037 — why they are in the file, so the preview lists the people
+                # the merge takes (`merge_takes_coder`), as the import does. Copied as it
+                # stands: absent in an older block, and the predicate reads absent as
+                # "coded", which every person in an older file did.
+                **({NAMED_BY_KEY: c[NAMED_BY_KEY]} if NAMED_BY_KEY in c else {}),
                 # #1034 — the configuration is a machine coder's IDENTITY, so the
                 # preview needs it to say which local coder the file's may land on.
                 # The stored column, RAW: `machine_coder.parse_stored_provenance` is
@@ -2957,12 +3146,19 @@ def _merge_preview_inputs(zf: zipfile.ZipFile) -> dict:
         cid = app.get("code_id")
         if cid is not None:
             apps_per_code[cid] = apps_per_code.get(cid, 0) + 1
+    # #2017 — marks are inline in `project.json` (absent before v9: no marks).
+    marks_per_coder: dict[int, int] = {}
+    for mark in data.get("coding_marks", []):
+        uid = mark.get("user_id") if isinstance(mark, dict) else None
+        if uid is not None:
+            marks_per_coder[uid] = marks_per_coder.get(uid, 0) + 1
     return _merge_preview_block(
         data.get("coders", []),
         data.get("codes", []),
         data.get("code_categories", []),
         apps_per_coder,
         apps_per_code,
+        marks_per_coder,
     )
 
 
@@ -3009,7 +3205,7 @@ def _file_coder_names(db: Session, coders) -> frozenset[str]:
     )
 
 
-def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
+def _coder_preview(db: Session, file_path: Path, *, merge: bool) -> list[dict]:
     """Track J · J3-2 (D8): read-only preview of an incoming merge file's coders, each
     with its local match candidate + application counts, so the confirm UI can
     map/override before committing. #1352: the candidate is the SAME coder by identity
@@ -3044,8 +3240,12 @@ def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
     previews: list[dict] = []
     # #1071 — the import reserves every file coder's name before suffixing any; the
     # preview must too, or `new_username` names a coder the import does not create.
-    file_coder_names = _file_coder_names(db, inputs["coders"])
-    for c in inputs["coders"]:
+    # #2017 / #2037 — a merge takes only the people named by what it brings in
+    # (`merge_takes_coder`), the list `blank_for_merge` leaves the import; a coding copy
+    # takes everyone the file names.
+    people = [c for c in inputs["coders"] if not merge or merge_takes_coder(c)]
+    file_coder_names = _file_coder_names(db, people)
+    for c in people:
         if c.get("coder_type") in SYSTEM_CODER_TYPES:
             continue
         name = c.get("username")
@@ -3104,6 +3304,10 @@ def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
             "coder_type": normalize_coder_type(c.get("coder_type")),
             "archived": bool(c.get("archived", False)),
             "file_app_count": c["app_count"],
+            # #2017 — the "fully coded" marks they bring, said beside their codings: a
+            # person can bring marks and no coding. A block written before #2017 has no
+            # count, and its people all coded, so 0 says nothing more than it did.
+            "file_mark_count": c.get("mark_count", 0),
             "local_match": local_match,
             "name_in_use": name_in_use,
             "match_options": match_options,
@@ -3118,6 +3322,18 @@ def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
             ),
         })
     return previews
+
+
+def build_merge_coder_preview(db: Session, file_path: Path) -> list[dict]:
+    """The merge's confirm step: the people a MERGE takes (`merge_takes_coder`) —
+    validate's `merge_coders`. `_coder_preview` holds the rules."""
+    return _coder_preview(db, file_path, merge=True)
+
+
+def build_file_coder_preview(db: Session, file_path: Path) -> list[dict]:
+    """A coding copy's *which of these people is you?*: everyone the file names —
+    validate's `file_coders` (#1321). `_coder_preview` holds the rules."""
+    return _coder_preview(db, file_path, merge=False)
 
 
 # Reconcile triage: how many ranked local candidates to surface per divergent code,
@@ -3628,6 +3844,15 @@ def _read_entity_members_through(zf: zipfile.ZipFile, file_version: int) -> None
             raise ValueError(_damaged_archive_message(member)) from e
 
 
+def _original_text_file(zf: zipfile.ZipFile, document_id: int) -> bytes | None:
+    """#2104: a text document's own file, as the archive holds it; None when it cannot say."""
+    try:
+        return read_entry_bounded(
+            zf, f"documents/{document_id}/original.{TEXT_FORMAT}", limit=MAX_TEXT_ORIGINAL_BYTES)
+    except (KeyError, ValueError, *_DAMAGED_MEMBER_ERRORS):
+        return None
+
+
 def _stage_archive_files(
     db: Session, zf: zipfile.ZipFile, data: dict, files: _StagedImportFiles,
     import_mode: str, target_project_id: int | None,
@@ -3732,8 +3957,42 @@ def _mark_quoted_answer_columns_stale(
         )
 
 
+def _merge_moves_participant_table(
+    db: Session, inserted_ids: dict[str, set[int]], *, codings_arrived: bool,
+    codes_regrouped: bool, value_columns: set[int],
+) -> bool:
+    """#2165 — did this merge bring anything a person's score or code variable is worked out
+    from? The doors' question (D408, `code-variables.md` §6), asked of what the merge WROTE
+    (#714), so a merge that brought nothing puts no warning on a table it cannot have moved
+    (#1149). Marks are `coding_marks.import_marks`' to answer, and an unarchived coder's codings
+    are marked where they are unarchived.
+
+    ``codes_regrouped``: a file code collapsed onto, or linked with, one of ours. A "fully coded"
+    mark then no longer covers it, though not one coding came.
+    """
+    if codings_arrived or codes_regrouped or inserted_ids.get("participants"):
+        return True
+    if turns := inserted_ids.get("segments"):
+        # Somebody's words. A clip is nobody's, and so is a document linked to nobody.
+        if db.query(Segment.id).outerjoin(Document, Segment.document_id == Document.id).filter(
+            in_id_set(Segment.id, turns),
+            sa_or(Segment.conversation_id.isnot(None), Document.participant_id.isnot(None)),
+        ).first() is not None:
+            return True
+    if value_columns and db.query(DatasetColumn.id).filter(
+        in_id_set(DatasetColumn.id, value_columns),
+        DatasetColumn.column_type.in_(tuple(TEXT_CODEABLE_TYPES)),
+    ).first() is not None:
+        return True
+    # Their whole table, into a project that had none: worked out from their copy alone.
+    return bool(inserted_ids.get("datasets")) and db.query(Dataset.id).filter(
+        in_id_set(Dataset.id, inserted_ids["datasets"]), Dataset.managed_kind.isnot(None),
+    ).first() is not None
+
+
 def _preflight_import_refusals(
     db: Session, data: dict, coder_mapping: dict | None, *, import_mode: str,
+    left_out_coder_ids: frozenset,
 ) -> None:
     """Every refusal an import can make from the FILE and the caller's coder decisions —
     raised BEFORE anything is written (#1150 a).
@@ -3769,6 +4028,14 @@ def _preflight_import_refusals(
     # otherwise mint one on an install that has none, which
     # `get_or_create_consensus_user` would then adopt as THE layer, or name-match the
     # real one and write the file's codings into it.
+    # #2017 / #2037: a merge left out the people named only by what it does not bring in
+    # (`merge_takes_coder`). The export names everyone who made a mark, so a mark of one of
+    # them is a hand edit — and it would be dropped without a word.
+    if left_out_coder_ids:
+        for mark in data.get("coding_marks", []):
+            if isinstance(mark, dict) and mark.get("user_id") in left_out_coder_ids:
+                raise ValueError(_LEFT_OUT_PERSON_REFUSAL)
+
     # ⚠️ ONLY consensus: an `unattributed` coder is exported legitimately (every owner of
     # a non-consensus application travels), and mapping this one to a person instead
     # would make a forged layer a voter.
@@ -4036,11 +4303,17 @@ def import_project(
             # merged — blank those sections so their import loops are no-ops (no per-loop
             # guards). DatasetValue + CodeApplication are handled specially below
             # (transitive-match / dedup); equivalence-group reconciliation is J3-2b.
-            blank_for_merge(data)
+            # #2017 / #2037: and the people it does not take, named only by those sections.
+            left_out_coder_ids = blank_for_merge(data)
+        else:
+            left_out_coder_ids = frozenset()
 
         # #1150 (a): every refusal the file or the coder decisions can earn, BEFORE the
         # mode branch below writes the safety copy (merge, overwrite) or anything else.
-        _preflight_import_refusals(db, data, coder_mapping, import_mode=import_mode)
+        _preflight_import_refusals(
+            db, data, coder_mapping, import_mode=import_mode,
+            left_out_coder_ids=left_out_coder_ids,
+        )
 
         # #1190 — what a withdrawal removed, by this install AND by whoever made the
         # file, under the FILE's identity. Consulted in EVERY mode: an old copy brings
@@ -4088,6 +4361,9 @@ def import_project(
         # before the first database write (the copy is outside SQLite's write lock). The
         # final paths are touched only when the session commits.
         _read_entity_members_through(zf, file_version)
+        # #2104: an older copy's Windows text documents are repaired here, in the parsed file:
+        # before `_assert_merge_compatible` compares its words with this project's.
+        repair_project_file(data, lambda doc_id: _original_text_file(zf, doc_id))
         _stage_archive_files(db, zf, data, staged_files, import_mode, target_project_id)
 
         remap: dict[str, dict[int, int]] = {
@@ -4265,9 +4541,7 @@ def import_project(
                 # #1230: an overwrite REPLACES this project (its identity is kept), so its
                 # history follows it to the new id. Left on the old one, the entries would
                 # reach whichever project is next given that id. Rolls back with the import.
-                db.query(AuditEntry).filter(
-                    AuditEntry.project_id == target_project_id
-                ).update({AuditEntry.project_id: pid}, synchronize_session=False)
+                move_project_audit(db, target_project_id, pid)
 
         # ── a2. Coders (Track J · J1/J3-2): map each incoming coder to a local roster
         #     coder so the code_applications user_id remap below preserves attribution.
@@ -4497,6 +4771,9 @@ def import_project(
             _add(Document, item, {
                 "project_id": pid,
                 "participant_id": _remap_id(remap, "participants", item.get("participant_id")),
+                # #2185: a file from before holds the name the original came with.
+                "source_filename": kept_names.file_name_of(
+                    item.get("name"), item.get("source_format")),
             }, "documents")
 
         # ── e2. Observations (the third Segment parent) ────────────
@@ -4615,6 +4892,7 @@ def import_project(
         #              ix_codes_project_numeric, untested in frozen merge), link → queue a
         #              CodeEquivalenceGroup so both resolve to one effective code.
         merge_link_requests: list[tuple[int, int, str | None]] = []  # (new_id, target_id, label)
+        collapsed_onto: set[int] = set()  # local codes a file code became (#1629's marks)
         local_code_uuids_for_merge: set = set()
         merge_next_numeric = [0]
         if import_mode == "merge":
@@ -4637,6 +4915,7 @@ def import_project(
                     action = decision.get("action")
                     if action == "collapse":
                         remap["codes"][item["_original_id"]] = decision["target_code_id"]
+                        collapsed_onto.add(decision["target_code_id"])
                         if report is not None:
                             report["codes_collapsed"] += 1
                         continue
@@ -4672,6 +4951,12 @@ def import_project(
                 # answers None there, which is the intended result.
                 "code_set_id": _remap_id(remap, "code_sets", item.get("code_set_id")),
             }, "codes")
+
+        # #2176: a code merged into another here takes an older copy's codings there too. Before
+        # anything below reads `remap["codes"]`.
+        merged_here = MergedHere()
+        if import_mode == "merge":
+            merged_here = follow_codes_merged_here(db, pid, data.get("codes", []), remap["codes"])
 
         # ── j–k. Datasets & EquivalenceGroups ─────────────────────
         #
@@ -4723,6 +5008,11 @@ def import_project(
                 # coder would not travel. With no record, the live rule answers until
                 # the first refresh here.
                 "managed_rater_ids": None,
+                # Row 62 — its twin, for whose codings and marks the code columns hold.
+                "managed_coder_ids": None,
+                # …and what those columns were asked for: it names questions, which are
+                # imported below, so it is put back there (l-ter).
+                "managed_settings": None,
             }, "datasets")
 
         for item in data.get("equivalence_groups", []):
@@ -4887,6 +5177,17 @@ def import_project(
         # its value labels and its missing declaration intact. That is the opposite
         # of v4's case (`missing_values`), which was bumped because losing it
         # changed every statistic on the column, silently.
+
+        # ── l-ter. What the code columns were asked for (row 62) ───
+        # Two id lists inside a JSON blob, resolvable only now. Scoped to `inserted_ids`
+        # like l-bis: a table this project already had keeps its own choices.
+        for item in data.get("datasets", []):
+            new_id = remap["datasets"].get(item["_original_id"])
+            if item.get("managed_settings") and new_id in inserted_ids.get("datasets", set()):
+                db.query(Dataset).filter(Dataset.id == new_id).update(
+                    {"managed_settings": remap_settings(item["managed_settings"], remap)},
+                    synchronize_session=False,
+                )
 
         # ── m. DatasetRows ─────────────────────────────────────────
         #
@@ -5081,6 +5382,10 @@ def import_project(
         wanted_rows: set[int] = set()
         wanted_cols: set[int] = set()
 
+        # #1629 — which answers to MARKED questions each copy holds, noted as the cells go by.
+        marked_answers = coding_mark_rules.marked_answers(
+            db, pid, data.get("coding_marks", []), remap)
+
         pending_values: list[dict] = []
         n_inserted_values = 0
         # #1069 — the columns this import wrote a value into. A column id, never a
@@ -5109,7 +5414,9 @@ def import_project(
             column_id = _remap_id(remap, "dataset_columns", item.get("column_id"))
             if import_mode == "merge" and row_id is not None and column_id is not None:
                 bit = column_bit.get(column_id)
-                if bit is not None and (existing_cells.get(row_id, 0) >> bit) & 1:
+                held = bit is not None and bool((existing_cells.get(row_id, 0) >> bit) & 1)
+                marked_answers.see(column_id, row_id, item.get("value_text"), inserted=not held)
+                if held:
                     # The target already holds this cell: keep it (a merge never
                     # overwrites shared data) and, only if something references the
                     # value, have the read-back resolve its id (#994's rule, which this
@@ -5441,6 +5748,8 @@ def import_project(
         # current batch is `pending`), is a duplicate, and the LOWEST id wins when
         # legacy NULL-coder rows share a key (the old `.first()`).
         merge_batch: list[tuple] = []
+        codings_arrived = False  # #2165 — a merge brought one this project did not hold
+        folded_with_codings: set[int] = set()  # #2176 — the file's codes merged away here, with codings
 
         def _app_key(seg_id, dv_id, code_id, app_user_id) -> tuple:
             return (
@@ -5450,6 +5759,7 @@ def import_project(
             )
 
         def _flush_merge_batch() -> None:
+            nonlocal codings_arrived
             if not merge_batch:
                 return
             seg_ids = {row[1] for row in merge_batch if row[1] is not None}
@@ -5490,6 +5800,7 @@ def import_project(
                 payload = _new_app_payload(item, seg_id, dv_id, code_id, app_user_id)
                 app_payloads.append(payload)
                 pending[key] = payload
+                codings_arrived = True
                 if report is not None:
                     report["applications_added"] += 1
             changed = [
@@ -5523,11 +5834,16 @@ def import_project(
             # Track J · J1: remap through the coders table so attribution survives (raw
             # user IDs are meaningless across instances; the coders section maps old->new).
             app_user_id = _remap_id(remap, "coders", item.get("user_id"))
+            if item.get("user_id") in left_out_coder_ids:
+                # #2017 / #2037: never Unattributed in silence — see the pre-flight's twin.
+                raise ValueError(_LEFT_OUT_PERSON_REFUSAL)
             if import_mode == "merge":
                 # Skip applications whose target/code didn't resolve — a divergent source
                 # (the J3-2c gate refuses these up front; here we never mis-attach).
                 if code_id is None or (seg_id is None and dv_id is None):
                     continue
+                if item.get("code_id") in merged_here.followed:
+                    folded_with_codings.add(item["code_id"])
                 # DEDUP on the effective (target, code, coder): a colleague may share
                 # codings already present (re-merge, or both coded a unit identically).
                 # The J2-0 per-coder unique indexes would IntegrityError on a duplicate,
@@ -5542,6 +5858,22 @@ def import_project(
                 _drain_apps()
         _flush_merge_batch()
         _drain_apps()
+        if report is not None and folded_with_codings:
+            report["codes_collapsed"] += len(folded_with_codings)
+        if import_mode == "merge" and _merge_moves_participant_table(
+            db, inserted_ids, codings_arrived=codings_arrived,
+            codes_regrouped=bool(collapsed_onto or merge_link_requests),
+            value_columns=inserted_value_columns,
+        ):
+            mark_participant_scores_stale(db, pid)
+
+        # ── q-bis. Coding marks (#1629) ────────────────────────────
+        # After the sources, codes, coders and answers they name.
+        imported_marks = coding_mark_rules.import_marks(
+            db, pid, data.get("coding_marks", []), remap=remap,
+            merging=import_mode == "merge", answers=marked_answers,
+            collapsed_onto=collapsed_onto, merged_here=merged_here,
+        )
 
         # ── r. Notes ───────────────────────────────────────────────
         for item in data.get("notes", []):
@@ -5586,6 +5918,15 @@ def import_project(
                 deferred_memos.append(item)
                 continue
             entity_id = item.get("entity_id")
+            if removed.has(_tomb.MEMO, item.get("uuid")) or (
+                entity_type == PARTICIPANT_MEMO
+                and entity_id in skipped_file_ids["participants"]
+            ):
+                # Row 63 (D421) — a memo about a withdrawn person. The withdrawal deleted it, so
+                # there is none here to match; by uuid too, for a copy that moved it to its project.
+                skipped_file_ids["memos"].add(item["_original_id"])
+                withdrawn_skipped["memos"] += 1
+                continue
             if entity_type == "dataset_row" and entity_id in skipped_file_ids["dataset_rows"]:
                 # #1190 — a memo the copy holds on a withdrawn person's record. Her
                 # record is not brought back, so the memo would land on nothing
@@ -5981,6 +6322,11 @@ def import_project(
 
         if data.get("canvas_themes") or pending_remap_count:
             db.flush()
+        # #2128: a file from 1.9.0 can hold a source's old name under its quotes.
+        settle_imported(db, pid, inserted_ids.get("canvas_themes", ()))
+        # #2248: and a dataset's, in the names the app gave its charts and over them on a Canvas.
+        settle_chart_names(db, pid, only=inserted_ids.get("materials", ()),
+                           theme_ids=inserted_ids.get("canvas_themes", ()))
 
         # ── #1315: the R&C keys an older saver wrote on every tab ──
         # A file from v1.4.0–1.5.7 carries Descriptives charts with `rc_view` /
@@ -5993,17 +6339,22 @@ def import_project(
         material_config.normalise_rc_keys(
             db, scope=material_config.RcRepairScope.imported(pid, inserted_ids),
         )
+        # ── #1823: the chart type a default-type chart was drawn as ──
+        # A file from before the fix carries Descriptives charts whose config names no
+        # type, in the material and each embed's copy. The same scope, for the same reason.
+        material_config.stamp_drawn_chart_types(
+            db, scope=material_config.RcRepairScope.imported(pid, inserted_ids),
+        )
+        # ── #2057: a joined speaker no turn of the file wears ──
+        # It can hold a name 1.9.0 replaced. After the segments; the same scope.
+        delete_unused_combined_speakers(db, pid, only=inserted_ids.get("speakers", ()))
 
         # ── bb. ScratchpadEntries ──────────────────────────────────
+        # #2183: one made into a memo stayed in the file, with words the memo has since lost.
         for item in data.get("scratchpad_entries", []):
-            rid = item.get("resolved_into_id")
-            rtype = item.get("resolved_into_type")
-            if rtype == "memo" and rid is not None:
-                rid = _remap_id(remap, "memos", rid)
-            _add(ScratchpadEntry, item, {
-                "project_id": pid,
-                "resolved_into_id": rid,
-            }, "scratchpad_entries")
+            if item.get("resolved_into_type") != "memo":
+                _add(ScratchpadEntry, item, {"project_id": pid}, "scratchpad_entries")
+        kept_names.settle_places(db, pid, only=inserted_ids.get("scratchpad_entries", ()))
 
         # ── cc. TextCodingConfig ──────────────────────────────────
         cvc = data.get("text_coding_config")
@@ -6171,6 +6522,10 @@ def import_project(
             report["withdrawn_participants_skipped"] = _people
             report["withdrawn_items_skipped"] = _items
             report["records_reinserted_unlinked"] = records_reinserted_unlinked
+            report["coding_marks_added"] = imported_marks.added
+            report["coding_marks_updated"] = imported_marks.updated
+            report["coding_marks_duplicates_skipped"] = imported_marks.duplicates
+            report["question_marks_dropped"] = imported_marks.questions_dropped
 
         # #1225, phase 3: the staged tree lands when — and only if — the caller's
         # transaction commits; a rollback discards it. An overwrite also sets aside the

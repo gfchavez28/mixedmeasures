@@ -26,9 +26,8 @@
  *   2. addMembersMutation / removeMembersMutation / bulkAssignMutation
  *      onSettled all moved from invalidateCore → invalidateWithMetrics
  *      (tests 4.5 / 5.3 / 5.4 lock this).
- *   3. bulkAssignMutation orphan-EG leak: the inner per-column async fn
- *      now attaches the partial groupId to the thrown error so undo can
- *      delete the orphaned EG. Test 4.4 (formerly it.todo) locks this.
+ *   3. bulkAssignMutation orphan-EG leak: gone with the request that made
+ *      one, since the whole list goes in one (#2129, #2146; section 4).
  *
  * Mock strategy: each API submodule is mocked individually via vi.mock(),
  * which is hoisted before all imports. The hook uses the barrel
@@ -68,6 +67,7 @@ vi.mock('sonner', () => ({
   toast: {
     error: vi.fn(),
     success: vi.fn(),
+    dismiss: vi.fn(),
   },
 }))
 
@@ -880,205 +880,92 @@ describe('reorderDomainsMutation', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('bulkAssignMutation', () => {
+  const LINK = 200
   const cols = [
-    buildColumn({ id: 9001, column_text: 'Item one' }),
-    buildColumn({ id: 9002, column_text: 'Item two' }),
-    buildColumn({ id: 9003, column_text: 'Item three' }),
+    buildColumn({ id: 9001 }),
+    buildColumn({ id: 9002 }),
+    buildColumn({ id: 9003 }),
+    // The pair of a deleted group: linked, in no group (#2129).
+    buildColumn({ id: 9004, dataset_id: 100, equivalence_group_id: LINK }),
+    buildColumn({ id: 9005, dataset_id: 101, equivalence_group_id: LINK }),
   ]
-  const targetDomainId = 42
-  const targetDomainName = 'Wellbeing'
+  const members = (...ids: number[]) =>
+    ids.map((id) => ({ member_type: 'column', member_id: id }))
 
-  it('4.1 all succeed: success toast + Undo action label', async () => {
-    const { result } = setupHook()
-    vi.mocked(equivalenceApi.create)
-      .mockResolvedValueOnce({ id: 501 } as never)
-      .mockResolvedValueOnce({ id: 502 } as never)
-      .mockResolvedValueOnce({ id: 503 } as never)
-    vi.mocked(domainsApi.addMembers).mockResolvedValue({} as never)
-
-    act(() => {
-      result.current.bulkAssignMutation.mutate({
-        domainId: targetDomainId,
-        domainName: targetDomainName,
-        columnIds: cols.map((c) => c.id),
-        allColumns: cols,
-      })
-    })
-    await waitFor(() =>
-      expect(result.current.bulkAssignMutation.isSuccess).toBe(true),
-    )
-
-    const successCalls = vi.mocked(toast.success).mock.calls
-    const matched = successCalls.find(([title]) =>
-      String(title).includes('3 added to "Wellbeing"'),
-    )
-    expect(matched).toBeDefined()
-    const opts = matched![1] as { action?: { label?: string }; id?: string }
-    expect(opts.action?.label).toBe('Undo')
-    expect(opts.id).toBe('crosswalk-bulk-assign')
+  beforeEach(() => {
+    for (const fn of [
+      domainsApi.addMembers, domainsApi.removeMembers, crosswalkApi.moveMembers,
+      equivalenceApi.create, equivalenceApi.delete,
+    ]) vi.mocked(fn).mockReset()
+    vi.mocked(domainsApi.addMembers).mockResolvedValue(buildDomain(42, 'Wellbeing'))
   })
 
-  it.each([
-    ['all-fail', 3, 0],
-    ['partial', 1, 2],
-  ] as const)(
-    '4.2 [%s] reports correct succeeded/failed counts',
-    async (_label, failingCount, succeedingCount) => {
-      const { result } = setupHook()
-      // First call always fails; subsequent pass/fail based on counts.
-      const createMock = vi.mocked(equivalenceApi.create)
-      const addMembersMock = vi.mocked(domainsApi.addMembers)
-      createMock.mockReset()
-      addMembersMock.mockReset()
-      // For each column: either reject the create OR succeed both.
-      // Order of allSettled calls preserves index ⇒ deterministic.
-      const numCols = cols.length
-      const totalFailing = failingCount
-      for (let i = 0; i < numCols; i++) {
-        if (i < totalFailing) {
-          createMock.mockRejectedValueOnce(new Error(`create-fail-${i}`))
-        } else {
-          createMock.mockResolvedValueOnce({ id: 600 + i } as never)
-          addMembersMock.mockResolvedValueOnce({} as never)
-        }
-      }
+  /** Adds, and returns the message's Undo. */
+  async function add(columnIds: number[]) {
+    const hook = setupHook()
+    hook.qc.setQueryData(['project-columns', 1], { columns: cols, total: cols.length })
+    act(() => hook.result.current.bulkAssignMutation.mutate({ domainId: 42, columnIds }))
+    await waitFor(() => expect(hook.result.current.bulkAssignMutation.isIdle).toBe(false))
+    await waitFor(() => expect(hook.result.current.bulkAssignMutation.isPending).toBe(false))
+    const said = vi.mocked(toast.success).mock.calls.slice(-1)[0]
+    return { ...hook, said, undo: () => act(async () => {
+      await (said![1] as unknown as { action: { onClick: () => Promise<void> } }).action.onClick()
+    }) }
+  }
 
-      act(() => {
-        result.current.bulkAssignMutation.mutate({
-          domainId: targetDomainId,
-          domainName: targetDomainName,
-          columnIds: cols.map((c) => c.id),
-          allColumns: cols,
-        })
-      })
-      await waitFor(() =>
-        expect(result.current.bulkAssignMutation.isSuccess).toBe(true),
-      )
-
-      const errorCalls = vi.mocked(toast.error).mock.calls
-      expect(errorCalls.length).toBeGreaterThanOrEqual(1)
-      if (succeedingCount === 0) {
-        // all-fail: no Undo
-        const [, opts] = errorCalls[0] as [unknown, { action?: unknown }]
-        expect(opts.action).toBeUndefined()
-      } else {
-        // partial: Undo partial action present
-        const partial = errorCalls.find(
-          ([, opts]) =>
-            (opts as { action?: { label?: string } })?.action?.label === 'Undo partial',
-        )
-        expect(partial).toBeDefined()
-      }
-    },
-  )
-
-  it('4.3 undo invokes equivalenceApi.delete once per succeeded.groupId entry', async () => {
-    const { result } = setupHook()
-    vi.mocked(equivalenceApi.create)
-      .mockResolvedValueOnce({ id: 701 } as never)
-      .mockResolvedValueOnce({ id: 702 } as never)
-      .mockResolvedValueOnce({ id: 703 } as never)
-    vi.mocked(domainsApi.addMembers).mockResolvedValue({} as never)
-    vi.mocked(equivalenceApi.delete).mockResolvedValue({} as never)
-
-    act(() => {
-      result.current.bulkAssignMutation.mutate({
-        domainId: targetDomainId,
-        domainName: targetDomainName,
-        columnIds: cols.map((c) => c.id),
-        allColumns: cols,
-      })
-    })
-    await waitFor(() =>
-      expect(result.current.bulkAssignMutation.isSuccess).toBe(true),
-    )
-
-    const successCalls = vi.mocked(toast.success).mock.calls
-    const successCall = successCalls.find(([title]) =>
-      String(title).includes('3 added to "Wellbeing"'),
-    )
-    const action = (successCall![1] as unknown as { action: { onClick: () => Promise<void> } }).action
-
-    await act(async () => {
-      await action.onClick()
-    })
-
-    expect(equivalenceApi.delete).toHaveBeenCalledTimes(3)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 701)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 702)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 703)
-    // Final "Undone" toast follows.
-    expect(
-      vi.mocked(toast.success).mock.calls.find(([title]) => title === 'Undone'),
-    ).toBeDefined()
-  })
-
-  it('4.4 #335: undo deletes orphan EGs when domainsApi.addMembers fails after equivalenceApi.create succeeded', async () => {
-    // All 3 columns: equivalenceApi.create succeeds, domainsApi.addMembers
-    // rejects → all-fail branch with 3 leaked EGs that the partial-groupId
-    // capture path now surfaces for cleanup via the conditional Undo action.
-    const { result } = setupHook()
-    vi.mocked(equivalenceApi.create)
-      .mockResolvedValueOnce({ id: 801 } as never)
-      .mockResolvedValueOnce({ id: 802 } as never)
-      .mockResolvedValueOnce({ id: 803 } as never)
-    vi.mocked(domainsApi.addMembers).mockRejectedValue(new Error('addMembers failed'))
-    vi.mocked(equivalenceApi.delete).mockResolvedValue({} as never)
-
-    act(() => {
-      result.current.bulkAssignMutation.mutate({
-        domainId: targetDomainId,
-        domainName: targetDomainName,
-        columnIds: cols.map((c) => c.id),
-        allColumns: cols,
-      })
-    })
-    await waitFor(() =>
-      expect(result.current.bulkAssignMutation.isSuccess).toBe(true),
-    )
-
-    // All-fail branch fires the error toast WITH a conditional Undo action
-    // because there are 3 orphan groupIds to clean up.
-    const errorCall = vi
-      .mocked(toast.error)
-      .mock.calls.find(([title]) =>
-        String(title).includes('Could not add 3 columns to "Wellbeing"'),
-      )
-    expect(errorCall).toBeDefined()
-    const opts = errorCall![1] as unknown as {
-      action: { label: string; onClick: () => Promise<void> }
-    }
-    expect(opts.action.label).toBe('Undo')
-
-    // Undo deletes all 3 orphan EGs (the partial-success groupIds 801, 802, 803).
-    await act(async () => {
-      await opts.action.onClick()
-    })
-
-    expect(equivalenceApi.delete).toHaveBeenCalledTimes(3)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 801)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 802)
-    expect(equivalenceApi.delete).toHaveBeenCalledWith(1, 803)
-  })
-
-  it('4.5 #335: onSettled invalidates ["metrics", 1] (matches addMembers fanout)', async () => {
-    const { result, invalidateSpy } = setupHook()
-    vi.mocked(equivalenceApi.create).mockResolvedValueOnce({ id: 901 } as never)
-    vi.mocked(domainsApi.addMembers).mockResolvedValueOnce({} as never)
-
-    act(() => {
-      result.current.bulkAssignMutation.mutate({
-        domainId: targetDomainId,
-        domainName: targetDomainName,
-        columnIds: [cols[0].id],
-        allColumns: cols,
-      })
-    })
-    await waitFor(() =>
-      expect(result.current.bulkAssignMutation.isSuccess).toBe(true),
-    )
-
+  it('4.1 #2146 — one request, in the order given, and no link made', async () => {
+    const { said, invalidateSpy } = await add([9003, 9001, 9002])
+    expect(domainsApi.addMembers).toHaveBeenCalledTimes(1)
+    expect(domainsApi.addMembers).toHaveBeenCalledWith(1, 42, members(9003, 9001, 9002))
+    expect(equivalenceApi.create).not.toHaveBeenCalled()
+    expect(said![0]).toBe('3 added to "Wellbeing"')
     expect(wasInvalidatedWith(invalidateSpy, ['metrics', 1])).toBe(true)
+  })
+
+  it('4.2 #2129 — a refusal says that nothing was added, and what to do', async () => {
+    vi.mocked(domainsApi.addMembers).mockRejectedValue(
+      makeApiError({ error: 'cross_dataset_unpaired', message: 'server words' }),
+    )
+    const { result } = await add([9001, 9005])
+    expect(result.current.bulkAssignMutation.isError).toBe(true)
+    const [title, opts] = vi.mocked(toast.error).mock.calls.slice(-1)[0]!
+    expect(title).toBe('Nothing was added')
+    expect((opts as { description: string }).description).toMatch(/drag the other onto the empty cell/)
+  })
+
+  it('4.3 #2156 — Undo takes the variables out of the group', async () => {
+    const { undo } = await add([9001, 9002])
+    await undo()
+    expect(domainsApi.removeMembers).toHaveBeenCalledWith(1, 42, members(9001, 9002))
+    expect(equivalenceApi.delete).not.toHaveBeenCalled()
+    // Said with no id: one that reuses the pressed message's id is never shown.
+    expect(vi.mocked(toast.success).mock.calls.slice(-1)[0]).toEqual(['Undone'])
+  })
+
+  it('4.4 — an Undo that fails does not say "Undone"', async () => {
+    vi.mocked(domainsApi.removeMembers).mockRejectedValue(new Error('gone'))
+    const { undo } = await add([9001])
+    await undo()
+    expect(vi.mocked(toast.success).mock.calls.slice(-1)[0]![0]).not.toBe('Undone')
+    expect(vi.mocked(toast.error).mock.calls.slice(-1)[0]![0]).toBe('Could not undo')
+  })
+
+  it('4.5 #2129 — Undo puts a variable that joined without its partner back into their link', async () => {
+    const { undo } = await add([9001, 9004])
+    await undo()
+    expect(crosswalkApi.moveMembers).toHaveBeenCalledTimes(1)
+    expect(crosswalkApi.moveMembers).toHaveBeenCalledWith(1, {
+      column_ids: [9004], source_domain_id: 42, target_domain_id: null,
+      target_mode: 'existing_eg', target_eg_id: LINK,
+    })
+    expect(domainsApi.removeMembers).toHaveBeenCalledWith(1, 42, members(9001))
+  })
+
+  it('4.6 #2129 — a pair that joined together kept its link, so Undo only takes it out', async () => {
+    const { undo } = await add([9005, 9004])
+    await undo()
+    expect(crosswalkApi.moveMembers).not.toHaveBeenCalled()
+    expect(domainsApi.removeMembers).toHaveBeenCalledWith(1, 42, members(9005, 9004))
   })
 })
 
@@ -1189,6 +1076,36 @@ describe('moveMembersMutation', () => {
     expect(snap.inversePlan!.target_domain_id).toBe(10)
     expect(snap.inversePlan!.target_mode).toBe('existing_eg')
     expect(snap.inversePlan!.target_eg_id).toBe(200)
+  })
+
+  it('5.3b 🔴 #2157 — undoing a pairing takes out only the variable that was dragged in', async () => {
+    const { result, qc, callbacks } = setupHook()
+    qc.setQueryData(['project-columns', 1], {
+      columns: [buildColumn({ id: 9001, dataset_id: 100 }), buildColumn({ id: 9002, dataset_id: 101 })],
+      total: 2,
+    })
+    // 9002 is a row of the group; 9001 is dropped beside it, from Unassigned.
+    qc.setQueryData(['analysis-domains', 1], {
+      domains: [{
+        ...buildDomain(11, 'Target'),
+        members: [{ id: 1, member_type: 'column', member_id: 9002, label: 'x' }],
+      }],
+      total: 1,
+    })
+    vi.mocked(crosswalkApi.moveMembers).mockResolvedValueOnce({
+      source_domain: null, target_domain: buildDomain(11, 'Target'), dissolved_eg_ids: [], recomputed_metric_ids: [],
+    })
+    act(() => {
+      result.current.moveMembersMutation.mutate({
+        column_ids: [9001, 9002], source_domain_id: null, target_domain_id: 11,
+        target_mode: 'new_eg', target_eg_label: 'Pair',
+      })
+    })
+    await waitFor(() => expect(result.current.moveMembersMutation.isSuccess).toBe(true))
+    const snap = callbacks.onMoveSnapshot.mock.calls[0][0] as { inversePlan: unknown }
+    expect(snap.inversePlan).toMatchObject({
+      column_ids: [9001], source_domain_id: 11, target_domain_id: null, target_mode: 'strip',
+    })
   })
 
   it('5.4 multi-source (mixed prev_eg_id across columns): inversePlan is null', async () => {

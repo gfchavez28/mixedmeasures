@@ -4,6 +4,7 @@ import type { VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 import { buttonVariants } from "@/components/ui/button"
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn"
+import { overlayKeyDown } from "@/lib/keyboard-scope"
 
 const AlertDialog = AlertDialogPrimitive.Root
 const AlertDialogTrigger = AlertDialogPrimitive.Trigger
@@ -31,6 +32,7 @@ function AlertDialogContent({
   children,
   ref,
   onCloseAutoFocus,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
   // #959 — every dialog returns focus through ONE seam; see dialog-focus-return.
@@ -46,6 +48,8 @@ function AlertDialogContent({
           className
         )}
         {...props}
+        // #2016: a bare key pressed in a dialog is not one for the page behind it.
+        onKeyDown={overlayKeyDown(onKeyDown)}
       >
         {focusReturn.capture}
         {children}

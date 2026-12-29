@@ -12,7 +12,6 @@
  * next author's genuine mistake. */
 import { useState, useEffect, useRef, type MutableRefObject } from 'react'
 import type { ChartType } from '@/lib/chart-data'
-import type { AnalysisDemographicItem } from '@/lib/api'
 
 export const CHART_TYPE_LABELS: Record<ChartType, string> = {
   heatmap: 'Heatmap',
@@ -126,7 +125,15 @@ export function useChartAnnouncements(deps: {
   chartTypeDisabledReasons?: Partial<Record<ChartType, string>>
   groupingColumnId: number | null
   groupingColumnId2: number | null
-  demographics: AnalysisDemographicItem[]
+  /** The grouping variables' names (`lib/chart-groupings.ts::groupingNameOf`); `null` when unknown. */
+  groupingName: string | null
+  groupingName2: string | null
+  /**
+   * Why no chart was drawn (`lib/chart-groups.ts::whyNoChart`), or `null`. Said INSTEAD of *"Chart
+   * updated"* and the chart's type: with nobody in a group the region announced *"Chart type changed
+   * to Dumbbell"* over a sentence and no chart.
+   */
+  noChartReason: string | null
   divergingMode?: boolean
   axisTransform?: string
 }): string {
@@ -141,6 +148,9 @@ export function useChartAnnouncements(deps: {
    */
   const hasChartRef = useRef(deps.hasChart)
   hasChartRef.current = deps.hasChart
+
+  const noChartRef = useRef(deps.noChartReason)
+  noChartRef.current = deps.noChartReason
 
   /** Facts recorded by this commit's effects, awaiting the flush effect below. */
   const pendingRef = useRef<Partial<Record<AnnouncementChannel, string>>>({})
@@ -173,7 +183,7 @@ export function useChartAnnouncements(deps: {
     if (!mountedRef.current) return
     if (!deps.isComputing && deps.metricCount > 0) {
       const n = deps.metricCount
-      announce('update', `Chart updated with ${n} ${n === 1 ? 'variable' : 'variables'}`)
+      announce('update', noChartRef.current ?? `Chart updated with ${n} ${n === 1 ? 'variable' : 'variables'}`)
     }
   }, [deps.isComputing, deps.metricCount])
 
@@ -187,16 +197,17 @@ export function useChartAnnouncements(deps: {
     if (!mountedRef.current) return
     const prev = prevTypeRef.current
     prevTypeRef.current = deps.chartType
+    // One channel for the reason, so a type change and a recompute in one commit say it once.
+    if (deps.chartType && noChartRef.current) { announce('update', noChartRef.current); return }
     const message = describeChartTypeChange(prev, deps.chartType, reasonsRef.current)
     if (message) announce('chartType', message)
   }, [deps.chartType])
 
   // Announce group by change (skip first render to avoid "Grouping removed" on mount)
   const prevGroupingRef = useRef<number | null | undefined>(undefined) as MutableRefObject<number | null | undefined>
-  // Ref avoids putting the demographics array in useEffect deps (unstable identity).
-  // Read inside the effect to get the latest value without re-triggering on every render.
-  const demographicsRef = useRef(deps.demographics)
-  useEffect(() => { demographicsRef.current = deps.demographics }, [deps.demographics])
+  // Read inside the effect, so a list that answers late does not announce the grouping again.
+  const groupingNamesRef = useRef([deps.groupingName, deps.groupingName2])
+  useEffect(() => { groupingNamesRef.current = [deps.groupingName, deps.groupingName2] }, [deps.groupingName, deps.groupingName2])
 
   useEffect(() => {
     if (!mountedRef.current) return
@@ -206,11 +217,8 @@ export function useChartAnnouncements(deps: {
     }
     prevGroupingRef.current = deps.groupingColumnId
     if (deps.groupingColumnId) {
-      const demo1 = demographicsRef.current.find(d => d.id === deps.groupingColumnId)
-      const label1 = demo1?.column_name || demo1?.column_text || 'variable'
+      const [label1, label2] = groupingNamesRef.current.map(n => n || 'variable')
       if (deps.groupingColumnId2) {
-        const demo2 = demographicsRef.current.find(d => d.id === deps.groupingColumnId2)
-        const label2 = demo2?.column_name || demo2?.column_text || 'variable'
         announce('grouping', `Group by: ${label1} \u00d7 ${label2} applied`)
       } else {
         announce('grouping', `Group by: ${label1} applied`)

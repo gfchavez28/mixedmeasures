@@ -207,6 +207,14 @@ describe('the mapping step', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/None of the ids in this file matched/)
   })
 
+  it('shows the words to check when the file was read as Windows text (#1233)', async () => {
+    // A wrong letter in a code or coder name is why a row matches nothing.
+    setup()
+    api.preview.mockResolvedValue({ ...PREVIEW, words_to_check: ['Café'] })
+    await reachMapStep()
+    expect(await screen.findByRole('note')).toHaveTextContent('Check these words: Café')
+  })
+
   it('shows each half of the addressing against what the file named (#1004)', async () => {
     setup()
     api.preview.mockResolvedValue({

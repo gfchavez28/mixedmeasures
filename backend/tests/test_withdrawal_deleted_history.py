@@ -5,7 +5,7 @@ rows go, and with them every link `withdrawal_report.reached_turns` follows, so 
 copies of the person's words outlived the withdrawal:
 
 - the conversation door's `segment_updated` entry on the deleted segment, which keeps
-  `old_text` / `new_text` (the Excel Audit Trail exports it);
+  `old_text` / `new_text` (the Excel Audit Trail printed it until #2093);
 - a canvas copy of a quote made on a merge result: its quote went with the segment, and
   its words span the merge's join, so D8's "inside one of their turns" never held.
 

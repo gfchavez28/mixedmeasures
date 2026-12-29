@@ -34,7 +34,9 @@ const BASE: Deps = {
   chartType: null,
   groupingColumnId: null,
   groupingColumnId2: null,
-  demographics: [],
+  groupingName: null,
+  groupingName2: null,
+  noChartReason: null,
 }
 
 /** Render, then let the mount-skip rAF fire so later changes actually announce. */
@@ -190,6 +192,45 @@ describe('composeAnnouncement', () => {
  * `setAnnouncement(message)` and every case below reports only the chart-type
  * sentence, because that effect is declared after the others.
  */
+describe('row 62 — a grouping is announced by its name, whatever kind of variable it is', () => {
+  const CHART = { hasChart: true, chartType: 'dumbbell' as ChartType, metricCount: 1 }
+  it('one variable and two', async () => {
+    const view = await setup(CHART)
+    await act(async () => { view.rerender({ ...BASE, ...CHART, groupingColumnId: 14, groupingName: 'School' }) })
+    await act(async () => { view.rerender({ ...BASE, ...CHART, groupingColumnId: 26, groupingName: 'Trust (code)' }) })
+    expect(view.result.current).toBe('Group by: Trust (code) applied.')
+    await act(async () => {
+      view.rerender({ ...BASE, ...CHART, groupingColumnId: 26, groupingName: 'Trust (code)', groupingColumnId2: 14, groupingName2: 'School' })
+    })
+    expect(view.result.current).toBe('Group by: Trust (code) × School applied.')
+  })
+})
+
+describe('row 62 — with no chart drawn, the region says why and claims no chart', () => {
+  const WHY = 'None of these records has a value for the grouping variable. 12 of 12 records are in no group.'
+  const CHART = { hasChart: true, chartType: 'horizontal_bar' as ChartType, metricCount: 1 }
+
+  it('in place of "Chart updated" and the new type, once', async () => {
+    const view = await setup({ ...CHART, isComputing: true })
+    await act(async () => { view.rerender({ ...BASE, ...CHART, isComputing: false, chartType: 'dumbbell', noChartReason: WHY }) })
+    expect(view.result.current).toBe(WHY)
+  })
+
+  it('when a recompute ends with no chart and the type has not changed', async () => {
+    const view = await setup({ ...CHART, chartType: 'dumbbell', isComputing: true })
+    await act(async () => { view.rerender({ ...BASE, ...CHART, chartType: 'dumbbell', isComputing: false, noChartReason: WHY }) })
+    expect(view.result.current).toBe(WHY)
+  })
+
+  it('when only the chart type changes, too, and the chart is claimed again once there is one', async () => {
+    const view = await setup({ ...CHART, chartType: 'histogram' })
+    await act(async () => { view.rerender({ ...BASE, ...CHART, chartType: 'dumbbell', noChartReason: WHY }) })
+    expect(view.result.current).toBe(WHY)
+    await act(async () => { view.rerender({ ...BASE, ...CHART, chartType: 'histogram' }) })
+    expect(view.result.current).toBe('Chart type changed to Histogram.')
+  })
+})
+
 describe('#791 — facts recorded in one commit are all heard', () => {
   const CHART = { hasChart: true, chartType: 'histogram' as ChartType, metricCount: 1 }
 

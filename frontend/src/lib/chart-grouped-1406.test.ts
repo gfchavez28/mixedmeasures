@@ -29,8 +29,10 @@ import { shapeSummaryStats, shapeHistogramBars, describeHistogramBasis } from '.
 
 const LENS = { blind: false, self: null, machineCoderIds: new Set<number>() as ReadonlySet<number>, selfName: null }
 
-const metric = (id: number, type: string, results: unknown[]) =>
-  ({ id, name: `Q${id}`, input_source_label: `score${id}`, metric_type: type, input_source_id: id, input_source_type: 'dataset_column', grouping_column_id: 9, results }) as unknown as MetricDefinitionResponse
+/** Grouped by a variable when a result sits in a group, as the server sends it: an ungrouped metric
+ *  names no grouping variable (#2030 made that, not the number of results, the question). */
+const metric = (id: number, type: string, results: { group_value: string | null; valid_n: number; result_data: unknown }[]) =>
+  ({ id, name: `Q${id}`, input_source_label: `score${id}`, metric_type: type, input_source_id: id, input_source_type: 'dataset_column', grouping_column_id: results.some(r => r.group_value != null) ? 9 : null, results }) as unknown as MetricDefinitionResponse
 
 /** Mean of `score` by grp, in the measured wire order (NULL bucket first). */
 const groupedMean = () => metric(1, 'mean', [

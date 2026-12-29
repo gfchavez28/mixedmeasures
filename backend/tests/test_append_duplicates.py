@@ -80,7 +80,7 @@ def _preview(db, ds, body: bytes):
     user = db.get(User, 1)
     return _run(append_preview(
         1, ds.id, UploadFile(filename="w2.csv", file=io.BytesIO(body)),
-        encoding="utf-8", sheet_name=None, user=user, db=db,
+        sheet_name=None, user=user, db=db,
     ))
 
 
@@ -96,7 +96,7 @@ def _import(db, ds, body: bytes):
     })
     return _run(append_import(
         1, ds.id, UploadFile(filename="w2.csv", file=io.BytesIO(body)),
-        import_config=config, encoding="utf-8", user=user, db=db,
+        import_config=config, user=user, db=db,
     ))
 
 

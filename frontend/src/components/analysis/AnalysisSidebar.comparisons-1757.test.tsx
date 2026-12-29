@@ -43,7 +43,7 @@ function renderRc(over: Partial<Props>) {
     rcChartType: 'comparison_table',
     corrType: 'pearson',
     sigLevelsRaw: '05',
-    bonferroniOn: false,
+    correction: 'holm',
     showScatter: false,
     showRegLine: true,
     showJitter: false,
@@ -112,10 +112,67 @@ describe('#1757 — R&C › Comparisons offers what its output reads', () => {
     expect(screen.getAllByRole('option').find(o => /With color/.test(o.textContent ?? ''))).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('AQ-17: no Bonferroni adjustment under Comparisons', () => {
-    renderRc({ rcView: 'comparisons' })
-    fireEvent.click(sectionButton(/^annotations/i)!)
-    expect(screen.getByText('p < .05')).toBeInTheDocument()   // the section did open
-    expect(screen.queryByRole('checkbox', { name: /Bonferroni/ })).not.toBeInTheDocument()
+  // AQ-17 took *Bonferroni adjustment* off this view because nothing here read it. The
+  // comparison is corrected now (#1859), so the control is back, with what it can do.
+  describe('AQ-17, turned round by #1859: *Correction* under Comparisons', () => {
+    const open = (over: Partial<Props> = {}) => {
+      const setUrlParam = vi.fn()
+      renderRc({ rcView: 'comparisons', setUrlParam, ...over })
+      fireEvent.click(sectionButton(/^annotations/i)!)
+      return { setUrlParam, trigger: screen.getByRole('combobox', { name: 'Correction' }) }
+    }
+
+    it('counts variables, and offers Holm and None', () => {
+      const { trigger } = open()
+      expect(trigger).toHaveAccessibleDescription('Stars allow for how many variables are tested.')
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Holm', 'None'])
+    })
+
+    it('a Bonferroni held for a correlation is Holm here, and is not offered', () => {
+      const { trigger } = open({ correction: 'bonferroni' })
+      expect(trigger).toHaveTextContent('Holm')
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Holm', 'None'])
+    })
+
+    it('writes the setting the Correlations view reads', () => {
+      const { trigger, setUrlParam } = open()
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      fireEvent.click(screen.getByRole('option', { name: 'None' }))
+      expect(setUrlParam.mock.calls).toEqual([['bonferroni', ''], ['correction', 'none']])
+    })
+  })
+})
+
+describe('#1859 — R&C › Correlations says how its stars are corrected', () => {
+  const open = (over: Partial<Props>) => {
+    const setUrlParam = vi.fn()
+    renderRc({ rcView: 'correlations', setUrlParam, ...over })
+    return { setUrlParam, trigger: screen.getByRole('combobox', { name: 'Correction' }) }
+  }
+  const options = (trigger: HTMLElement) => {
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    return screen.getAllByRole('option').map(o => o.textContent)
+  }
+
+  it('Holm, with a line saying what it does', () => {
+    const { trigger } = open({})
+    expect(trigger).toHaveTextContent('Holm')
+    expect(trigger).toHaveAccessibleDescription('Stars allow for how many pairs are tested.')
+    expect(options(trigger)).toEqual(['Holm', 'None'])
+  })
+
+  it('Bonferroni is listed only while a saved chart or a link holds it', () => {
+    const { trigger } = open({ correction: 'bonferroni' })
+    expect(trigger).toHaveTextContent('Bonferroni')
+    expect(options(trigger)).toEqual(['Holm', 'None', 'Bonferroni'])
+  })
+
+  it('choosing writes one setting and clears the other', () => {
+    const { trigger, setUrlParam } = open({ correction: 'bonferroni' })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'None' }))
+    expect(setUrlParam.mock.calls).toEqual([['bonferroni', ''], ['correction', 'none']])
   })
 })

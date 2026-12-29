@@ -746,6 +746,11 @@ def _resolve_grouped_values(
         # ⚠️ So a proportion metric's test reads per-record PROPORTIONS now, as
         # its stored scores always did, not the mean of the raw item values.
         column_groups = resolve_dataset_domain(metric, db)
+        if column_groups.refused:
+            # The comparison's own words for the same variable group. Imported here: it reads this
+            # module's effect sizes.
+            from .comparisons import TEST_OMITTED_CSV_TEXT
+            raise ValueError(TEST_OMITTED_CSV_TEXT[column_groups.refused])
         scores = domain_record_scores(db, metric, column_groups)
 
         # A record sits in one bucket per column: its dataset's name (dataset

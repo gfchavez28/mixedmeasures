@@ -62,7 +62,7 @@ def test_r_export_single_dataset_domain_states_the_equal_weighting():
         # (#821b) keeps a ONE-member domain a data.frame — `data[, c("a")]`
         # returns a vector, and colMeans then fails on it.
         "domain_means <- colMeans(.mm_num(data[, domains$wellness, drop = FALSE]), na.rm = TRUE)",
-        "mean(domain_means)",
+        "mean(domain_means, na.rm = TRUE)",
     ]
     # Still no per-dataset breakdown — that half is genuinely cross-dataset-only.
     assert not any("data$dataset ==" in ln for ln in lines)
@@ -82,7 +82,7 @@ def test_r_export_cross_dataset_domain_emits_comment_and_per_dataset_breakdown()
     text = "\n".join(lines)
     # All-up form preserved (matches compute_domain_aggregate semantics)
     assert "domain_means <- colMeans(.mm_num(data[, domains$wellness, drop = FALSE]), na.rm = TRUE)" in text
-    assert "mean(domain_means)" in text
+    assert "mean(domain_means, na.rm = TRUE)" in text
     # Clarifying comment block surfaces the cross-dataset interpretation
     assert "Cross-dataset domain" in text
     assert "compute_domain_aggregate" in text

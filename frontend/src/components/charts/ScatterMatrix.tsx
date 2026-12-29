@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, memo } from 'react'
-import { getDivergingCellStyle, jitterOffset, formatPValue } from '@/lib/chart-data'
+import { getDivergingCellStyle, jitterOffset } from '@/lib/chart-data'
+import { describeListP, type ListBasis } from '@/lib/list-correction'
 import { useTheme } from '@/lib/theme-context'
 import type { ScatterPair, CorrelationCell } from '@/lib/api'
 import { NO_VALUE, formatStat, undefinedTooltip } from '@/lib/stat-format'
@@ -13,6 +14,8 @@ interface ScatterMatrixProps {
   pairs: ScatterPair[]
   /** Correlation matrix for upper triangle display */
   correlationMatrix?: CorrelationCell[][]
+  /** How that matrix was corrected (#1859), with it or not at all. */
+  correlationBasis?: ListBasis
   showRegLine: boolean
   showJitter: boolean
   isLoading?: boolean
@@ -128,11 +131,19 @@ const MiniScatter = memo(function MiniScatter({
   )
 })
 
+/** The upper cell in words: r, both p-values and n, or why there is none. */
+function describeCell(cell: CorrelationCell, basis: ListBasis | undefined): string {
+  if (cell.r == null || cell.p == null) return `${undefinedTooltip(cell.undefined_reason)} n = ${cell.n}`
+  return [`r = ${cell.r.toFixed(2)}`, basis && describeListP(cell, basis), `n = ${cell.n}`].filter(Boolean).join(', ')
+}
+
 function UpperTriangleCell({
   cell,
+  basis,
   size,
 }: {
   cell: CorrelationCell | undefined
+  basis: ListBasis | undefined
   size: number
 }) {
   const { isDark } = useTheme()
@@ -145,7 +156,7 @@ function UpperTriangleCell({
       <div
         style={{ width: size, height: size }}
         className="flex items-center justify-center text-sm text-mm-text-faint bg-mm-bg rounded-sm"
-        title={`${undefinedTooltip(cell.undefined_reason)} n = ${cell.n}`}
+        title={describeCell(cell, basis)}
       >
         {NO_VALUE}
       </div>
@@ -159,7 +170,7 @@ function UpperTriangleCell({
     <div
       style={{ width: size, height: size, ...style }}
       className="flex items-center justify-center text-sm font-mono tabular-nums rounded-sm"
-      title={`r = ${cell.r.toFixed(2)}, ${formatPValue(cell.p)}, n = ${cell.n}`}
+      title={describeCell(cell, basis)}
     >
       {rStr}
     </div>
@@ -171,6 +182,7 @@ export default function ScatterMatrix({
   fullLabels,
   pairs,
   correlationMatrix,
+  correlationBasis,
   showRegLine,
   showJitter,
   isLoading,
@@ -239,8 +251,8 @@ export default function ScatterMatrix({
               if (j > i) {
                 const cell = correlationMatrix?.[i]?.[j]
                 return (
-                  <div key={key} role="gridcell" aria-label={cell ? `r = ${formatStat(cell.r)}` : ''}>
-                    <UpperTriangleCell cell={cell} size={cellSize} />
+                  <div key={key} role="gridcell" aria-label={cell ? `${fullLabels[i]} and ${fullLabels[j]}: ${describeCell(cell, correlationBasis)}` : ''}>
+                    <UpperTriangleCell cell={cell} basis={correlationBasis} size={cellSize} />
                   </div>
                 )
               }

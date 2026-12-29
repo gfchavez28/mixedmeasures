@@ -35,7 +35,9 @@ from ..services.id_set import in_id_set
 from ..services.participant_scores import withheld_rating_columns_in_project
 from ..auth import get_current_user
 from .code_analysis import _blind_scope
-from .helpers import _get_project_or_404, coder_scope_names, parse_int_list, sanitize_content_disposition, TEXT_TYPES
+from .helpers import (
+    _get_project_or_404, coder_scope_names, in_pieces, parse_int_list, sanitize_content_disposition, TEXT_TYPES,
+)
 from .export_helpers import csv_safe
 from ..schemas.text_analysis import (
     SubgroupFilter,
@@ -176,9 +178,8 @@ def not_compared_note(names: list[str]) -> str:
 #: said of a FILTER: who a threshold on a score keeps (``score ≥ 3``, moved by halves) reads
 #: each person's every-coder score off, and a mean filter prints the mean itself.
 def rating_filter_refusal(name: str) -> str:
-    return (f"“{name}” cannot filter while blind: it comes from participant scores, "
-            "which combine every coder's ratings, so who it keeps would show your "
-            "colleagues' judgements.")
+    return (f"“{name}” cannot filter while blind: it is worked out from coding that includes "
+            "your colleagues', so who it keeps would show their judgements.")
 
 
 def _refuse_rating_grouping(db: Session, project_id: int, column: DatasetColumn, blind_scope) -> None:
@@ -996,7 +997,7 @@ def export_cross_analysis(
     filename = f"cross_analysis_{col_names}.csv"
 
     return StreamingResponse(
-        output,
+        in_pieces(output),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

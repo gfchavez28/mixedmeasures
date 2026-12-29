@@ -74,6 +74,7 @@ vi.mock('@/lib/api', async () => {
     categoriesApi: { ...actual.categoriesApi, list: (...a: unknown[]) => listCategories(...a) },
     authApi: { ...actual.authApi, listCoders: (...a: unknown[]) => listCoders(...a) },
     codeAnalysisApi: { ...actual.codeAnalysisApi, coderCoverage: (...a: unknown[]) => coderCoverage(...a) },
+    codingMarksApi: { ...actual.codingMarksApi, list: async () => ({ marks: [], others: null }) },
     memosApi: { ...actual.memosApi, list: (...a: unknown[]) => listMemos(...a) },
     datasetsApi: { ...actual.datasetsApi, listColumns: (...a: unknown[]) => listDatasetColumns(...a) },
   }
@@ -284,7 +285,7 @@ describe('#1701 (D381) — the By Text table says what its context columns leave
     recordContext.mockResolvedValue(context(2))
     renderView()
     const notice = await screen.findByTestId('by-text-withheld')
-    expect(notice).toHaveTextContent(/^2 rating columns are hidden while blind\. /)
+    expect(notice).toHaveTextContent(/^2 columns worked out from coding are hidden while blind\. /)
     // Outside the grid: a conditional child inside a virtualised table risks the remount (#826).
     expect(screen.getByRole('grid').contains(notice)).toBe(false)
   })
@@ -395,7 +396,9 @@ describe('#956 — the header survives a progress count that fails or is still l
     // Blind is the default with two coders; the toggle is its only statement.
     expect(await screen.findByRole('button', { name: /Colleagues hidden/ })).toBeInTheDocument()
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
-    expect(screen.queryByText('Texts:')).not.toBeInTheDocument()
+    expect(screen.queryByText(/texts coded/)).not.toBeInTheDocument()
+    // #1629 — a mark does not rest on the count, so its button stays, and says no number.
+    expect(screen.getByRole('button', { name: 'Fully coded?' })).toBeInTheDocument()
   })
 
   it('a count that has not answered yet does not hide the toggle either', async () => {
@@ -420,14 +423,14 @@ describe('#956 — the header survives a progress count that fails or is still l
       .mockResolvedValueOnce({ by_column: [], overall_texts: { coded: 1, total: 2 }, overall_records: { coded: 1, total: 2 } })
     renderView()
     // React Query waits 1 s before its first retry.
-    expect(await screen.findByRole('progressbar', { name: 'Texts coded: 50%' }, { timeout: 4000 })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^1\/2 texts coded/ }, { timeout: 4000 })).toBeInTheDocument()
   })
 
   it('a successful count still renders both gauges beside the toggle', async () => {
     listCoders.mockResolvedValue(TWO_CODERS)
     renderView()
 
-    expect(await screen.findByRole('progressbar', { name: 'Texts coded: 50%' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '1/2 texts coded, 1 of 2 answers has a code (colleagues hidden)' })).toBeInTheDocument()
     expect(screen.getByRole('progressbar', { name: 'Records coded: 50%' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Colleagues hidden/ })).toBeInTheDocument()
     expect(screen.queryByText('Progress unavailable')).not.toBeInTheDocument()
@@ -695,6 +698,43 @@ function twoColumns(viewMode: 'by_text' | 'by_record' = 'by_text') {
   })
 }
 
+describe('#1629 — the "fully coded" button on Text Coding', () => {
+  const openPanel = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: /texts coded/ }))
+    return screen.findByRole('dialog')
+  }
+
+  it('every question on screen is listed, each with its own count', async () => {
+    twoColumns()
+    progress.mockResolvedValue({
+      by_column: [{ column_id: 10, coded: 1, total: 2 }, { column_id: 11, coded: 0, total: 3 }],
+      overall_texts: { coded: 1, total: 5 }, overall_records: { coded: 1, total: 3 },
+    })
+    renderView()
+    const panel = await openPanel()
+    expect((await within(panel).findAllByRole('listitem')).map(li => li.querySelector('div')!.textContent)).toEqual([
+      'Q71 of 2 answers coded', 'Q80 of 3 answers coded'])
+  })
+
+  it('its jump is offered where there is a list to jump in, and not on Cross-Analysis', async () => {
+    progress.mockResolvedValue({
+      by_column: [{ column_id: 10, coded: 1, total: 2 }],
+      overall_texts: { coded: 1, total: 2 }, overall_records: { coded: 1, total: 2 },
+    })
+    renderView()
+    await findRow(101)
+    const jump = { name: 'Show the answer without one' }
+    expect(await within(await openPanel()).findByRole('button', jump)).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', jump))
+    await waitFor(async () => expect(await findRow(101)).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Coding' }), { key: 'ArrowRight' })
+    expect(await screen.findByText('Cross-analysis panel')).toBeInTheDocument()
+    const panel = await openPanel()
+    expect(await within(panel).findByRole('button', { name: 'Mark as fully coded' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('button', jump)).not.toBeInTheDocument()
+  })
+})
+
 describe('#1747 — Text Coding\'s `j` never claims more than it walked', () => {
   it('🔴 with only the first page loaded and coded, it says what was walked — never "all coded"', async () => {
     // The second page never answers: the table's end-reached handler asks for it.
@@ -818,6 +858,53 @@ describe('#1965 — an open rating strip closes when the text it rates leaves th
     fireEvent.click(screen.getByRole('button', { name: 'Next record' }))
     expect(await screen.findByText('2 of 2')).toBeInTheDocument()
     expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+  })
+
+  // 🔴 #2221 — another ANSWER in the same list left it open, and the next number went to the answer before,
+  // which here can be off the screen.
+  it('🔴 #2221, By Text: another answer chosen closes it, by click and by arrow', async () => {
+    renderView()
+    const [first, second] = [await findRow(101), await findRow(102)]
+    for (const act of [() => fireEvent.click(first), () => fireEvent.keyDown(document.body, { key: 'ArrowUp' })]) {
+      fireEvent.click(second)
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await screen.findByTestId('magnitude-strip')   // positive control
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      act()
+      expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    }
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('🔴 #2221, By Record: another answer on the same card closes it', async () => {
+    twoColumns('by_record')
+    list.mockResolvedValue(page([
+      rated(102, { dataset_row_id: 1, row_identifier: 'R1' }),
+      text(103, 'Record 1, Q8.', { dataset_row_id: 1, row_identifier: 'R1', column_id: 11, column_name: 'Q8' }),
+    ], { total_texts: 2, total_rows: 1, has_more: false }))
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    renderView()
+    expect(await screen.findByText('1 of 1')).toBeInTheDocument()
+    const cards = async (words: string) => (await screen.findAllByRole('option')).find(o => o.textContent?.includes(words))!
+    fireEvent.click(await cards('Answer 102.'))
+    fireEvent.keyDown(document.body, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    fireEvent.click(await cards('Record 1, Q8.'))
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+  })
+
+  it('#2221: a search that takes the answer out of the list leaves its scale open; it names it, and rates it', async () => {
+    renderView()
+    fireEvent.click(await findRow(102))
+    fireEvent.keyDown(document.body, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    list.mockResolvedValue(page([text(101, 'The first response.')]))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search responses' }), { target: { value: 'first' } })
+    await waitFor(() => expect(document.getElementById('text-102')).toBeNull())
+    const strip = screen.getByTestId('magnitude-strip')
+    expect(await within(strip).findByTestId('magnitude-passage')).toHaveTextContent('R102: “The second response.”')
+    fireEvent.click(within(strip).getByRole('radio', { name: '3' }))
+    await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(1, expect.objectContaining({ dataset_value_id: 102, code_id: 7, magnitude: 3 })))
   })
 })
 

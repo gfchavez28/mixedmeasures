@@ -38,6 +38,7 @@ import { CrosswalkGrid } from '@/components/crosswalk/CrosswalkGrid'
 import { UnassignedPanel } from '@/components/crosswalk/UnassignedPanel'
 import { CrosswalkEmptyState } from '@/components/crosswalk/CrosswalkEmptyState'
 import { AllDatasetsOffState } from '@/components/crosswalk/AllDatasetsOffState'
+import { canAccept } from '@/components/crosswalk/ghost-state'
 import { SuggestionBanner } from '@/components/crosswalk/SuggestionBanner'
 import { SuggestionGhostRow } from '@/components/crosswalk/SuggestionGhostRow'
 import { SuggestEmptyFallback } from '@/components/crosswalk/SuggestEmptyFallback'
@@ -56,6 +57,7 @@ import { useCrosswalkDomainShape } from '@/components/crosswalk/useCrosswalkDoma
 import { useCrosswalkSelection } from '@/components/crosswalk/useCrosswalkSelection'
 import { useCrosswalkCollapse } from '@/components/crosswalk/useCrosswalkCollapse'
 import { useCrosswalkDialogState } from '@/components/crosswalk/useCrosswalkDialogState'
+import { useLandOnGroup } from '@/components/crosswalk/useLandOnGroup'
 import { useSuggestGroups } from '@/components/crosswalk/useSuggestGroups'
 import {
   useCrosswalkDnD,
@@ -239,9 +241,10 @@ export default function CrosswalkView() {
     [domains, allColumns, equivalenceGroups, reverseScoredColumnIds, metrics, failedScoreMetricDomainIds],
   )
 
+  const columnIdsByDomain = useMemo(() => computeColumnIdsByDomain(grid), [grid])
   const unassigned = useMemo(
-    () => computeUnassignedColumns(allColumns, domainMemberColumnIds),
-    [allColumns, domainMemberColumnIds],
+    () => computeUnassignedColumns(allColumns, columnIdsByDomain),
+    [allColumns, columnIdsByDomain],
   )
 
   const search = useCrosswalkSearch({ grid, unassigned })
@@ -250,7 +253,6 @@ export default function CrosswalkView() {
   // set. Used to transiently uncollapse those brackets so search highlights
   // are visible without mutating the persisted collapse set. Computed in
   // CrosswalkView (depends on grid + search); fed into useCrosswalkCollapse.
-  const columnIdsByDomain = useMemo(() => computeColumnIdsByDomain(grid), [grid])
   const domainIdsWithSearchMatches = useMemo(() => {
     if (!search.isActive || search.searchHighlightIds.size === 0) {
       return new Set<number>()
@@ -389,6 +391,9 @@ export default function CrosswalkView() {
   // #327: bracket order for the sortable's drag-end branch. The DnD hook
   // reads through optionsRef so this only needs to be referentially stable.
   const bracketIds = useMemo(() => domains.map((d) => d.id), [domains])
+  const landOnGroup = useLandOnGroup(bracketIds)
+  /** *New variable group* is open because *Add…* found no group to add to. */
+  const createFromAddRef = useRef(false)
 
   const handleNewBracketDrop = useCallback(
     (columnIds: number[]) => {
@@ -583,6 +588,21 @@ export default function CrosswalkView() {
     return () => clearTimeout(t)
   }, [pulseAddRowDomainId])
 
+  // "+ Add variable row" moves the focus to the first variable that can be
+  // added, once the panel is on screen. Only the button pulsed when the panel
+  // was open already (#2147), and nothing said where to go next.
+  const [panelFocusWanted, setPanelFocusWanted] = useState(false)
+  useEffect(() => {
+    if (!panelFocusWanted || !panelOpen) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one landing per press; consumed by the commit that shows the panel
+    setPanelFocusWanted(false)
+    const panel = document.querySelector('[data-testid="unassigned-panel"]')
+    // A closed section or a search may leave no card: then the first section.
+    const first = panel?.querySelector<HTMLElement>('[role="checkbox"]')
+      ?? panel?.querySelector<HTMLElement>('button[aria-expanded]')
+    first?.focus()
+  }, [panelFocusWanted, panelOpen])
+
   // ── Copy-recode hook ─────────────────────────────────────────────────────
   const openCopyRecode = useOpenCopyRecode({
     projectId: pid,
@@ -595,6 +615,11 @@ export default function CrosswalkView() {
     searchQuery: search.query,
     setSearchQuery: search.setQuery,
     ready: crosswalkLoad.status === 'ready',
+    showUngrouped: (egId) => {
+      const cards = unassigned.filter((c) => c.equivalence_group_id === egId)
+      if (cards.length > 0 && !panelOpen) togglePanel()
+      return cards.map((c) => `unassigned-card-${c.id}`)
+    },
   })
 
   // ── Mutation invocation helpers for children ─────────────────────────────
@@ -608,8 +633,15 @@ export default function CrosswalkView() {
     }) => {
       const hadMembers = (data.members?.length ?? 0) > 0
       mutations.createDomainMutation.mutate(data, {
-        onSuccess: () => {
+        onSuccess: (domain) => {
           setCreateDialogOpen(false)
+          // Closing it here does not go through `onOpenChange`: the columns a
+          // drop brought would be offered to the next group too.
+          setPendingCreateColumnIds(null)
+          // Made from *Add…*: its toolbar goes with the ticks, so there is no
+          // button to return to. Any other way in has one.
+          if (createFromAddRef.current) landOnGroup(domain.id)
+          createFromAddRef.current = false
           // Clear Unassigned selection only when the user opted to include
           // them as members — otherwise leave the selection intact so they
           // can bulk-assign later.
@@ -617,7 +649,10 @@ export default function CrosswalkView() {
         },
       })
     },
-    [mutations.createDomainMutation, setCreateDialogOpen, setSelectedUnassignedIds],
+    [
+      mutations.createDomainMutation, setCreateDialogOpen, setPendingCreateColumnIds,
+      setSelectedUnassignedIds, landOnGroup,
+    ],
   )
 
   const handleRenameDomain = useCallback(
@@ -658,7 +693,8 @@ export default function CrosswalkView() {
    *   1. If the unassigned panel is closed, open it (so the user can see
    *      what's draggable).
    *   2. If there are no unassigned columns, info toast (same as before).
-   *   3. Otherwise, pulse the bracket's row-end button to anchor attention.
+   *   3. Otherwise, pulse the bracket's row-end button to anchor attention
+   *      and move the focus to the panel's first variable.
    *
    * Researchers who prefer a checkbox-flow can right-click an unassigned
    * card → "Add to variable group…" → BulkAssignPickerDialog (preserved
@@ -678,6 +714,7 @@ export default function CrosswalkView() {
     }
     if (!panelOpen) togglePanel()
     setPulseAddRowDomainId(bracket.domain_id)
+    setPanelFocusWanted(true)
   }, [unassigned.length, allColumns.length, panelOpen, togglePanel])
 
   const handleDeleteRow = useCallback((row: RowData, cellCount: number) => {
@@ -932,8 +969,9 @@ export default function CrosswalkView() {
     handleAcceptAllSuggestions,
   } = useSuggestGroups({
     projectId: pid,
-    allColumns,
-    domainMemberColumnIds,
+    unassigned,
+    hasGroups: bracketIds.length > 0,
+    landOnGroup,
     mutationsRef,
   })
 
@@ -1022,7 +1060,7 @@ export default function CrosswalkView() {
           <main className="flex-1 min-w-0 overflow-y-auto">
             {showAllDatasetsOff ? (
               <AllDatasetsOffState />
-            ) : hasNoGroups && suggestActive && !suggestLoading && visibleSuggestions.length === 0 ? (
+            ) : hasNoGroups && visibleSuggestions.length === 0 && suggestActive && !suggestLoading ? (
               // Suggest finished, found nothing, and project has no brackets:
               // surface the three-CTA empty fallback (§2 item 42).
               <SuggestEmptyFallback
@@ -1030,7 +1068,7 @@ export default function CrosswalkView() {
                 onCreateBlank={() => setCreateDialogOpen(true)}
                 dragActive={activeDragColumnId != null}
               />
-            ) : hasNoGroups ? (
+            ) : hasNoGroups && visibleSuggestions.length === 0 ? (
               <CrosswalkEmptyState
                 datasetCount={projectDatasets.length}
                 onSuggest={handleSuggestClick}
@@ -1038,15 +1076,21 @@ export default function CrosswalkView() {
                 isSuggestLoading={suggestLoading}
               />
             ) : (
+              // The groups, the suggestions, or both: a project with no groups
+              // is where Suggest Groups is offered first, and its answer was
+              // drawn only beside groups (#2130). The grid draws nothing of
+              // its own without them.
               <>
-                <CrosswalkColumnHeaders
-                  activeDatasets={activeDatasets}
-                  columnCounts={datasetColumnCounts}
-                  allDatasetIds={projectDatasets.map((d) => d.dataset_id)}
-                  isMuted={datasetDots.isMuted}
-                  onToggleMute={datasetDots.toggleMuted}
-                  onColorChange={handleDatasetColorChange}
-                />
+                {!hasNoGroups && (
+                  <CrosswalkColumnHeaders
+                    activeDatasets={activeDatasets}
+                    columnCounts={datasetColumnCounts}
+                    allDatasetIds={projectDatasets.map((d) => d.dataset_id)}
+                    isMuted={datasetDots.isMuted}
+                    onToggleMute={datasetDots.toggleMuted}
+                    onColorChange={handleDatasetColorChange}
+                  />
+                )}
 
                 <CrosswalkGrid
                   grid={grid}
@@ -1085,10 +1129,17 @@ export default function CrosswalkView() {
 
                 {/* Phase 4.1/4.2: Suggest ghost rows render between existing
                  * brackets and the AddVariableGroupTile (Revision 7). */}
-                {suggestActive && visibleSuggestions.length > 0 && (
-                  <div data-testid="suggestion-ghost-list">
+                {visibleSuggestions.length > 0 && (
+                  <div
+                    data-testid="suggestion-ghost-list"
+                    role="group"
+                    aria-label={`Suggested variable groups, ${visibleSuggestions.length}`}
+                    tabIndex={-1}
+                    className="rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
                     <SuggestionBanner
                       suggestionCount={visibleSuggestions.length}
+                      acceptableCount={visibleSuggestions.filter(({ s }) => canAccept(s)).length}
                       isAccepting={mutations.bulkCreateDomainsMutation.isPending}
                       onAcceptAll={handleAcceptAllSuggestions}
                       onDismissAll={handleDismissAllSuggestions}
@@ -1138,7 +1189,10 @@ export default function CrosswalkView() {
             // pending drop seed so the next time the dialog opens via the
             // toolbar button or empty-state CTA it falls back to whatever
             // selection the Unassigned panel has.
-            if (!open) setPendingCreateColumnIds(null)
+            if (!open) {
+              setPendingCreateColumnIds(null)
+              createFromAddRef.current = false
+            }
           }}
           onConfirm={handleCreateDomain}
           loading={mutations.createDomainMutation.isPending}
@@ -1160,7 +1214,7 @@ export default function CrosswalkView() {
           title="Delete variable group?"
           description={
             deleteDomainConfirm
-              ? `"${deleteDomainConfirm.name}" and its scale score metric will be removed. Equivalence rows in this group stay intact — they just become Ungrouped rows.`
+              ? `"${deleteDomainConfirm.name}" and its scale score will be removed. Its variables move to Unassigned, and any links between them are kept.`
               : ''
           }
           confirmLabel="Delete group"
@@ -1211,23 +1265,19 @@ export default function CrosswalkView() {
             // (failed Σ badge / silent NULL member) it exists to prevent.
             const columnIds = Array.from(selectedUnassignedIds)
             if (rejectIneligibleAssignment(columnIds, columnsById)) return
-            const domain = domains.find((d) => d.id === bracketId)
             mutations.bulkAssignMutation.mutate(
+              { domainId: bracketId, columnIds },
               {
-                domainId: bracketId,
-                domainName: domain?.name ?? 'group',
-                columnIds: Array.from(selectedUnassignedIds),
-                allColumns,
-              },
-              {
-                onSuccess: (result) => {
-                  setBulkAssignOpen(false)
-                  if (result.succeeded.length > 0) {
-                    setSelectedUnassignedIds(new Set())
-                  }
-                },
+                onSuccess: () => setSelectedUnassignedIds(new Set()),
+                // A refusal keeps the ticks, and says what to do on the page behind.
+                onSettled: () => setBulkAssignOpen(false),
               },
             )
+          }}
+          onCreateGroup={() => {
+            setBulkAssignOpen(false)
+            createFromAddRef.current = true
+            setCreateDialogOpen(true)
           }}
           loading={mutations.bulkAssignMutation.isPending}
         />

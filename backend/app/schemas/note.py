@@ -36,8 +36,15 @@ class NoteResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ListedNote(NoteResponse):
+    #: Where a jump to this note goes: the shown passage that says its words (#2242,
+    #: `services/note_passage.py`). `segment_id` can be a turn that a merge or split hid.
+    #: Required on every list of notes, so none can forget to say it.
+    shown_segment_id: int | None
+
+
 class NoteListResponse(BaseModel):
-    notes: list[NoteResponse]
+    notes: list[ListedNote]
     total: int
 
 
@@ -48,6 +55,7 @@ class AllNotesConversationNote(BaseModel):
     content: str
     sequence_number: int
     segment_id: int | None
+    shown_segment_id: int | None  # #2242 — see ListedNote
     segment_text: str | None = None
     created_at: UTCTimestamp
     # #1761 LP-7: `include_archived` ADDS archived notes, so each one says which it
@@ -96,6 +104,7 @@ class AllNotesDocumentNote(BaseModel):
     content: str
     sequence_number: int
     segment_id: int | None
+    shown_segment_id: int | None  # #2242 — see ListedNote
     segment_text: str | None = None
     created_at: UTCTimestamp
     is_archived: bool  # #1761 LP-7 — see AllNotesConversationNote
@@ -112,6 +121,7 @@ class AllNotesObservationNote(BaseModel):
     content: str
     sequence_number: int
     segment_id: int | None
+    shown_segment_id: int | None  # #2242 — see ListedNote
     # The clip's LABEL, not transcript text — on an observation `Segment.text` is
     # the researcher's label for a time range and is frequently ''.
     segment_text: str | None = None

@@ -2,7 +2,8 @@
  * Ghost suggestion visual state derivation.
  *
  * `confident` — cross-dataset cluster with members_paired populated. Amber accent.
- * `unpaired`  — cross-dataset cluster where auto-pair couldn't decide. Greyed.
+ * `unpaired`  — cross-dataset cluster where auto-pair couldn't decide. Greyed, and it cannot be
+ *               accepted: the server refuses a group across datasets that is not fully paired (#2192).
  * `single`    — single-dataset cluster (no pairing needed). Green accent.
  *
  * Lives in its own file so SuggestionGhostRow.tsx satisfies the
@@ -21,4 +22,9 @@ export function getGhostState(suggestion: DomainSuggestion): GhostState {
   if (datasetIds.size <= 1) return 'single'
   if (suggestion.unpaired) return 'unpaired'
   return 'confident'
+}
+
+/** Whether a suggestion can be made into a group as it stands. */
+export function canAccept(suggestion: DomainSuggestion): boolean {
+  return getGhostState(suggestion) !== 'unpaired'
 }

@@ -26,6 +26,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
+import { Selection } from '@tiptap/pm/state'
 import { useIsFetching, useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, ListChecks, Pencil, Trash2 } from 'lucide-react'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
@@ -83,7 +84,7 @@ import { withheldAttributionColumn, withheldAttributionNote } from '@/lib/blind-
  */
 export const DETAIL_CELL_BOX = 'w-0 min-w-full'
 
-export default function JointDisplayView({ node, updateAttributes, deleteNode, selected, editor, extension }: NodeViewProps) {
+export default function JointDisplayView({ node, updateAttributes, getPos, selected, editor, extension }: NodeViewProps) {
   const { projectId } = useProjectLayout()
   const pid = Number(projectId)
   const isEditable = editor?.isEditable ?? true
@@ -180,6 +181,22 @@ export default function JointDisplayView({ node, updateAttributes, deleteNode, s
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const breakout = useReportBreakout(wrapperRef, view === 'report')
 
+  /** #2075 — the caret lands in the text where the display was: the pressed bin leaves with it, so
+   *  focus fell to <body>, where Ctrl+Z reaches no editor. The notice and its Undo are the
+   *  editor's (`removed-displays.ts`), so every other way to remove a display has them too. */
+  const removeDisplay = useCallback(() => {
+    const at = getPos()
+    if (at == null) return
+    editor.chain()
+      .command(({ tr }) => {
+        tr.delete(at, at + node.nodeSize)
+        tr.setSelection(Selection.near(tr.doc.resolve(Math.min(at, tr.doc.content.size))))
+        return true
+      })
+      .focus(undefined, { scrollIntoView: false })
+      .run()
+  }, [editor, getPos, node.nodeSize])
+
   /** One transaction on the node — the editor's history undoes it. */
   const commit = useCallback((next: JointDisplayModel) => updateAttributes({ display: next }), [updateAttributes])
 
@@ -274,7 +291,7 @@ export default function JointDisplayView({ node, updateAttributes, deleteNode, s
                     <Pencil className="w-3.5 h-3.5" aria-hidden />
                   </button>
                 )}
-                <button type="button" onClick={deleteNode} aria-label="Remove from canvas" title="Remove from canvas"
+                <button type="button" onClick={removeDisplay} aria-label={`Remove from canvas, Joint display: ${title}`} title="Remove from canvas"
                   className="p-1 rounded text-mm-text-faint hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30">
                   <Trash2 className="w-3.5 h-3.5" aria-hidden />
                 </button>

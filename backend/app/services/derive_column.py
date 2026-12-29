@@ -69,7 +69,7 @@ from sqlalchemy.orm import Session
 from ..models.dataset import DatasetColumn, DatasetValue
 from ..models.recode import RecodeDefinition, RecodeType, OutputType
 from .missing_values import _fmt_code
-from .recode import plan_definition_over_column
+from .recode import plan_definition_over_column, rule_has_answers
 
 
 class DeriveColumnError(Exception):
@@ -253,6 +253,12 @@ def derive_column(
     Returns ``(new_column, report)``. The caller commits.
     """
     plan = plan_derived_column(db, column, definition)
+    if not plan.mapped and not rule_has_answers(definition):
+        # Every box left empty (#2125): nothing is stale, and re-keying would find nothing.
+        raise DeriveColumnError(
+            f'"{definition.name}" has nothing filled in yet, so there is no variable to '
+            "create. Fill in at least one response and save the rule first."
+        )
     if not plan.mapped:
         # Every key stale against the column's text — #794's totally-dead case,
         # which promoting would 500 on. Here it would silently produce a column

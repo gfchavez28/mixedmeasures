@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react'
 import { toast } from 'sonner'
-import { FOCUS_RING_TABLE_CELL, SELECTED_TABLE_CELL } from '@/lib/selection'
+import { FOCUS_RING_TABLE_CELL, FOUND_TABLE_CELL, SELECTED_TABLE_CELL } from '@/lib/selection'
 import type { DatasetColumn, DatasetValueCell, RecodeDefinitionSummary } from '@/lib/api'
 import { useTheme } from '@/lib/theme-context'
 import { reflectReverseValue } from '@/lib/recode-utils'
@@ -56,9 +56,12 @@ export function computeDisplayValue(
     return { display: valueText, isNumeric: false, numericValue: null, isExcluded: true, maxValue: 0 }
   }
 
-  // Apply mapping
+  // Apply mapping. #2125: an EMPTY answer is no answer, as the server's
+  // `recode.py::_answers_by_lower_key` reads it; a 0 is a real code and stays.
   const lowerMap = new Map(
-    Object.entries(activeDef.mapping).map(([k, v]) => [k.toLowerCase(), v])
+    Object.entries(activeDef.mapping)
+      .filter(([, v]) => !(typeof v === 'string' && v.trim() === ''))
+      .map(([k, v]) => [k.toLowerCase(), v])
   )
   // #823(d): the RANGE channel, second — an explicit key beats a band, exactly
   // as `plan_definition_over_column` orders them. Without this the grid renders
@@ -148,11 +151,16 @@ interface EditableCellProps {
   isRovingStop?: boolean
   onSelect: () => void
   onStartEdit: () => void
-  onSave: (answerId: number, value: string | null) => void
-  onCancel: () => void
+  /** `goingTo`: what took the keyboard, when that is what closed the editor (#2266). */
+  onSave: (answerId: number, value: string | null, goingTo?: Element | null) => void
+  onCancel: (goingTo?: Element | null) => void
   onTabNav: (direction: 'next' | 'prev') => void
   onEnterNav: () => void
   onOpenText: (questionText: string, fullText: string) => void
+  /** What an empty cell says instead of a dash, where the column knows why it is empty. */
+  emptyText?: string
+  /** #1627 — the searched words are in this cell's stored answer. */
+  isFound?: boolean
 }
 
 /**
@@ -242,6 +250,8 @@ export default function EditableCell({
   onTabNav,
   onEnterNav,
   onOpenText,
+  emptyText,
+  isFound = false,
 }: EditableCellProps) {
   const { isDark } = useTheme()
   const [editValue, setEditValue] = useState('')
@@ -264,7 +274,9 @@ export default function EditableCell({
    * them, so they read on the numeric gradient below as well as on a plain cell.
    */
   const selectionRing = isSelected && !isEditing ? ` ${SELECTED_TABLE_CELL}` : ''
-  const focusRing = ` ${FOCUS_RING_TABLE_CELL}`
+  // The mark of a found cell rides the same string: it is on every display branch, and a seventh would
+  // take it with the ring.
+  const focusRing = ` ${FOCUS_RING_TABLE_CELL}` + (isFound ? ` ${FOUND_TABLE_CELL}` : '')
   const qType = column.column_type
 
   // Initialize edit value when entering edit mode. #1821: the number editor opens on a
@@ -286,8 +298,9 @@ export default function EditableCell({
     }
   }, [isEditing, editSeed])
 
-  /** Saves the editor's value; returns false when it refused, so Enter and Tab stay on the cell. */
-  const doSave = (): boolean => {
+  /** Saves the editor's value; returns false when it refused, so Enter and Tab stay on the cell.
+   *  Only the blur passes `goingTo`: closed by a key, the editor gives the keyboard back to its cell. */
+  const doSave = (...goingTo: [to?: Element | null]): boolean => {
     // 🔴 #897 — this used to `return` in silence, and that silence is the whole
     // reason the defect lasted: a cell is addressed by its `DatasetValue.id`
     // (`PATCH …/values/{value_id}`, no create), so a row that arrived without
@@ -310,18 +323,18 @@ export default function EditableCell({
     // refuse, keep the stored value, say so, and stay on the cell.
     if (numberInputHasBadText(inputRef.current)) {
       toast.error(`${columnDisplayLabel(column)} takes a number, so the cell was left as it was.`)
-      onCancel()
+      onCancel(...goingTo)
       return false
     }
     // 🔴 #1821 — a number editor opened on a label's CODE, left unchanged, writes NOTHING: the
     // code would make the server store the label's own spelling over a case variant (#1332:
     // stored cells are never rewritten) and log an edit nobody made. It closes as a cancel.
     if (editSeed !== (answer.value_text || '') && editValue === editSeed) {
-      onCancel()
+      onCancel(...goingTo)
       return true
     }
     const val = editValue.trim() || null
-    onSave(answer.id, val)
+    onSave(answer.id, val, ...goingTo)
     return true
   }
 
@@ -369,7 +382,7 @@ export default function EditableCell({
     // `columnDisplayLabel`, so the name matches the header's.
     const commonProps = {
       onKeyDown: handleKeyDown,
-      onBlur: () => doSave(),
+      onBlur: (e: React.FocusEvent) => doSave(e.relatedTarget),
       'aria-label': `Edit ${columnDisplayLabel(column)}`,
     }
 
@@ -494,10 +507,10 @@ export default function EditableCell({
     return (
       <td
         {...navProps}
-        className={`px-3 py-2 text-center text-mm-text-faint${selectionRing}${focusRing}`}
+        className={`px-3 py-2 text-center ${emptyText ? 'text-xs italic text-mm-text-muted whitespace-nowrap' : 'text-mm-text-faint'}${selectionRing}${focusRing}`}
         onClick={onSelect}
       >
-        &mdash;
+        {emptyText ?? <>&mdash;</>}
       </td>
     )
   }

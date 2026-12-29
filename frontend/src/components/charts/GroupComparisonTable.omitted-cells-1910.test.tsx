@@ -19,6 +19,8 @@ import { NO_VALUE, describeUndefined } from '@/lib/stat-format'
 afterEach(cleanup)
 
 const SIG = { show_05: true, show_01: true, show_001: true }
+/** One variable tested, so nothing to adjust for (#1859). */
+const ONE = { correction: 'holm', family_size: 1 }
 const GROUPS = ['School 10', 'School 11', 'School 12']
 const gs = (group: string) => ({ group, n: 5, mean: 5, sd: 1, median: 5, ci_lower: null, ci_upper: null, undefined_reason: null })
 
@@ -39,7 +41,7 @@ describe.each(['more_than_two_groups', 'insufficient_n'])('#1910 (d) — a test 
   const sentence = describeUndefined(reason)!
 
   it('draws three dashes, each hovering the sentence, none a description', () => {
-    render(<GroupComparisonTable groups={GROUPS} rows={[omitted(reason)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS} rows={[omitted(reason)]} sigLevels={SIG} basis={ONE} />)
     const cells = dashCells()
     expect(cells).toHaveLength(3)                     // population: the three test cells
     for (const td of cells) {
@@ -50,7 +52,7 @@ describe.each(['more_than_two_groups', 'insufficient_n'])('#1910 (d) — a test 
   })
 
   it('the sentence is in the tree once among the cells — the first cell’s own text', () => {
-    render(<GroupComparisonTable groups={GROUPS} rows={[omitted(reason)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS} rows={[omitted(reason)]} sigLevels={SIG} basis={ONE} />)
     const cells = dashCells()
     const exposed = cells.filter(td => (td.querySelector('.sr-only')?.textContent ?? '').includes(sentence))
     expect(exposed).toEqual([cells[0]])

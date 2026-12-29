@@ -74,7 +74,7 @@ class TestTheFileSaysWhatTheScreenSays:
     def test_an_excluded_group_is_named_in_a_scope_line(self, db_session):
         _seed(db_session)
         assert _csv(db_session)[0][0].startswith("Significance:")          # control
-        lines = _csv(db_session, exclude="B")
+        lines = _csv(db_session, exclude=["B"])
         assert lines[0] == ["Scope: groups excluded: B"]
         assert "B_n" not in next(l for l in lines if l and l[0] == "Variable")
 

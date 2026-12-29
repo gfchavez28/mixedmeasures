@@ -42,6 +42,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 // #1608 — the profile's read follows blind mode (`useBlindScope`); here it is every coder's.
 vi.mock('@/hooks/useBlindScope', () => ({ useBlindScope: () => ({ coderScope: undefined, scopeReady: true }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -64,6 +65,7 @@ function reportFor(p: Participant): WithdrawalReport {
     canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] },
     canvas_misfit_cases: 0,  // joint display slice 2 (r3-6)
     canvas_drift_stamps: 0,  // #1674 (D357)
+    memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
     ...NOWHERE_ELSE,
   }
 }
@@ -119,11 +121,11 @@ async function cacheThenLinkADocumentElsewhere() {
   renderPage()
   await screen.findByText('Jonas Berg')
   fireEvent.click(row())
-  const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+  const panel = await screen.findByRole('region', { name: 'Participant details' })
   await within(panel).findByText('Nothing else in this project is linked to this participant.')
   expect(withdrawalReport).toHaveBeenCalledTimes(1)
   fireEvent.click(within(panel).getByRole('button', { name: 'Close participant details' }))
-  await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
   jonas.linked_documents = [{ id: 11, name: 'Workplan J', source_format: 'txt' }]
 }
 
@@ -335,10 +337,11 @@ describe('#1152 — the panel reads afresh each time it opens', () => {
   it('re-opened within the 60 s, it lists a document made about them elsewhere — detail AND summary', async () => {
     await cacheThenLinkADocumentElsewhere()
     fireEvent.click(row())
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     // The detail's "Documents about them" section…
     expect(await within(panel).findByRole('link', { name: 'Workplan J' })).toBeInTheDocument()
-    // …and the withdrawal summary under it.
+    // …and the withdrawal summary under it, folded until it is asked for (row 63).
+    fireEvent.click(await within(panel).findByRole('button', { name: 'If this person withdraws' }))
     expect(await within(panel).findByText('Workplan J — a document about them, 2 passages')).toBeInTheDocument()
   })
 
@@ -350,7 +353,7 @@ describe('#1152 — the panel reads afresh each time it opens', () => {
     renderPage()
     await screen.findByText('Jonas Berg')
     fireEvent.click(row())
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     await within(panel).findByRole('heading', { level: 2, name: 'Jonas Berg' })
     await waitFor(() => expect(withdrawalReport).toHaveBeenCalledTimes(1))
 

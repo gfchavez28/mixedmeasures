@@ -63,7 +63,7 @@ class TestOneVocabulary:
         for t in MEMO_ENTITY_TYPES:
             MemoCreate(entity_type=t, entity_id=1)
         with pytest.raises(Exception):
-            MemoCreate(entity_type="participant", entity_id=1)
+            MemoCreate(entity_type="segment", entity_id=1)
         assert pattern.startswith("^(") and pattern.endswith(")$")
 
     def test_the_portability_remap_covers_every_type(self):

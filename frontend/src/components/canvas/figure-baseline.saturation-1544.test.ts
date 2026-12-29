@@ -35,7 +35,7 @@ describe('a saturation embed has a fingerprint (#1544)', () => {
   })
 
   it('an embed placed under this generation seeds instead of speaking', () => {
-    expect(CURRENT_FIGURE_EPOCH).toBe(3)
+    expect(fingerprintSaturation(curve([[1, 1]])).epoch).toBe(3)
     expect(figurePredatesBaseline({ hash: null, epoch: CURRENT_FIGURE_EPOCH }, fingerprintSaturation(curve([[1, 1]]))))
       .toBe(false)
   })

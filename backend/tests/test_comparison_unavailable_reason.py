@@ -239,9 +239,17 @@ class TestANonNumericVariableSaysSo:
 
     def test_a_nominal_variable_reports_its_type_not_an_empty_group(self, two_datasets):
         db = two_datasets
-        out = _compare(db, column_ids=[8272, 8271], grouping_column_id=8272)
+        # Another category than the grouping one, which has a reason of its own (row 62, 3b).
+        db.add(DatasetColumn(id=8274, dataset_id=PID, column_code="town", column_name="Town",
+                             column_text="Town", column_type=ColumnType.NOMINAL,
+                             sequence_order=2, display_order=2))
+        db.flush()
+        for i in range(6):
+            db.add(DatasetValue(row_id=8310 + i, column_id=8274, value_text="P" if i % 2 else "Q"))
+        db.flush()
+        out = _compare(db, column_ids=[8274, 8271], grouping_column_id=8272)
         by_label = {r["label"]: r for r in out["rows"]}
-        nominal = by_label["Site"]
+        nominal = by_label["Town"]
         assert {g["undefined_reason"] for g in nominal["group_stats"]} == {NOT_NUMERIC}
         assert nominal["test_omitted_reason"] == NOT_NUMERIC
         # ...and the numeric variable beside it is unaffected — the positive

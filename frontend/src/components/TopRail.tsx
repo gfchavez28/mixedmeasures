@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect, isValidElement, cloneElement } from 'react'
 import { FOCUS_RING } from '@/lib/selection'
+import { keepKeyInOverlay, keepKeyInOverlayExcept, overlayKeyDown } from '@/lib/keyboard-scope'
 import { Link, useNavigate, useLocation, matchPath } from 'react-router'
-import { OutboundLink } from '@/components/OutboundLink'
 import { useQuery } from '@tanstack/react-query'
 import {
   Sun,
@@ -32,7 +32,6 @@ import {
   Package,
   CircleDot,
   HelpCircle,
-  ExternalLink,
   type LucideIcon,
 } from 'lucide-react'
 import { backupApi } from '@/lib/api'
@@ -50,6 +49,7 @@ import { readRevealed } from '@/hooks/useBlindMode'
 import { useCoderCoverage } from '@/hooks/useCoderCoverage'
 import { useCoderSwitch } from '@/hooks/useCoderSwitch'
 import { useCreateCoder } from '@/hooks/useCreateCoder'
+import { useOpenExampleProject } from '@/hooks/useOpenExampleProject'
 import type { BreadcrumbSegment } from '@/layouts/ProjectLayout'
 import { compactLeafLabel } from '@/layouts/breadcrumbs'
 import { SECTION_TAG } from '@/lib/section-colors'
@@ -732,11 +732,15 @@ function TabDropdown({
           onMouseEnter={handleEnter}
           onMouseLeave={handleLeave}
         >
+          {/* #2042: the menu's own arrows, Home, End and Tab first, then every other bare key
+            * stays in the menu — a digit pressed on an item coded the passage behind it. Escape
+            * still reaches the `document` listener above, which closes the menu. */}
           <div
             className="min-w-[200px] rounded-md border border-white/[0.12] bg-[hsl(var(--mm-chrome))] shadow-lg py-1"
             role="menu"
+            tabIndex={-1}
             aria-label={`${tabId} quick navigation`}
-            onKeyDown={handleMenuKeyDown}
+            onKeyDown={overlayKeyDown(handleMenuKeyDown)}
           >
             {tabId === 'conversations' && (
               <ConversationsDropdown projectBase={projectBase} summary={summary} go={go} />
@@ -942,7 +946,8 @@ function ObservationsDropdown({
   )
 }
 
-function AnalysisDropdown({
+/** Exported for `AnalysisHubPage.test.tsx`: the Analysis page has a card for each of these. */
+export function AnalysisDropdown({
   projectBase,
   go,
 }: {
@@ -981,11 +986,13 @@ function AnalysisDropdown({
 }
 
 
-function HelpMenu() {
+/** Exported for its test. */
+export function HelpMenu() {
   // #411: the one global help affordance — a quiet popover, not a tour.
-  // Content is in-app (the desktop posture must not depend on the network);
-  // the worked-example pointer is the only outbound link.
+  // Content is in-app (the desktop posture must not depend on the network), the
+  // worked example included: it sent people to the website for it (#1868 a).
   const [open, setOpen] = useState(false)
+  const { openExample, openingExample } = useOpenExampleProject()
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -1005,7 +1012,10 @@ function HelpMenu() {
   }, [open])
 
   return (
-    <div ref={menuRef} className="relative">
+    // #2223: the stop is on the element that holds the BUTTON too. Opened by mouse, the keyboard is still on
+    // the button, and a digit coded the passage behind the open panel. `tabIndex={-1}` on the panel is the
+    // other half: without it a click on its words leaves the keyboard on the page.
+    <div ref={menuRef} className="relative" onKeyDown={open ? keepKeyInOverlayExcept('?') : undefined}>
       <button
         onClick={() => setOpen(v => !v)}
         className={`p-2 rounded text-[hsl(var(--mm-chrome-text-muted))] hover:text-[hsl(var(--mm-chrome-text))] transition-colors ${FOCUS_RING}`}
@@ -1017,10 +1027,16 @@ function HelpMenu() {
         <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
       {open && (
+        // #2042: a bare key pressed in the panel stays in it — a digit on its link coded the
+        // passage behind it — except `?`, which the panel's last line tells the reader to press.
+        // Escape still reaches the `document` listener above, which closes the panel.
         <div
           role="dialog"
+          tabIndex={-1}
           aria-label="Getting started"
-          className="absolute right-0 top-full mt-1 w-80 rounded-md border border-white/[0.1] bg-[hsl(var(--mm-chrome))] shadow-lg z-50 p-3 text-left"
+          onKeyDown={keepKeyInOverlayExcept('?')}
+          // Capped to a short window, where its last lines ran off the bottom (640×360: 390 px tall).
+          className="absolute right-0 top-full mt-1 w-80 max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-md border border-white/[0.1] bg-[hsl(var(--mm-chrome))] shadow-lg z-50 p-3 text-left"
         >
           <div className="text-xs font-semibold text-[hsl(var(--mm-chrome-text))] mb-1.5">
             Getting started
@@ -1037,15 +1053,17 @@ function HelpMenu() {
             <li>Compose findings on the Canvas and export</li>
           </ol>
           <p className="text-[11px] leading-relaxed text-[hsl(var(--mm-chrome-text-muted))] mb-2">
-            Prefer to explore first? Download the Ferncrest example project from{' '}
-            <OutboundLink
-              href="https://mixedmeasures.com"
-              className="text-[hsl(var(--mm-chrome-text))] underline underline-offset-2 hover:opacity-80"
+            Prefer to explore first? The Ferncrest example is a finished study, with invented
+            data. It opens as a project of its own.{' '}
+            <button
+              type="button"
+              onClick={() => { void openExample().then(opened => { if (opened) setOpen(false) }) }}
+              aria-disabled={openingExample || undefined}
+              aria-busy={openingExample || undefined}
+              className={`rounded-sm text-[hsl(var(--mm-chrome-text))] underline underline-offset-2 hover:opacity-80 aria-busy:cursor-wait aria-busy:opacity-50 ${FOCUS_RING}`}
             >
-              mixedmeasures.com
-              <ExternalLink className="inline w-2.5 h-2.5 ml-0.5 align-baseline" aria-hidden="true" />
-            </OutboundLink>{' '}
-            and open it with Import Project on the Projects page.
+              {openingExample ? 'Opening the example…' : 'Open the example project'}
+            </button>
           </p>
           <p className="text-[11px] leading-relaxed text-[hsl(var(--mm-chrome-text-muted))] mb-2">
             Publishing with Mixed Measures? Copy a citation for the version you analyzed
@@ -1070,7 +1088,7 @@ function HelpMenu() {
 }
 
 
-function UserMenu() {
+export function UserMenu() {
   // Track J · J1: a passwordless coder roster. The menu surfaces the active coder,
   // lets you switch to (or create) another, and links to Settings. Attribution /
   // who-coded-what reads the active coder; switching re-points it server-side.
@@ -1172,7 +1190,8 @@ function UserMenu() {
     'flex w-full items-center gap-2 px-3 py-1.5 text-xs text-[hsl(var(--mm-chrome-text-muted))] hover:text-[hsl(var(--mm-chrome-text))] hover:bg-white/[0.06] transition-colors'
 
   return (
-    <div ref={menuRef} className="relative">
+    // #2223: as the *Help* panel's, above.
+    <div ref={menuRef} className="relative" onKeyDown={open ? keepKeyInOverlay : undefined}>
       <button
         onClick={() => (open ? closeMenu() : setOpen(true))}
         className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs text-[hsl(var(--mm-chrome-text-muted))] hover:text-[hsl(var(--mm-chrome-text))] transition-colors ${FOCUS_RING}`}
@@ -1210,8 +1229,12 @@ function UserMenu() {
         <ChevronDown className="w-3 h-3" />
       </button>
       {open && (
+        // #2042: a bare key pressed in the menu stays in it — a digit on *New coder* coded the
+        // passage behind it. Escape still reaches the `document` listener above.
         <div
           role="menu"
+          tabIndex={-1}
+          onKeyDown={keepKeyInOverlay}
           className="absolute right-0 top-full mt-1 w-56 rounded-md border border-white/[0.1] bg-[hsl(var(--mm-chrome))] shadow-lg z-50 py-1"
         >
           <div className="px-3 py-1.5 text-[10px] text-[hsl(var(--mm-chrome-text-muted))]">

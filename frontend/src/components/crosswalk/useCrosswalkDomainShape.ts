@@ -10,10 +10,7 @@
  * Returned shapes:
  *   - `domainMemberColumnIds: Set<number>`
  *       Every column id that is a member of any domain. Drives the Cell
- *       context-menu's "Remove from variable group" item AND the
- *       computeUnassignedColumns + visibleSuggestions exclusion (Path A
- *       synthetic single-cell rows are domain members with null EG, see
- *       #334).
+ *       context-menu's "Remove from variable group" item.
  *   - `domainByColumnId: Map<number, number>`
  *       column_id → owning domain id. Used by the DnD hook to recognize
  *       cross-bracket gestures and route through `moveMembersMutation`.

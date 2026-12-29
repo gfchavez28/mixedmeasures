@@ -222,6 +222,16 @@ describe('VariableRulesUnavailable', () => {
     expect(note.textContent).not.toMatch(/score|recomputed from your coding|no usable rating/i)
   })
 
+  it('#2019 (b) — a code variable is described as answers, with a way out that works', () => {
+    render(<VariableRulesUnavailable refusal="managed_code" columnType="binary" />)
+    const note = screen.getByRole('note')
+    expect(note).toHaveTextContent(/answers are worked out from coding and from what is marked as fully coded/)
+    expect(note).toHaveTextContent(/not fully coded, or that they have none/)
+    expect(note).toHaveTextContent(/add a computed variable that uses this one/)
+    // Deriving needs a saved rule, and the server refuses that rule (#2019 a).
+    expect(note.textContent).not.toMatch(/score|usable rating|derive/i)
+  })
+
   it('…while a score column keeps its own words (the positive control)', () => {
     render(<VariableRulesUnavailable refusal="managed" columnType="numeric" />)
     expect(screen.getByRole('note')).toHaveTextContent(/scores recomputed from your coding/)

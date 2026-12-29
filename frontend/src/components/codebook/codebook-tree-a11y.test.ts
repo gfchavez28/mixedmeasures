@@ -121,4 +121,17 @@ describe('#701(a) — the Codebook tree can be entered from the keyboard', () =>
       'aria-activedescendant dangles for whichever branch is missing one',
     ).toBe(5)
   })
+
+  /**
+   * #2272 (c) — the tree holds the focus, so the browser asks IT for a menu (the menu key, Shift+F10), and
+   * only the nodes listened. Driven in Chrome: the menu opens under the cursor's node, Escape gives the
+   * keyboard back and a second press opens it again. The menu's own half: `codebook-node-menu-2272.test.tsx`.
+   */
+  it('the menu key opens the cursor node’s menu, and never while *Move to…* waits for a target', () => {
+    expect(SRC).toMatch(/aria-multiselectable\n/)  // always: Ctrl+Space works before anything is selected
+    expect(SRC).toContain('onContextMenu={handleTreeContextMenu}')
+    const handler = SRC.slice(SRC.indexOf('const handleTreeContextMenu'), SRC.indexOf('// ── Keyboard navigation'))
+    expect(handler).toContain('if (e.target !== e.currentTarget || targetingMode || !cursorNodeId) return')
+    expect(handler).toMatch(/openNodeMenu\(cursorNodeId,/)
+  })
 })

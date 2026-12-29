@@ -58,7 +58,7 @@ const GROUPED: SourceFrequenciesResponse = {
 const drawnOrder = (sortOrder: QualSortOrder, customOrder: number[] = []) =>
   yAxisCategories(render(
     <QualBarChart data={GROUPED} valueMode="count" denominatorMode="total" sortOrder={sortOrder}
-      customOrder={customOrder} groupBy="gender" />,
+      customOrder={customOrder} grouped />,
   ).container).map(c => c.category)
 
 describe('AL-5 — Sort orders the codes of a grouped bar chart', () => {

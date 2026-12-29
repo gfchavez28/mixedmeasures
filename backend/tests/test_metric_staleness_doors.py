@@ -72,9 +72,9 @@ ALLOWLIST: dict[str, str] = {
         "writes the cells (and value labels) of a NEW derived variable — no saved "
         "metric can name it yet",
     "routers/dataset.py::link_by_column":
-        "writes only `dataset_rows.participant_id` (#1054) — no saved metric or test "
-        "reads a row's participant link (checked 2026-10-13); the participant-score "
-        "table it can move is marked by `mark_participant_scores_stale`",
+        "writes only `dataset_rows.participant_id` (#1054), which moves no cell — the metrics "
+        "grouped through participants are marked by `mark_person_grouped_metrics_stale` "
+        "(`test_participant_table_doors.py` holds every door that links)",
     "routers/projects.py::delete_project":
         "deletes the WHOLE project (#1035) — every saved metric and test that could "
         "read these cells and rows is deleted in the same transaction",
@@ -186,12 +186,20 @@ def _is_route(fn) -> bool:
 
 
 class _Graph:
-    def __init__(self, modules: dict[str, str]):
+    """``writes`` and ``markers``: the question asked of the doors. `test_participant_table_doors.py`
+    asks its own through the same walk."""
+
+    def __init__(self, modules: dict[str, str], writes=writes, markers=MARKERS):
         self.units: dict[str, ast.AST] = {}
         self.doors: list[str] = []
         by_name: dict[str, list[str]] = defaultdict(list)
+        #: `from x import merge_segments as do_merge`: the call says `do_merge`, so without
+        #: this the conversation page's merge reached nothing (found 2026-12-15).
+        renamed: dict[str, dict[str, str]] = {}
         for mod, source in modules.items():
             tree = ast.parse(source)
+            renamed[mod] = {a.asname: a.name for n in ast.walk(tree)
+                            if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
             tops = []
             for node in tree.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -206,9 +214,12 @@ class _Graph:
                 if _is_route(node) or mod == BOOT_MODULE:
                     self.doors.append(key)
         self.writer = {k: writes(n) for k, n in self.units.items()}
-        refs = {k: _references(n) for k, n in self.units.items()}
+        refs = {}
+        for k, n in self.units.items():
+            alias = renamed[k.split("::")[0]]
+            refs[k] = {alias.get(name, name) for name in _references(n)}
         self.calls = {k: {t for name in r for t in by_name.get(name, ())} for k, r in refs.items()}
-        self.marks = {k for k, r in refs.items() if r & MARKERS}
+        self.marks = {k for k, r in refs.items() if r & markers}
 
     def reaches(self, start: str, pred):
         seen, stack = set(), [start]

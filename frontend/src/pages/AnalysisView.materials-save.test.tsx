@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   groupComparison: vi.fn(),
 }))
 
+import { resetTriedCacheForTests } from '@/lib/groupings-tried'
 // #1615 — the quantitative reads take the blind scope from this hook; every coder here.
 vi.mock('@/hooks/useAnalysisScope', () => ({ useAnalysisScope: () => ({ coderIds: null, coderScope: undefined, scopeKey: 'every-coder', scopeReady: true }) }))
 vi.mock('@/lib/api', async () => {
@@ -58,7 +59,10 @@ vi.mock('@/lib/api', async () => {
 })
 vi.mock('@/components/analysis/AnalysisSidebar', () => ({ default: () => null }))
 vi.mock('@/components/analysis/AnalysisChartRenderer', () => ({ default: () => null }))
-vi.mock('@/components/analysis/CorrelationsComparisonsContent', () => ({ default: () => null }))
+const shown = vi.hoisted(() => ({ content: null as null | Record<string, unknown> }))
+vi.mock('@/components/analysis/CorrelationsComparisonsContent', () => ({
+  default: (p: Record<string, unknown>) => { shown.content = p; return null },
+}))
 vi.mock('@/components/analysis/DataQualityTab', () => ({ DataQualityContent: () => null }))
 vi.mock('@/components/charts/ChartTypeToolbar', () => ({ default: () => null }))
 vi.mock('@/hooks/useQuickCompute', () => ({
@@ -68,11 +72,13 @@ vi.mock('@/hooks/useQuickCompute', () => ({
 import AnalysisView from './AnalysisView'
 import { quantChartKind } from '@/components/canvas/inline-chart-params'
 import { fetchChartTables } from '@/lib/canvas-export'
+// #1607 session E: the page keeps the groupings this visit tried per signed-in person (`useGroupingsTried`).
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 
 /** The R&C keys, by the sub-view that owns them (mirrors `material_config.py`). */
 const SHARED = ['rc_view', 'sig_levels']
 const CORRELATION = [
-  'corr_type', 'bonferroni', 'cell_format', 'corr_colors', 'show_scatter', 'show_reg_line', 'show_jitter',
+  'corr_type', 'bonferroni', 'correction', 'cell_format', 'corr_colors', 'show_scatter', 'show_reg_line', 'show_jitter',
 ]
 const COMPARISON = [
   'compare_by', 'compare_by_2', 'test_type', 'nonparametric', 'post_hoc_expanded',
@@ -161,8 +167,8 @@ async function exportBranch(config: Record<string, unknown>): Promise<'quickComp
   api.quickCompute.mockResolvedValue({ metrics: [] })
   api.crossTabulation.mockResolvedValue(null)
   api.groupComparison.mockResolvedValue({
-    groups: [], group_column_label: '', rows: [], bonferroni_warning: false,
-    bonferroni_threshold: null, unavailable_reason: 'no_group_values',
+    groups: [], group_column_label: '', rows: [], correction: 'holm',
+    family_size: 1, unavailable_reason: 'no_group_values',
   })
   await fetchChartTables(themeWithChart(config), 1, LENS)
   const called = [
@@ -246,6 +252,21 @@ describe('#1315 — each R&C save carries its OWN sub-view’s keys', () => {
     expect(present(saved.config, COMPARISON)).toEqual([])
     expect(quantChartKind(saved.config)).toBe('correlation')
     expect(await exportBranch(saved.config)).toBe('none')
+  })
+
+  it('#1607 session E: a comparison saves the groupings this visit tried, and the page shows their line', async () => {
+    sessionStorage.clear()
+    resetTriedCacheForTests()
+    sessionStorage.setItem('mm-groupings-tried:v1:1:1:comparisons', JSON.stringify({
+      groupings: [{ token: '3', name: 'Role' }, { token: '7', name: 'School' }], variables: ['column:5', 'column:6'],
+    }))
+    renderAt('?tab=rc&rcView=comparisons&compareBy=7&columns=5,6')
+    await waitFor(() => expect(shown.content?.groupingsTriedLine)
+      .toBe('In this visit you have compared 2 variables by 2 groupings: Role; School (shown here).'))
+    const saved = await save()
+    expect(saved.config.groupings_tried).toEqual({ groupings: ['Role', 'School'], current: 'School', variables: 2 })
+    sessionStorage.clear()
+    resetTriedCacheForTests()
   })
 
   it('R&C comparisons', async () => {

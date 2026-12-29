@@ -8,14 +8,32 @@ a grouping demographic column.
 import logging
 import math
 import statistics
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 from sqlalchemy.orm import Session
 
-from ..models.dataset import Dataset, DatasetColumn, VALUE_NUMERIC_TYPES
+from ..models.dataset import Dataset, DatasetColumn, DatasetValue, VALUE_NUMERIC_TYPES
+from .comparison_basis import list_correction_note
 from .correlations import _load_column_vectors, _load_domain_vectors, stale_score_domain_ids
-from .grouping import MISSING_GROUP_LABEL, load_grouping_values, order_value_labels
-from .metrics import _Z_975, _t_critical
+from .grouping import MISSING_GROUP_LABEL, order_value_labels
+from .metrics import COMPOSITE_SEPARATOR, _Z_975, _t_critical
+from .multiplicity import (
+    COMPARISON_CORRECTIONS,
+    CORRECTION_NONE,
+    DEFAULT_LIST_CORRECTION,
+    adjust_p_values,
+)
+from .people_grouping import (
+    NOT_BY_PERSON,
+    PeopleRead,
+    counted_twice,
+    read_people,
+    records_left_out,
+    values_by_record,
+)
 from .scale_scores import scale_score_metrics
 from .statistical_tests import (
     _classify_effect_cohens_d,
@@ -34,6 +52,7 @@ from .undefined_stats import (
     DOMAIN_SCORES_MISSING,
     DOMAIN_SCORES_NOT_COMPUTED,
     EMPTY_GROUP,
+    FORMS_THE_GROUPS,
     INSUFFICIENT_GROUPS,
     INSUFFICIENT_N,
     MORE_THAN_TWO_GROUPS,
@@ -41,6 +60,7 @@ from .undefined_stats import (
     NO_VARIABLES,
     NO_VARIANCE,
     NOT_NUMERIC,
+    PEOPLE_COUNTED_TWICE,
     finite_or_none,
 )
 
@@ -101,6 +121,10 @@ TEST_OMITTED_CSV_TEXT = {
     MORE_THAN_TWO_GROUPS: "A t-test compares two groups, and this comparison has more than "
                           "two that can be tested. Choose Auto or One-way ANOVA, or exclude "
                           "groups until two remain.",
+    FORMS_THE_GROUPS: "This variable forms the groups, so it is not compared across them.",
+    PEOPLE_COUNTED_TWICE: "This variable group covers datasets that share participants, so one "
+                          "person would count more than once. Compare the variables of one "
+                          "dataset instead.",
 }
 
 
@@ -279,10 +303,25 @@ def _mean_ci(values: list[float]) -> tuple[float | None, float | None]:
 # ── Main computation ────────────────────────────────────────────────────────
 
 
+def comparison_method_note(correction: str, family_size: int, *, with_d_interval: bool) -> str | None:
+    """The CSV's line about its p-values (#1859), or None when no test ran. The interval of
+    Cohen's d is each variable's own, so beside an adjusted p the file says so, as the code
+    comparison's does of its difference (#1323 D3)."""
+    note = list_correction_note(correction, family_size, "variable", "variables")
+    if note is None:
+        return None
+    if family_size < 2 or correction == CORRECTION_NONE:
+        return f"{note}."
+    interval = " The interval of d is not adjusted." if with_d_interval else ""
+    return f"{note}, and Sig reads the adjusted p.{interval}"
+
+
 def _no_comparison(
     reason: str,
     group_column_label: str = "",
     groups: list[str] | None = None,
+    correction: str = DEFAULT_LIST_CORRECTION,
+    left_out: dict | None = None,
 ) -> dict:
     """An empty comparison that says why (#823c · #827 · #830b family).
 
@@ -296,9 +335,10 @@ def _no_comparison(
         "groups": groups or [],
         "group_column_label": group_column_label,
         "rows": [],
-        "bonferroni_warning": False,
-        "bonferroni_threshold": None,
+        "correction": correction,
+        "family_size": 0,
         "unavailable_reason": reason,
+        "left_out": left_out,
     }
 
 
@@ -326,6 +366,145 @@ def _diagnose_no_rows(db: Session, project_id: int, domain_ids: list[int]) -> st
     return DOMAIN_SCORES_NOT_COMPUTED
 
 
+def _analysed_row_ids(values: dict[int, dict[int, float]], var_info: list[tuple]) -> set[int]:
+    """The records holding a value of at least one of these variables."""
+    return {row_id for vid, _, _ in var_info for row_id in values.get(vid, {})}
+
+
+@dataclass(frozen=True)
+class Grouping:
+    """Who is compared with whom. Decided once, by ``_decide_groups``, for the comparison and for
+    the R script that must reproduce it."""
+
+    #: Each analysed record's group. An excluded group's records keep their name here.
+    group_of: dict[int, str]
+    #: The groups compared, in the app's order; their number chooses the test.
+    groups: list[str]
+    #: Which grouping variables answer for a person (`people_grouping`).
+    people: PeopleRead = NOT_BY_PERSON
+    #: Variables not compared, because one person would count more than once.
+    refused: frozenset[int] = frozenset()
+    #: Variables not compared, because they are what forms the groups.
+    themselves: frozenset[int] = frozenset()
+    left_out: dict | None = None
+
+
+def _forming_the_groups(column_ids: Iterable[int], *grouping: int | None) -> frozenset[int]:
+    """The variables compared that are the grouping itself (`FORMS_THE_GROUPS`)."""
+    return frozenset(column_ids) & frozenset(g for g in grouping if g is not None)
+
+
+def _decide_groups(
+    db: Session,
+    project_id: int,
+    row_ids: set[int],
+    grouping_column_id: int,
+    grouping_column_id_2: int | None,
+    exclude_groups: list[str] | None,
+    records_of: Mapping[int, Iterable[int]] | None = None,
+    themselves: frozenset[int] = frozenset(),
+) -> Grouping:
+    """The groups over these records — the ONE place they are decided, and so whether two of them
+    mean a t-test.
+
+    ``records_of`` is each variable GROUP's own records. Only a variable group can reach two
+    datasets, so only one can count a person twice.
+    """
+    people = read_people(db, project_id, (grouping_column_id, grouping_column_id_2), row_ids)
+    group_of = _load_grouping_map(
+        db, grouping_column_id, grouping_column_id_2, list(row_ids), project_id, people,
+    )
+    excluded = set(exclude_groups or [])
+    refused = counted_twice(
+        records_of or {}, {r: g for r, g in group_of.items() if g and g not in excluded}, people)
+    others = {r for v, records in (records_of or {}).items() if v not in refused for r in records}
+    if refused and others:
+        # A variable not compared decides nothing for the ones that are. Alone, it still shows
+        # its groups, beside the reason.
+        row_ids = others
+        group_of = {r: g for r, g in group_of.items() if r in others}
+    return Grouping(
+        group_of=group_of,
+        # #406: numeric group labels order numerically
+        groups=[g for g in order_value_labels(set(g for g in group_of.values() if g))
+                if g not in excluded],
+        people=people,
+        refused=refused,
+        themselves=themselves,
+        left_out=records_left_out(
+            row_ids, group_of, people,
+            _names_that_leave_out(db, grouping_column_id, grouping_column_id_2, people)),
+    )
+
+
+def _names_that_leave_out(
+    db: Session, grouping_column_id: int, grouping_column_id_2: int | None, people: PeopleRead,
+) -> list[str]:
+    """The grouping variables a record must answer to be compared: the first always, the second
+    where it answers for a person (elsewhere a blank there is a "(Missing)" group)."""
+    if not people.column_ids:
+        return []
+    ids = [grouping_column_id]
+    if grouping_column_id_2 in people.column_ids:
+        ids.append(grouping_column_id_2)
+    named = {
+        cid: name or text or "" for cid, name, text in db.query(
+            DatasetColumn.id, DatasetColumn.column_name, DatasetColumn.column_text,
+        ).filter(DatasetColumn.id.in_(ids))
+    }
+    return [named[cid] for cid in ids if cid in named]
+
+
+def compared_groups(
+    db: Session,
+    project_id: int,
+    column_ids: list[int],
+    domain_ids: list[int],
+    grouping_column_id: int,
+    grouping_column_id_2: int | None,
+    exclude_groups: list[str] | None,
+) -> Grouping:
+    """Whom ``compute_group_comparison`` would compare, for the R export: the script's test must
+    be chosen over the same groups (#1859's build), and refuse the same variables.
+
+    ⚠️ Over the records that HOLD a value of these variables, never every record of the
+    dataset: a question asked of two of three schools is a t-test in the app, and the
+    script ran an ANOVA (p = .00145 against .00166).
+
+    The record ids alone: an export asks once per saved comparison, and loading every
+    value of ten variables over 40,000 records took 1.4 s each."""
+    records_of: dict[int, Iterable[int]] = {}
+    themselves: frozenset[int] = frozenset()
+    if column_ids:
+        owned = [cid for (cid,) in db.query(DatasetColumn.id)
+                 .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
+                 .filter(DatasetColumn.id.in_(column_ids), Dataset.project_id == project_id)]
+        themselves = _forming_the_groups(owned, grouping_column_id, grouping_column_id_2)
+
+        def holding_a_value(of: list[int]) -> set[int]:
+            return {rid for (rid,) in db.query(DatasetValue.row_id).filter(
+                DatasetValue.column_id.in_(of), DatasetValue.value_numeric.isnot(None),
+            ).distinct()}
+
+        # The same two steps as `compute_group_comparison`: the variables really compared first.
+        row_ids = (holding_a_value([c for c in owned if c not in themselves])
+                   or (holding_a_value(owned) if themselves else set()))
+    else:
+        values, var_info, _ = _load_domain_vectors(db, domain_ids, project_id)
+        row_ids = _analysed_row_ids(values, var_info)
+        records_of = _records_of(values, var_info)
+    if not row_ids:
+        return Grouping({}, [])
+    return _decide_groups(db, project_id, row_ids, grouping_column_id, grouping_column_id_2,
+                          exclude_groups, records_of, themselves)
+
+
+def _records_of(
+    values: dict[int, dict[int, float]], var_info: list[tuple],
+) -> dict[int, Iterable[int]]:
+    return {vid: values.get(vid, {}).keys() for vid, _, _ in var_info}
+
+
 def compute_group_comparison(
     db: Session,
     project_id: int,
@@ -337,12 +516,20 @@ def compute_group_comparison(
     include_effect_size_ci: bool,
     exclude_groups: list[str] | None = None,
     nonparametric: bool = False,
+    correction: str = DEFAULT_LIST_CORRECTION,
     include_qq: bool = False,
 ) -> dict:
     """Compute group comparisons for all selected variables.
 
     Loads all data in batch, groups by demographic column in-memory,
     then runs t-test/ANOVA per variable.
+
+    🔴 **The rows are a SET of tests, one per variable, so they are corrected as one
+    (#1859, D413/D415).** A test's ``p`` is its variable's own and never moves;
+    ``p_adjusted`` is what a star reads. The family is the variables whose test RAN: a
+    refused row is not in it. ⚠️ The correction takes the UNROUNDED p, so the runners
+    return it unrounded and each is rounded for the wire at the end, here. Tukey's pairs
+    are already corrected inside their own variable and are not in this family.
 
     ⚠️ ``include_qq`` is OPT-IN, unlike every other diagnostic here, and the
     asymmetry is deliberate: `box_summary` and `normality_check` are O(1) in the
@@ -351,6 +538,10 @@ def compute_group_comparison(
     and serialize tens of thousands of pairs for the four chart types that never
     draw them. It is requested by the one panel that shows it.
     """
+    if correction not in COMPARISON_CORRECTIONS:
+        raise ValueError(f"a group comparison cannot be corrected with {correction!r}")
+    nothing = partial(_no_comparison, correction=correction)
+
     # Determine source type
     if column_ids:
         values, var_info = _load_column_vectors(db, column_ids, project_id)
@@ -366,20 +557,29 @@ def compute_group_comparison(
         values, var_info, _unscored = _load_domain_vectors(db, domain_ids, project_id)
         source_type = "domain"
     else:
-        return _no_comparison(NO_VARIABLES)
+        return nothing(NO_VARIABLES)
 
     if not var_info:
-        return _no_comparison(NO_VARIABLES)
+        return nothing(NO_VARIABLES)
 
     # Get grouping column label. #390: join Dataset.project_id so a foreign
     # column id can't resolve a label (defense-in-depth; matches correlations).
-    group_col = (
-        db.query(DatasetColumn.column_name, DatasetColumn.column_text)
-        .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
-        .filter(DatasetColumn.id == grouping_column_id, Dataset.project_id == project_id)
-        .first()
-    )
-    group_column_label = (group_col.column_name or group_col.column_text) if group_col else ""
+    def _label_of(column_id: int) -> str:
+        col = (
+            db.query(DatasetColumn.column_name, DatasetColumn.column_text)
+            .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
+            .filter(DatasetColumn.id == column_id, Dataset.project_id == project_id)
+            .first()
+        )
+        return (col.column_name or col.column_text or "") if col else ""
+
+    # #2041: two groupings at once are named as the pair, as the page's menus and a saved
+    # chart's name say it (`lib/groupings-tried.ts::pairName`), so the title, the pictures' and
+    # the CSV's file names follow. It named the first alone, beside groups that name both.
+    group_column_label = _label_of(grouping_column_id)
+    if grouping_column_id_2 is not None and group_column_label:
+        if second_label := _label_of(grouping_column_id_2):
+            group_column_label = f"{group_column_label} × {second_label}"
 
     # #830(b): which of these variables can hold a number at all.
     #
@@ -402,10 +602,13 @@ def compute_group_comparison(
             if ctype not in VALUE_NUMERIC_TYPES
         }
 
-    # Collect all row IDs across all variables
-    all_row_ids: set[int] = set()
-    for vid, _, _ in var_info:
-        all_row_ids.update(values.get(vid, {}).keys())
+    # Row 62 (3b): a variable that forms the groups is not compared, so it does not decide whom
+    # the others compare: answered by everyone, it turned a t-test of two schools into an ANOVA
+    # of three. On its own it still shows its groups, beside the reason.
+    themselves = (_forming_the_groups(column_ids, grouping_column_id, grouping_column_id_2)
+                  if source_type == "column" else frozenset())
+    all_row_ids = (_analysed_row_ids(values, [v for v in var_info if v[0] not in themselves])
+                   or _analysed_row_ids(values, var_info))
 
     if not all_row_ids:
         # 🔴 #823(c). The grouping column has not been looked at yet, so any
@@ -413,24 +616,21 @@ def compute_group_comparison(
         # used to print ("fewer than 2 groups") was exactly that. The variables
         # produced no rows; for a variable GROUP the reason is recoverable and
         # actionable, so recover it.
-        return _no_comparison(
+        return nothing(
             _diagnose_no_rows(db, project_id, domain_ids) if source_type == "domain"
             else NO_VARIABLES,
             group_column_label,
         )
 
-    # Load grouping values for all rows
-    group_map = _load_grouping_map(
-        db, grouping_column_id, grouping_column_id_2, list(all_row_ids), project_id,
+    grouping = _decide_groups(
+        db, project_id, all_row_ids, grouping_column_id, grouping_column_id_2, exclude_groups,
+        _records_of(values, var_info) if source_type == "domain" else None, themselves,
     )
-
-    # Determine unique groups (#406: numeric group labels order numerically)
-    unique_groups = order_value_labels(set(g for g in group_map.values() if g))
-
-    # Filter out excluded groups
-    if exclude_groups:
-        excluded = set(exclude_groups)
-        unique_groups = [g for g in unique_groups if g not in excluded]
+    group_map, unique_groups = grouping.group_of, grouping.groups
+    # What a row says when it is not compared at all, whatever its values.
+    not_compared = {vid: NOT_NUMERIC for vid in non_numeric_ids} | {
+        vid: PEOPLE_COUNTED_TWICE for vid in grouping.refused} | {
+        vid: FORMS_THE_GROUPS for vid in grouping.themselves}
 
     if len(unique_groups) < 2:
         # 🔴 #827. "Fewer than 2 groups" is true here only when the grouping
@@ -438,10 +638,11 @@ def compute_group_comparison(
         # the analysis and the grouping column do not share rows at all — the
         # cross-dataset case — and telling a researcher their 3-group variable
         # has fewer than 2 groups sends them to inspect data that is fine.
-        return _no_comparison(
+        return nothing(
             INSUFFICIENT_GROUPS if group_map else NO_GROUP_VALUES,
             group_column_label,
             unique_groups,
+            left_out=grouping.left_out,
         )
 
     # Determine effective test type
@@ -451,7 +652,7 @@ def compute_group_comparison(
     # Build comparison rows
     rows = []
     for var_id, label, full_label in var_info:
-        var_values = values.get(var_id, {})
+        var_values = {} if var_id in grouping.refused | grouping.themselves else values.get(var_id, {})
 
         # Split values by group
         grouped: dict[str, list[float]] = {g: [] for g in unique_groups}
@@ -474,7 +675,7 @@ def compute_group_comparison(
                 group_stats.append({
                     "group": g, "n": 0, "mean": None, "sd": None,
                     "median": None, "ci_lower": None, "ci_upper": None,
-                    "undefined_reason": NOT_NUMERIC if var_id in non_numeric_ids else EMPTY_GROUP,
+                    "undefined_reason": not_compared.get(var_id, EMPTY_GROUP),
                 })
                 continue
             m = statistics.mean(gvals)
@@ -513,8 +714,8 @@ def compute_group_comparison(
         )
         # The row's own refusal follows the same rule: `_run_test` can only see
         # empty lists and reports EMPTY_GROUP, which is a claim about the data.
-        if test_result is None and var_id in non_numeric_ids:
-            test_omitted_reason = NOT_NUMERIC
+        if test_result is None and var_id in not_compared:
+            test_omitted_reason = not_compared[var_id]
 
         # #1329 (D51): the groups this row SHOWS and its tests leave out — the
         # same function `_run_test` asks, with the same inputs, so the sentence
@@ -546,21 +747,24 @@ def compute_group_comparison(
             "qq": qq_summary({g: grouped[g] for g in unique_groups}) if include_qq else None,
         })
 
-    # Bonferroni warning
-    num_comparisons = len(rows)
-    bonferroni_warning = num_comparisons >= 5
-    bonferroni_threshold = round(0.05 / num_comparisons, 6) if num_comparisons > 0 else None
+    # #1859: the tests that ran, corrected as the set they are, then rounded for the wire.
+    tested = [row["test"] for row in rows if row["test"]]
+    for test, adjusted in zip(tested, adjust_p_values([t["p"] for t in tested], correction)):
+        test["p_adjusted"] = round(adjusted, 6)
+        test["p"] = round(test["p"], 6)
 
     return {
         "groups": unique_groups,
         "group_column_label": group_column_label,
         "rows": rows,
-        "bonferroni_warning": bonferroni_warning,
-        "bonferroni_threshold": bonferroni_threshold,
+        "correction": correction,
+        "family_size": len(tested),
         # Present on EVERY response, `None` when rows were produced — the client
         # branches on rows, and a field that only sometimes exists invites a
         # consumer to infer its absence means something.
         "unavailable_reason": None,
+        # Row 62 (3a): how many records are in no group, when the groups come from participants.
+        "left_out": grouping.left_out,
         # #1168 R7 — the groups whose stored scale scores are out of date.
         "stale_domain_ids": (
             stale_score_domain_ids(db, [v[0] for v in var_info], project_id)
@@ -578,30 +782,36 @@ def _load_grouping_map(
     grouping_column_id_2: int | None,
     row_ids: list[int],
     project_id: int | None = None,
+    people: PeopleRead = NOT_BY_PERSON,
 ) -> dict[int, str]:
     """Load group labels for rows, optionally compositing two columns.
 
-    #384: recognized N/A values are excluded (via load_grouping_values) so they
+    #384: recognized N/A values are excluded (via values_by_record) so they
     don't form a spurious comparison group; rows missing a primary group are
     dropped by the `if g` filter in the caller, as truly-missing values already are.
-    #390: ``project_id`` threads an ownership join through load_grouping_values
+    #390: ``project_id`` threads an ownership join through values_by_record
     (defense-in-depth — matches the correlations path).
+
+    A variable in ``people.column_ids`` is read through each record's participant.
     """
-    primary = load_grouping_values(db, grouping_column_id, row_ids, project_id=project_id)
+    def read(column_id: int) -> dict[int, str]:
+        return values_by_record(db, column_id, row_ids, people, project_id)
+
+    primary = read(grouping_column_id)
 
     if not grouping_column_id_2:
         return primary
 
     # Secondary grouping — composite labels with " · " separator
-    secondary = load_grouping_values(db, grouping_column_id_2, row_ids, project_id=project_id)
+    secondary = read(grouping_column_id_2)
 
     composite: dict[int, str] = {}
     for rid in set(primary.keys()) | set(secondary.keys()):
         p = primary.get(rid)
         s = secondary.get(rid)
         if p and s:
-            composite[rid] = f"{p} \u00b7 {s}"
-        elif p:
+            composite[rid] = f"{p}{COMPOSITE_SEPARATOR}{s}"
+        elif p and grouping_column_id_2 not in people.column_ids:
             # The RESIDUAL: a row with a primary group and no secondary value.
             # It used to be labelled with the bare primary name (#823l), which
             # in a crossed table sits directly beside `X · Under 45` and
@@ -614,8 +824,10 @@ def _load_grouping_map(
             # Excel export has labelled its own missing bucket since #506, and
             # two spellings of one concept is how an exported table and a
             # rendered one start disagreeing.
-            composite[rid] = f"{p} · {MISSING_GROUP_LABEL}"
-        # If only secondary, skip — primary grouping is required
+            composite[rid] = f"{p}{COMPOSITE_SEPARATOR}{MISSING_GROUP_LABEL}"
+        # If only secondary, skip — primary grouping is required. And a second variable that
+        # answers for a person leaves out whoever has no answer, as it does when it comes first:
+        # an unfinished person is no group (the order of the two changed who was tested).
 
     return composite
 
@@ -641,6 +853,9 @@ def _run_test(
     nonparametric: bool = False,
 ) -> tuple[dict | None, str | None]:
     """Run a statistical test, returning ``(result, omitted_reason)``.
+
+    ⚠️ The result's ``p`` is UNROUNDED: ``compute_group_comparison`` corrects it as one of
+    a set and then rounds both (#1859).
 
     Exactly one of the two is set. A bare ``None`` used to be the whole answer,
     which is #566: the row rendered blank delta/p/d cells and the researcher had
@@ -762,7 +977,7 @@ def _run_t_test(
         "test_type": "independent_t_test",
         "statistic": round(float(t_stat), 4),
         "df": round(float(df), 4),
-        "p": round(float(p_value), 6),
+        "p": float(p_value),
         "effect_size": round(cohens_d, 4),
         "effect_size_type": "cohens_d",
         # #1782 (F-10): the denominator this d was computed on, stated beside it —
@@ -836,7 +1051,7 @@ def _run_anova(
         "statistic": round(float(f_stat), 4),
         "df": float(df_between),
         "df2": float(df_within),
-        "p": round(float(p_value), 6),
+        "p": float(p_value),
         "effect_size": round(eta_squared, 4),
         "effect_size_type": "eta_squared",
         "effect_size_label": _classify_effect_eta_squared(eta_squared),
@@ -941,7 +1156,7 @@ def _run_mann_whitney(
         "statistic": round(float(u_stat), 4),
         # #1735: no "df" — a rank-sum U has no degrees of freedom (R's
         # `wilcox.test` reports none). It carried n1 + n2 − 2, a t-test's.
-        "p": round(float(p_value), 6),
+        "p": float(p_value),
         # D58 — chosen by the data, so stated (the fifteenth stated-basis member).
         "p_method": p_method,
         "effect_size": round(r, 4),
@@ -980,7 +1195,7 @@ def _run_kruskal_wallis(
         "test_type": "kruskal_wallis",
         "statistic": round(float(h_stat), 4),
         "df": float(k - 1),
-        "p": round(float(p_value), 6),
+        "p": float(p_value),
         "effect_size": round(eps2, 4),
         "effect_size_type": "epsilon_squared",
         "effect_size_label": _classify_effect_epsilon_squared(eps2),

@@ -16,12 +16,21 @@ export interface Note {
   passage_hidden?: 'merged' | 'split' | null
 }
 
+/** A note as a list sends it. Read where to go through `lib/note-passage-hidden.ts::placeOfNote`. */
+export interface ListedNote extends Note {
+  /** #2242 — the passage on the screen that says this note's words: `segment_id`, or what a merge or
+   *  split put in its place. Null with a `segment_id`: nothing did. Required on every list. */
+  shown_segment_id: number | null
+}
+
 // All-Notes hierarchy types
 export interface AllNotesConvNote {
   id: number
   content: string
   sequence_number: number
   segment_id: number | null
+  /** #2242 — see `ListedNote`. */
+  shown_segment_id: number | null
   segment_text: string | null
   created_at: string
   /** #1761 LP-7 — `include_archived` adds archived notes, so each says which it is. Required on all four kinds. */
@@ -69,6 +78,8 @@ export interface AllNotesDocNote {
   content: string
   sequence_number: number
   segment_id: number | null
+  /** #2242 — see `ListedNote`. */
+  shown_segment_id: number | null
   segment_text: string | null
   created_at: string
   is_archived: boolean
@@ -85,6 +96,8 @@ export interface AllNotesObservationNote {
   content: string
   sequence_number: number
   segment_id: number | null
+  /** #2242 — see `ListedNote`. */
+  shown_segment_id: number | null
   /** The clip's LABEL (often ''), not transcript text. */
   segment_text: string | null
   created_at: string
@@ -114,6 +127,8 @@ export interface ObservationNote {
   id: number
   observation_id: number
   segment_id: number | null
+  /** #2242 — see `ListedNote`. */
+  shown_segment_id: number | null
   content: string
   segment_sequence_order: number | null
   segment_text_snippet: string | null
@@ -124,7 +139,7 @@ export interface ObservationNote {
 // API functions - Notes
 export const notesApi = {
   listForConversation: (conversationId: number, includeArchived = false) =>
-    api.get<{ notes: Note[]; total: number }>(`/conversations/${conversationId}/notes`, {
+    api.get<{ notes: ListedNote[]; total: number }>(`/conversations/${conversationId}/notes`, {
       params: { include_archived: includeArchived },
     }).then(res => res.data),
   create: (conversationId: number, data: { content: string; segment_id?: number; excerpt_id?: number }) =>

@@ -22,10 +22,14 @@ from ..schemas.note import (
     AllNotesObservation,
     AllNotesResponse,
 )
+from ..services.note_passage import NotePassages
 from ..auth import get_current_user
 from .helpers import _get_project_or_404
 
 router = APIRouter(prefix="/api/projects", tags=["all-notes"])
+
+#: How much of a passage or an answer is shown beside its note.
+CONTEXT_LIMIT = 200
 
 
 @router.get("/{project_id}/all-notes", response_model=AllNotesResponse)
@@ -65,6 +69,7 @@ async def get_all_notes(
     conv_notes = conv_notes_q.order_by(Conversation.name, Note.sequence_number).all()
 
     # Group by conversation, then by speaker
+    passages = NotePassages(db, conv_notes)
     conv_map: dict[int, dict] = {}
     for note in conv_notes:
         conv = note.conversation
@@ -77,18 +82,13 @@ async def get_all_notes(
                 "speakers": {},
             }
 
-        # Truncate segment text to 200 chars for context preview
-        segment_text = None
-        if note.segment and note.segment.text:
-            raw = note.segment.text
-            segment_text = raw[:200] + ("..." if len(raw) > 200 else "")
-
         note_data = AllNotesConversationNote(
             id=note.id,
             content=note.content,
             sequence_number=note.sequence_number,
             segment_id=note.segment_id,
-            segment_text=segment_text,
+            shown_segment_id=passages.shown(note),
+            segment_text=passages.words(note, CONTEXT_LIMIT) or None,
             created_at=note.created_at,
             is_archived=note.is_archived,
         )
@@ -157,11 +157,10 @@ async def get_all_notes(
                 "rows": {},
             }
 
-        # Truncate source text to 200 chars for context preview
         source_text = None
         if dv.value_text:
             raw = dv.value_text
-            source_text = raw[:200] + ("..." if len(raw) > 200 else "")
+            source_text = raw[:CONTEXT_LIMIT] + ("..." if len(raw) > CONTEXT_LIMIT else "")
 
         note_data = AllNotesCommentNote(
             id=note.id,
@@ -222,6 +221,7 @@ async def get_all_notes(
 
     doc_notes = doc_notes_q.order_by(Document.name, Note.id).all()
 
+    passages = NotePassages(db, doc_notes)
     doc_map: dict[int, dict] = {}
     for note in doc_notes:
         doc = note.document
@@ -233,17 +233,13 @@ async def get_all_notes(
                 "notes": [],
             }
 
-        segment_text = None
-        if note.segment and note.segment.text:
-            raw = note.segment.text
-            segment_text = raw[:200] + ("..." if len(raw) > 200 else "")
-
         doc_map[did]["notes"].append(AllNotesDocumentNote(
             id=note.id,
             content=note.content,
             sequence_number=note.sequence_number,
             segment_id=note.segment_id,
-            segment_text=segment_text,
+            shown_segment_id=passages.shown(note),
+            segment_text=passages.words(note, CONTEXT_LIMIT) or None,
             created_at=note.created_at,
             is_archived=note.is_archived,
         ))
@@ -259,7 +255,7 @@ async def get_all_notes(
     #
     # A note here may be floating (observation_id only) or anchored to a clip
     # (segment_id too). `Segment.text` on a clip is the researcher's LABEL for a
-    # time range and is often '' — the falsy check below leaves context_text None
+    # time range and is often '' — the `or None` below leaves segment_text None
     # in that case rather than emitting an empty quote block.
     obs_notes_q = (
         db.query(Note)
@@ -280,6 +276,7 @@ async def get_all_notes(
 
     obs_notes = obs_notes_q.order_by(Observation.name, Note.sequence_number).all()
 
+    passages = NotePassages(db, obs_notes)
     obs_map: dict[int, dict] = {}
     for note in obs_notes:
         obs = note.observation
@@ -291,17 +288,13 @@ async def get_all_notes(
                 "notes": [],
             }
 
-        clip_label = None
-        if note.segment and note.segment.text:
-            raw = note.segment.text
-            clip_label = raw[:200] + ("..." if len(raw) > 200 else "")
-
         obs_map[oid]["notes"].append(AllNotesObservationNote(
             id=note.id,
             content=note.content,
             sequence_number=note.sequence_number,
             segment_id=note.segment_id,
-            segment_text=clip_label,
+            shown_segment_id=passages.shown(note),
+            segment_text=passages.words(note, CONTEXT_LIMIT) or None,
             created_at=note.created_at,
             is_archived=note.is_archived,
         ))

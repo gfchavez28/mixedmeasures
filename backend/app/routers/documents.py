@@ -45,6 +45,11 @@ from ..schemas.document import DocumentSegmentPreviewRequest, DocumentSegmentUpd
 from ..schemas.common import utc_wire
 from ..auth import get_current_user
 from ..services.audit import log_action
+from ..services.canvas_quote_sources import (  # #2128, #2133
+    follow_rename, follow_words, quoted_as, words_on,
+)
+from ..services.kept_names import file_name_of
+from ..services.note_passage import NotePassages
 from ..services.participant_scores import mark_participant_scores_stale
 from ..services.document_import import (
     extract_document,
@@ -263,7 +268,8 @@ async def import_document(
     document = Document(
         project_id=project_id,
         name=doc_name,
-        source_filename=filename,
+        # #2185: never the file's own name, which can be the one that was replaced here.
+        source_filename=file_name_of(doc_name, source_format),
         source_format=source_format,
         segmentation_mode=mode,
         page_count=extracted.page_count,
@@ -724,8 +730,10 @@ async def update_document(
         # Row 45 step 4 — row 46's link is a score input: it is what makes a
         # document's coded passages belong to a person. Ungated.
         mark_participant_scores_stale(db, project_id)
+    was = quoted_as(document)
     for field_name, value in update_fields.items():
         setattr(document, field_name, value)
+    follow_rename(db, project_id, document, was)
 
     log_action(
         db,
@@ -787,6 +795,8 @@ async def delete_document(
         details={"name": doc_name},
     )
 
+    if document.participant_id is not None:
+        mark_participant_scores_stale(db, project_id)  # D408 — its codings go with it
     db.delete(document)
     db.commit()
 
@@ -880,6 +890,7 @@ async def update_document_segment(
     segment = _edit_target_segment(db, document_id, segment_id)
     text = _stored_paragraph_text(data.text)
 
+    said = words_on(db, project_id, segment)  # #2133
     quote_rebase, audit = apply_text_edit(
         db, segment, text,
         remove_excerpt_ids=data.remove_excerpt_ids,
@@ -887,6 +898,7 @@ async def update_document_segment(
             (o.excerpt_id, o.start_offset, o.end_offset) for o in data.excerpt_offsets
         ],
     )
+    follow_words(db, project_id, segment, said)
     log_action(
         db,
         action="segment_updated",
@@ -993,14 +1005,16 @@ async def list_document_notes(
         .all()
     )
 
+    passages = NotePassages(db, notes)
     return [
         {
             "id": n.id,
             "document_id": n.document_id,
             "segment_id": n.segment_id,
+            "shown_segment_id": passages.shown(n),  # #2242: where a jump goes
             "content": n.content,
             "segment_sequence_order": n.segment.sequence_order if n.segment else None,
-            "segment_text_snippet": (n.segment.text[:100] + "...") if n.segment and len(n.segment.text) > 100 else (n.segment.text if n.segment else None),
+            "segment_text_snippet": passages.words(n, limit=100),
             "created_at": utc_wire(n.created_at),
             "updated_at": utc_wire(n.updated_at),
         }

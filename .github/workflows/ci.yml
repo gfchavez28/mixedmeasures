@@ -133,10 +133,12 @@ jobs:
     # 24.04 is a deliberate re-anchor, made here and in release.yml's verify job together.
     # Never ubuntu-22.04: it preinstalls CRAN R 4.6.1, which apt will not downgrade.
     runs-on: ubuntu-24.04
-    # 35 since 2026-11-16 (#1666's sibling): the 11-16 weekly backend job took 20 min 25 s
-    # of the old 25 (it was 20 + 5 for the R toolchain install, #642). A job timeout skips
-    # even the `!cancelled()` HARD gate below, so keep the margin; re-measure at close-outs.
-    timeout-minutes: 35
+    # 60 since 2026-12-28: the 35-minute limit (2026-11-16) cancelled run 52371656877 with
+    # 8,461 of 10,105 tests run and none failed. The suite had grown from 8,737 tests on
+    # 12-21, and that runner took 34% longer over the same 392 test files, so size this for
+    # a slow runner (~40 min that day), never the usual one. A job timeout skips even the
+    # `!cancelled()` HARD gate below, so keep the margin; re-measure at close-outs.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend

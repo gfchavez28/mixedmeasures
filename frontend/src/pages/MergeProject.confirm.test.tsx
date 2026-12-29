@@ -17,7 +17,7 @@ afterEach(cleanup)
  */
 const MODEL: MergeCoderPreview = {
   original_id: 2, username: 'Model-1', coder_type: 'ai', archived: false, file_app_count: 40,
-  local_match: null,
+  file_mark_count: 0, local_match: null,
   name_in_use: { username: 'Model-1', coder_type: 'human', reason: 'kind', new_username: 'Model-1 (2)' },
   match_options: [],
   machine_provenance: { model: 'gpt-4o-2024-08-06', access: 'api' },
@@ -25,14 +25,14 @@ const MODEL: MergeCoderPreview = {
 }
 const PERSON: MergeCoderPreview = {
   original_id: 1, username: 'Ana', coder_type: 'human', archived: false, file_app_count: 12,
-  local_match: { id: 5, username: 'Ana', archived: false, local_app_count: 30, basis: 'identity' },
+  file_mark_count: 0, local_match: { id: 5, username: 'Ana', archived: false, local_app_count: 30, basis: 'identity' },
   name_in_use: null, match_options: [{ id: 5, username: 'Ana', archived: false }],
   machine_provenance: null, create_username: 'Ana (2)',
 }
 /** #1352 — the colleague whose name is every install's first coder. */
 const NAMESAKE: MergeCoderPreview = {
   original_id: 3, username: 'Researcher', coder_type: 'human', archived: false, file_app_count: 7,
-  local_match: { id: 1, username: 'Researcher', archived: false, local_app_count: 40, basis: 'name' },
+  file_mark_count: 0, local_match: { id: 1, username: 'Researcher', archived: false, local_app_count: 40, basis: 'name' },
   name_in_use: null, match_options: [{ id: 1, username: 'Researcher', archived: false }],
   machine_provenance: null, create_username: 'Researcher (2)',
 }
@@ -94,6 +94,23 @@ describe('#1034 — the confirm step', () => {
     renderStep([PERSON], { 1: { action: 'match', target_user_id: 5 } })
     expect(screen.queryByText(/Machine coder ·/)).not.toBeInTheDocument()
     expect(screen.getByText('The same coder as “Ana” here.')).toBeInTheDocument()
+  })
+})
+
+describe('#2017 — a person who brings only "fully coded" marks', () => {
+  const LEAD: MergeCoderPreview = { ...PERSON, original_id: 4, username: 'Lead', file_app_count: 0,
+    file_mark_count: 13, local_match: null, match_options: [], create_username: 'Lead' }
+
+  it('their row says the marks beside the codings', () => {
+    renderStep([PERSON, LEAD], { 1: { action: 'match', target_user_id: 5 }, 4: { action: 'create' } })
+    expect(screen.getByText('0 codings · 13 “fully coded” marks')).toBeInTheDocument()
+    expect(screen.getByText('12 codings')).toBeInTheDocument()
+  })
+
+  it('🔴 is not counted as a second person who coded (the sentence said agreement became available)', () => {
+    renderStep([PERSON, LEAD], { 1: { action: 'match', target_user_id: 5 }, 4: { action: 'create' } }, [5])
+    expect(screen.getByText(/Fewer than two people will have coded this project/)).toBeInTheDocument()
+    expect(screen.queryByText(/become available/)).not.toBeInTheDocument()
   })
 })
 

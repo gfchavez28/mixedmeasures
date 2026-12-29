@@ -77,7 +77,7 @@ const TEXTS: CodeTextsResponse = {
   datasets: [{
     dataset_id: 3, dataset_name: 'Survey', text_count: 1,
     texts: [{
-      dataset_value_id: 101, value_text: 'an answer', word_count: 2, row_identifier: 'R1',
+      dataset_value_id: 101, dataset_row_id: 301, column_id: 4, value_text: 'an answer', word_count: 2, row_identifier: 'R1',
       dataset_name: 'Survey', column_name: 'Q1', applied_code_ids: CODE_IDS, applied_code_details: DETAILS,
       counted_as_no_response: false,
     }],

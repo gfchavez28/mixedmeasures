@@ -91,9 +91,10 @@ describe('deleting a variable is gated in exactly one place', () => {
     expect(offering.map(f => f.rel).sort(), 'the offering set changed — is the new surface gated?')
       .toEqual([
         'components/ColumnEditorPopover.tsx',
-        'components/DatasetGridComponents.tsx',
         'components/DeleteVariableDialog.tsx',
         'components/VariableActions.tsx',
+        // #1627 — the header's menu, right click and arrow both, left `DatasetGridComponents.tsx`.
+        'components/dataset-grid/HeadingMenu.tsx',
       ])
   })
 

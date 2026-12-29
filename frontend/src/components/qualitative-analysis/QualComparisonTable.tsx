@@ -6,11 +6,12 @@ import { noCodingNote, noCodingScope, withNoCodingLabel } from '@/lib/coding-com
 import {
   COMPARISON_UNIT_PASSAGE,
   cannotReachSignificance, comparisonMethodNote, deltaIntervalSpoken, deltaIntervalTitle, deltaIntervalVisual,
-  describeOmittedTest, unitCount,
+  describeOmittedTest, emptyComparisonMessage, unitCount,
 } from '@/lib/comparison-basis'
 import { columnSort, type SortDir } from '@/lib/column-sort'
 import { SortableColumnHeader } from '@/components/ui/sortable-column-header'
-import { QualComparisonUndefinedNote } from './QualComparisonUndefinedNote'
+import CodeRowButton from './CodeRowButton'
+import { QualComparisonLeftOutNote, QualComparisonUndefinedNote } from './QualComparisonUndefinedNote'
 import type {
   DemographicComparisonResponse,
   CodeComparisonEntry,
@@ -22,6 +23,8 @@ interface QualComparisonTableProps {
   data: DemographicComparisonResponse
   showEffectSize?: boolean
   onCodeClick?: (codeId: number) => void
+  /** #1607 session E (D416) — the groupings-tried line, already worded (the page's or a saved chart's). */
+  triedLine?: string | null
 }
 
 type SortKey = 'code' | 'category' | 'delta' | 'p' | 'effect' | 'count'
@@ -87,6 +90,7 @@ export default function QualComparisonTable({
   data,
   showEffectSize = true,
   onCodeClick,
+  triedLine = null,
 }: QualComparisonTableProps) {
   const { groups, group_totals, codes: allEntries } = data
   const is2Group = groups.length === 2
@@ -190,7 +194,7 @@ export default function QualComparisonTable({
   }, [entries, sortKey, sortDir, groups])
 
   if (entries.length === 0) {
-    return <div className="text-center py-16 text-mm-text-muted">No comparison data available.</div>
+    return <div className="text-center py-16 text-mm-text-muted">{emptyComparisonMessage(data)}</div>
   }
 
   return (
@@ -212,6 +216,7 @@ export default function QualComparisonTable({
           </button>
         </div>
       )}
+      <QualComparisonLeftOutNote data={data} />
       <QualComparisonUndefinedNote groups={undefinedGroups} />
       <div data-scrollable-table="" className="overflow-x-auto border rounded-lg">
         <table className="w-full text-xs" style={{ borderCollapse: 'collapse' }}>
@@ -290,8 +295,11 @@ export default function QualComparisonTable({
         {is2Group ? ` \u0394 Prop = ${groups[0]} \u2212 ${groups[1]}.` : ''}
         {data.basis && !data.basis.test_omitted_reason ? ' Significance: * p<.05, ** p<.01, *** p<.001 (adjusted).' : ''}
       </p>
-      {/* #1626 (D244): participants with no coding in scope count as "did not use"
-          every code — said once, inside the component so the PNG and the Canvas
+      {/* #1607 session E (D416): which groupings this visit has tried — inside the component, so
+          the PNG and the Canvas embed carry it. */}
+      {triedLine && <p data-testid="groupings-tried" className="text-xs text-mm-text-faint mt-1">{triedLine}</p>}
+      {/* #1626 (D244): participants with no coding in scope count as "not applied"
+          for every code — said once, inside the component so the PNG and the Canvas
           embed carry it. */}
       {noCodingSentence && (
         <p className="text-xs text-mm-text-muted mt-1" data-no-coding-note="">
@@ -346,11 +354,11 @@ function ComparisonRow({
 
   return (
     <tr
-      className="hover:bg-mm-surface-hover cursor-pointer transition-colors"
+      className={`hover:bg-mm-surface-hover transition-colors ${onCodeClick ? 'cursor-pointer' : ''}`}
       onClick={() => onCodeClick?.(entry.code_id)}
     >
       <td className="px-2 py-1.5 border-b border-r whitespace-nowrap">
-        {entry.code_name}
+        {onCodeClick ? <CodeRowButton>{entry.code_name}</CodeRowButton> : entry.code_name}
       </td>
       <td className="px-2 py-1.5 border-b border-r text-mm-text-muted">
         {entry.category_name ?? '\u2013'}

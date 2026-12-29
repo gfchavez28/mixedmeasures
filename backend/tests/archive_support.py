@@ -88,6 +88,23 @@ def write_archive(dst: Path, manifest: dict, payload: dict, extras: dict | None 
     return dst
 
 
+def drop_file_coders(path: Path, coder_ids) -> Path:
+    """Rewrite a file, in place, as one from before #2017 / #2037: these people are not in
+    its list (an older build listed only the people who coded), here or in the merge
+    preview's block. What else names them stays as it was — the case a reader of the
+    file must still handle by dropping the reference."""
+    gone = set(coder_ids)
+    payload, extras = archive_payload(path), archive_extras(path)
+    manifest = json.loads(_zipfile(path).read("manifest.json"))
+    payload["coders"] = [c for c in payload["coders"] if c["_original_id"] not in gone]
+    block = extras.get("merge_preview.json")
+    if block is not None:
+        preview = json.loads(block)
+        preview["coders"] = [c for c in preview["coders"] if c["_original_id"] not in gone]
+        extras["merge_preview.json"] = json.dumps(preview).encode()
+    return write_archive(path, manifest, payload, extras)
+
+
 def archive_extras(source) -> dict[str, bytes]:
     """Every member that is not the manifest, `project.json` or an entity entry."""
     zf = _zipfile(source)

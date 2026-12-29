@@ -693,7 +693,7 @@ function ThemeSection({
                 onClick={() => onUpdateTheme(theme.id, { section_type: isTheme ? 'prose' : 'theme' })}
                 className="p-1 rounded text-mm-text-muted hover:text-mm-text hover:bg-mm-bg transition-colors"
                 title={isTheme ? 'Convert to section' : 'Convert to theme'}
-                aria-label={isTheme ? 'Convert to section' : 'Convert to theme'}
+                aria-label={`${isTheme ? 'Convert to section' : 'Convert to theme'}, ${theme.name}`}
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
               </button>

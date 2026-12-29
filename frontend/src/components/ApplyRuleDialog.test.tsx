@@ -114,6 +114,41 @@ describe('ApplyRuleDialog', () => {
     })
   })
 
+  describe('#2085 — a category group promises only what it does', () => {
+    // Driven 2026-12-22 on two variables: in effect, the grid shows the groups, and frequencies,
+    // charts and comparisons keep every original answer. Only a numeric variable loses something.
+    const GROUP = defn({ recode_type: 'category_group', output_type: 'categorical' })
+    const dialog = () => screen.getByRole('alertdialog')
+
+    it('says charts keep the original answers, and how to use the groups there', () => {
+      renderDialog(GROUP, 'nominal')
+      expect(dialog()).toHaveAccessibleDescription(/data grid will show this rule’s groups/)
+      expect(dialog()).toHaveAccessibleDescription(/Charts, tables and comparisons will keep using the original answers/)
+      expect(dialog()).toHaveAccessibleDescription(/choose Create as new variable instead/)
+      expect(dialog()).not.toHaveTextContent(/will use the new numbers/)
+    })
+
+    it('warns that it cannot be undone only where numbers are removed', () => {
+      renderDialog(GROUP, 'nominal')
+      expect(dialog()).not.toHaveTextContent(/cannot be undone|not kept anywhere/)
+      cleanup()
+      renderDialog(GROUP, 'ordinal')
+      expect(dialog()).toHaveTextContent(/This cannot be undone/)
+    })
+
+    it('does not say an answer in no group is emptied: it shows as typed', () => {
+      renderDialog({ ...GROUP, unmapped_values: ['Brookside'] }, 'nominal')
+      expect(dialog()).toHaveTextContent('One answer is in no group and will show as it is: Brookside.')
+      expect(dialog()).not.toHaveTextContent(/left empty/)
+    })
+
+    it('leaves a scale map its promise and its warning', () => {
+      renderDialog(defn(), 'ordinal')
+      expect(dialog()).toHaveAccessibleDescription(/will use the new numbers from now on/)
+      expect(dialog()).toHaveTextContent(/This cannot be undone/)
+    })
+  })
+
   it('confirms only on the explicit action', () => {
     const { onConfirm } = renderDialog()
     expect(onConfirm).not.toHaveBeenCalled()

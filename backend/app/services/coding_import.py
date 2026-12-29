@@ -260,26 +260,6 @@ def undo_formula_defang(cell: str) -> str:
     return cell
 
 
-def decode_csv(raw: bytes) -> str:
-    """Bytes to text, UTF-8 first.
-
-    ⚠️ `utf-8-sig` so a BOM from Excel is consumed rather than becoming part of
-    the first header name — the trap `codebook_exchange.py` records for `.qdc`
-    (#764), reached by the same route. A cp1252 fallback covers the other thing
-    Excel emits; anything else is refused with its own sentence rather than
-    decoded into mojibake that would then fail to match any unit.
-    """
-    for encoding in ("utf-8-sig", "cp1252"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    raise CodingImportError(
-        "This file is not readable as text. Save it as CSV with UTF-8 encoding "
-        "and try again."
-    )
-
-
 def parse_rows(text: str) -> list[ParsedRow]:
     """The CSV as rows, or raise `CodingImportError` naming what is missing.
 

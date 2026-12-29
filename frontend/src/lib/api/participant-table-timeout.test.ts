@@ -26,10 +26,10 @@ beforeEach(() => {
 
 describe('#1073 (b) — the participant table is never timed out by the client', () => {
   it.each([
-    ['createParticipantsDataset', '/projects/3/datasets/participants'],
-    ['refreshParticipantsDataset', '/projects/3/datasets/participants/refresh'],
-  ] as const)('%s turns the client timeout off', async (method, expectedPath) => {
-    await datasetsApi[method](3)
+    ['createParticipantsDataset', '/projects/3/datasets/participants', () => datasetsApi.createParticipantsDataset(3)],
+    ['refreshParticipantsDataset', '/projects/3/datasets/participants/refresh', () => datasetsApi.refreshParticipantsDataset(3, false)],
+  ] as const)('%s turns the client timeout off', async (_method, expectedPath, call) => {
+    await call()
     expect(post).toHaveBeenCalledTimes(1)
     const [path, , config] = post.mock.calls[0] as [string, unknown, { timeout?: number }]
     expect(path).toBe(expectedPath)

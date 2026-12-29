@@ -1,4 +1,4 @@
-import { useRef, useCallback, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useRef, useCallback, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   TriangleAlert,
   Download,
@@ -23,6 +23,8 @@ import {
   shapeComparisonGroupedBars,
   type ChartFormatting,
 } from '@/lib/chart-data'
+import { comparisonCorrection, type ListCorrection } from '@/lib/list-correction'
+import { isNotCompared } from '@/lib/untested-groups'
 import ChartExportWrapper from '@/components/charts/ChartExportWrapper'
 import CorrelationMatrixTable from '@/components/charts/CorrelationMatrixTable'
 import ScatterMatrix from '@/components/charts/ScatterMatrix'
@@ -31,6 +33,7 @@ import DumbbellChart from '@/components/charts/DumbbellChart'
 import BoxPlotChart from '@/components/charts/BoxPlotChart'
 import QQPlotChart from '@/components/charts/QQPlotChart'
 import GroupedScalarBarChart from '@/components/charts/GroupedScalarBarChart'
+import ComparisonMethodNote from '@/components/analysis/ComparisonMethodNote'
 import ComparisonTestStrip from '@/components/analysis/ComparisonTestStrip'
 import {
   COMPARISON_CHART_TYPES,
@@ -40,6 +43,8 @@ import {
 import { useAnalysisScope } from '@/hooks/useAnalysisScope'
 import ComparisonUnavailable from '@/components/analysis/ComparisonUnavailable'
 import StaleScaleScoresNotice from '@/components/analysis/StaleScaleScoresNotice'
+import ParticipantTableOutOfDateNotice from '@/components/analysis/ParticipantTableOutOfDateNotice'
+import ScoreChooser from '@/components/analysis/ScoreChooser'
 
 /**
  * ⚠️ `satisfies Record<ComparisonChartType, …>` so a new output type is a
@@ -74,7 +79,8 @@ export interface CorrelationsComparisonsContentProps {
   corrCellFormat: 'r_stars' | 'r_p' | 'r_only'
   corrColors: string
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
-  bonferroniOn: boolean
+  /** #1859 — how either view allows for the number of tests it runs. */
+  correction: ListCorrection
   // Comparison state
   hasComparisonSelection: boolean
   compareBy: number | null
@@ -93,6 +99,11 @@ export interface CorrelationsComparisonsContentProps {
   domains: readonly { id: number; name: string }[] | undefined
   // Callbacks
   setUrlParam: (key: string, value: string) => void
+  onChooseScore: (columnId: number) => void
+  /** #1607 session E (D416) — "In this visit you have compared …", worded by the page's owner. */
+  groupingsTriedLine?: string | null
+  /** #1607 E-2 — the same visit for the CSV (`lib/groupings-tried.ts::triedFileParam`). */
+  groupingsTriedFile?: string
 }
 
 /** The ids the ACTIVE result's payloads name, once each. */
@@ -110,11 +121,11 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
     corrType, corrMatrixData, isCorrFetching,
     showScatter, scatterMatrixData, isScatterFetching,
     showRegLine, showJitter, corrCellFormat, corrColors,
-    sigLevels, bonferroniOn,
+    sigLevels, correction,
     hasComparisonSelection, compareBy, compareBy2, testType, nonparametric,
     rcChartType, comparisonData, isComparisonFetching,
     excludeGroups, rcFormatting, postHocExpanded, onPostHocToggle,
-    domains, setUrlParam,
+    domains, setUrlParam, onChooseScore, groupingsTriedLine = null, groupingsTriedFile,
   } = props
   // #1615 — the CSVs follow the screen: the viewer alone while blind (the server leaves
   // rating scores out of the file and says so); nothing is sent before the scope is known.
@@ -135,9 +146,25 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
     && comparisonData && comparisonData.rows.length > 0
     ? comparisonData.stale_domain_ids
     : []
+  // #2036 — the participant table those results read is out of date. Beside the shown result
+  // only, as above; an EMPTY comparison says it too, since a code chosen since the last refresh
+  // has nobody in a group yet and the refresh is exactly what fills it.
+  const corrTableOutOfDate = hasRcSelection && !isCorrFetching && !!corrMatrixData && (
+    !!corrMatrixData.participant_table_out_of_date
+    || (showScatter && !isScatterFetching && !!scatterMatrixData?.participant_table_out_of_date))
+  const comparisonTableOutOfDate = hasComparisonSelection && !isComparisonFetching
+    && !!comparisonData?.participant_table_out_of_date
 
   const corrToolbarRef = useRef<HTMLDivElement>(null)
   const compToolbarRef = useRef<HTMLDivElement>(null)
+  // Choosing a score takes the chooser away with the button pressed, so the keyboard lands on
+  // what took its place: the toolbar over the result.
+  const landOnToolbar = useRef(false)
+  useEffect(() => {
+    if (!hasComparisonSelection || !landOnToolbar.current) return
+    landOnToolbar.current = false
+    compToolbarRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+  }, [hasComparisonSelection])
 
   const handleToolbarKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
     const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')
@@ -158,14 +185,14 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
         column_ids: rcColumnIds,
         domain_ids: rcDomainIds,
         correlation_type: corrType,
-        bonferroni: bonferroniOn,
+        correction,
         coderScope,
       })
       downloadBlob(blob, filename)
     } catch {
       toast.error('Failed to export correlation matrix')
     }
-  }, [pid, rcColumnIds, rcDomainIds, corrType, bonferroniOn, coderScope, scopeReady])
+  }, [pid, rcColumnIds, rcDomainIds, corrType, correction, coderScope, scopeReady])
 
   const handleExportScatterCsv = useCallback(async () => {
     if (!scopeReady) return
@@ -195,13 +222,15 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
         test_type: testType,
         exclude_groups: excludeGroups.length > 0 ? excludeGroups : undefined,
         nonparametric: nonparametric || undefined,
+        correction: comparisonCorrection(correction),
         coderScope,
+        groupingsTried: groupingsTriedFile,  // #1607 E-2: the file says what the page says
       })
       downloadBlob(blob, filename)
     } catch {
       toast.error('Failed to export group comparison')
     }
-  }, [pid, rcColumnIds, rcDomainIds, compareBy, compareBy2, testType, excludeGroups, nonparametric, coderScope, scopeReady])
+  }, [pid, rcColumnIds, rcDomainIds, compareBy, compareBy2, testType, excludeGroups, nonparametric, correction, coderScope, scopeReady, groupingsTriedFile])
 
   return (
     <div className="space-y-6" role="tabpanel" id="tabpanel-rc" aria-labelledby="tab-rc">
@@ -269,6 +298,7 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
           )}
 
           <StaleScaleScoresNotice pid={pid} staleDomainIds={corrStaleIds} domains={domains} />
+          <ParticipantTableOutOfDateNotice pid={pid} outOfDate={corrTableOutOfDate} />
 
           {/* Correlation matrix */}
           {!hasRcSelection ? (
@@ -293,8 +323,7 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                 fullLabels={corrMatrixData.full_labels}
                 matrix={corrMatrixData.matrix}
                 sigLevels={sigLevels}
-                bonferroni={bonferroniOn}
-                adjustedAlpha={corrMatrixData.adjusted_alpha}
+                basis={corrMatrixData}
                 cellFormat={corrCellFormat}
                 heatmapPreset={corrColors}
               />
@@ -320,6 +349,7 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                   fullLabels={scatterMatrixData?.full_labels ?? []}
                   pairs={scatterMatrixData?.pairs ?? []}
                   correlationMatrix={corrMatrixData?.matrix}
+                  correlationBasis={corrMatrixData}
                   showRegLine={showRegLine}
                   showJitter={showJitter}
                   isLoading={isScatterFetching}
@@ -376,6 +406,7 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
           )}
 
           <StaleScaleScoresNotice pid={pid} staleDomainIds={comparisonStaleIds} domains={domains} />
+          <ParticipantTableOutOfDateNotice pid={pid} outOfDate={comparisonTableOutOfDate} />
 
           {/* Comparison content */}
           {!compareBy ? (
@@ -385,11 +416,10 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
               <p className="text-sm">Select a grouping column in the sidebar to compare groups.</p>
             </div>
           ) : !hasComparisonSelection ? (
-            <div className="flex flex-col items-center justify-center py-20 text-mm-text-faint">
-              <FlaskConical className="w-10 h-10 mb-3 opacity-40" />
-              <p className="text-base font-medium text-mm-text-secondary mb-1">Group Comparisons</p>
-              <p className="text-sm">Select variables to compare across groups.</p>
-            </div>
+            <ScoreChooser
+              pid={pid} compareBy={compareBy} compareBy2={compareBy2}
+              onChoose={id => { landOnToolbar.current = true; onChooseScore(id) }}
+            />
           ) : isComparisonFetching ? (
             <div className="flex items-center justify-center py-16 text-mm-text-faint text-sm gap-2">
               <div className="animate-spin w-4 h-4 border-2 border-mm-text-muted border-t-transparent rounded-full" />
@@ -397,14 +427,6 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
             </div>
           ) : comparisonData && comparisonData.rows.length > 0 ? (
             <>
-              {/* Bonferroni warning */}
-              {comparisonData.bonferroni_warning && comparisonData.bonferroni_threshold && (
-                <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs">
-                  <TriangleAlert className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>{comparisonData.rows.length} comparisons. Consider Bonferroni-adjusted threshold: p &lt; {comparisonData.bonferroni_threshold.toFixed(4)}</span>
-                </div>
-              )}
-
               {rcChartType === 'comparison_table' && (
                 <ChartExportWrapper
                   title={`Group Comparison: ${comparisonData.group_column_label}`}
@@ -415,9 +437,12 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                     groups={comparisonData.groups}
                     rows={comparisonData.rows}
                     sigLevels={sigLevels}
+                    basis={comparisonData}
                     nonparametric={nonparametric}
                     postHocExpanded={postHocExpanded}
                     onPostHocToggle={onPostHocToggle}
+                    excluded={excludeGroups}
+                    tried={groupingsTriedLine}
                   />
                 </ChartExportWrapper>
               )}
@@ -434,7 +459,8 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                     metricType="mean"
                     formatting={rcFormatting}
                   />
-                  <ComparisonTestStrip rows={comparisonData.rows} sigLevels={sigLevels} />
+                  <ComparisonTestStrip rows={comparisonData.rows} sigLevels={sigLevels} basis={comparisonData} />
+                  <ComparisonMethodNote comparison={comparisonData} excluded={excludeGroups} tried={groupingsTriedLine} />
                 </ChartExportWrapper>
               )}
 
@@ -449,12 +475,15 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                   supportsSvg={false}
                   filename={`comparison-box-${row.label}`}
                 >
-                  <BoxPlotChart
-                    groups={row.group_stats}
-                    formatting={rcFormatting}
-                    valueLabel={row.full_label}
-                  />
-                  <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} />
+                  {!isNotCompared(row) && (
+                    <BoxPlotChart
+                      groups={row.group_stats}
+                      formatting={rcFormatting}
+                      valueLabel={row.full_label}
+                    />
+                  )}
+                  <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} basis={comparisonData} />
+                  <ComparisonMethodNote comparison={comparisonData} part="basis" tested={row.test != null} excluded={excludeGroups} />
                 </ChartExportWrapper>
               ))}
 
@@ -469,14 +498,23 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                   supportsSvg={false}
                   filename={`comparison-qq-${row.label}`}
                 >
-                  <QQPlotChart
-                    qq={row.qq}
-                    formatting={rcFormatting}
-                    valueLabel={row.full_label}
-                  />
-                  <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} />
+                  {!isNotCompared(row) && (
+                    <QQPlotChart
+                      qq={row.qq}
+                      formatting={rcFormatting}
+                      valueLabel={row.full_label}
+                    />
+                  )}
+                  <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} basis={comparisonData} />
+                  <ComparisonMethodNote comparison={comparisonData} part="basis" tested={row.test != null} excluded={excludeGroups} />
                 </ChartExportWrapper>
               ))}
+
+              {/* #1859: each panel above is a picture of its own and says what its star read
+                  (one with no test has none); what is true of the whole list is said once, here. */}
+              {(rcChartType === 'comparison_box' || rcChartType === 'comparison_qq') && (
+                <ComparisonMethodNote comparison={comparisonData} part="rest" tried={groupingsTriedLine} />
+              )}
 
               {rcChartType === 'comparison_grouped_bar' && (
                 <ChartExportWrapper
@@ -491,7 +529,8 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
                     metricType="mean"
                     formatting={rcFormatting}
                   />
-                  <ComparisonTestStrip rows={comparisonData.rows} sigLevels={sigLevels} />
+                  <ComparisonTestStrip rows={comparisonData.rows} sigLevels={sigLevels} basis={comparisonData} />
+                  <ComparisonMethodNote comparison={comparisonData} excluded={excludeGroups} tried={groupingsTriedLine} />
                 </ChartExportWrapper>
               )}
             </>
@@ -499,6 +538,7 @@ export default function CorrelationsComparisonsContent(props: CorrelationsCompar
             <ComparisonUnavailable
               pid={pid}
               reason={comparisonData.unavailable_reason}
+              leftOut={comparisonData.left_out}
               domainIds={rcDomainIds}
             />
           ) : null}

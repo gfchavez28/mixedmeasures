@@ -30,6 +30,7 @@
  * specific metainferences, researchers can generate any of five subtypes" (D214), where D170
  * had read them as a subdivision of *specific*.
  */
+import { INCLUDES_COLLEAGUES } from '@/lib/blind-rating-columns'
 
 // ── 1. The server's vocabulary (D207) ─────────────────────────────────────────────────
 
@@ -146,11 +147,11 @@ export const NOT_SUMMARISABLE_TEXT = 'This variable has no summary here (open te
 /** #1615 — a survey variable worked out from participant scores, while blind (the
  *  participant table's #1608 words). The row's rated codes show the viewer's own ratings. */
 export const RATING_WITHHELD_TEXT =
-  "Left out while blind: it comes from participant scores, which combine every coder's ratings, so it would show your colleagues' judgements. A rated code shows your own ratings."
+  `Left out while blind: it is ${INCLUDES_COLLEAGUES}, so it would show their judgements. A rated code shows your own ratings.`
 
 /** #1615 — the attribution column comes from participant scores, while blind. */
 export function attributionWithheldText(column: string): string {
-  return `${column} is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings.`
+  return `${column} is left out of the quotes' attribution while blind: it is ${INCLUDES_COLLEAGUES}.`
 }
 
 /**
@@ -391,9 +392,9 @@ export const CASE_VALUE_ABSENT_TEXT: Record<string, string> = {
   [SERVER_VOCABULARY.VARIABLE_RATING_WITHHELD]: 'left out while blind',
 }
 
-/** A code fact with no material in the strand's sources — "used it?" has no answer. */
+/** A code fact with no material in the strand's sources — "applied?" has no answer. */
 export const CASE_NO_MATERIAL_TEXT = 'no material in these sources'
-/** #1626 — material, none of it coded under the scope: "did not use" is not yet a finding. */
+/** #1626 — material, none of it coded under the scope: "not applied" is not yet a finding. */
 export const CASE_NOT_CODED_TEXT = 'not coded yet'
 
 /** Why a stated rule selects nothing — said in place of the count, never as "0 match". */
@@ -419,9 +420,8 @@ export function misfitRuleGroupMissingText(groups: string[]): string {
 /** #1615 — a condition on a rating-derived variable while blind: named, never dropped. */
 export function misfitRuleWithheldText(columns: string[]): string {
   const names = columns.map(c => `“${c}”`).join(', ')
-  return `This rule is not checked while blind: ${names} ${columns.length === 1 ? 'comes' : 'come'} ` +
-    'from participant scores, which combine every coder\'s ratings, so the cases it selects ' +
-    'would show your colleagues\' judgements.'
+  return `This rule is not checked while blind: ${names} ${columns.length === 1 ? 'is' : 'are'} ` +
+    `${INCLUDES_COLLEAGUES}, so the cases it selects would show their judgements.`
 }
 
 /** r3-2 — what the count says, with the cases the rule cannot check never folded in. */
@@ -488,9 +488,10 @@ export const CASE_COLUMN_CASE = 'Case'
 export const CASE_COLUMN_GROUP = 'Group'
 export const CASE_COLUMN_LIST = 'On the list'
 export const CASE_COLUMN_ACTION = 'Change the list'
-/** A code fact: used / not used / no material (r3-2: unknown is never "no"). */
-export const CASE_USED_TEXT = 'used'
-export const CASE_NOT_USED_TEXT = 'not used'
+/** A code fact: applied / not applied / no material (r3-2: unknown is never "no"). The
+ *  participant table's words (ROADMAP row 62, D407); the wire's field is still `used`. */
+export const CASE_APPLIED_TEXT = 'applied'
+export const CASE_NOT_APPLIED_TEXT = 'not applied'
 /** A survey comments strand's "no material": the person answered none of its questions. */
 export const CASE_NO_ANSWER_TEXT = 'did not answer these questions'
 export const casePassagesText = (n: number) => `${n} ${n === 1 ? 'passage' : 'passages'}`
@@ -551,14 +552,14 @@ export const RULE_SAVE_TEXT = 'Save rule'
 export const RULE_DISCARD_TEXT = 'Discard changes'
 export const RULE_CLEAR_TEXT = 'Remove the rule'
 export const RULE_GROUP_OPTION = 'The group'
-export const RULE_CODE_PRESENT_TEXT = 'used'
-export const RULE_CODE_ABSENT_TEXT = 'did not use'
+export const RULE_CODE_PRESENT_TEXT = 'applied'
+export const RULE_CODE_ABSENT_TEXT = 'not applied'
 /** A condition this version cannot read (R1 keeps it): shown, sent as it is, never edited. */
 export const RULE_UNREADABLE_TEXT = 'A condition this version cannot read'
 export const ruleMaxText = (n: number) => `A rule holds up to ${n} conditions.`
 export const ruleNeedsValueText = (i: number) => `Condition ${i} needs a value.`
-export const ruleFieldLabel = (i: number, field: 'what' | 'group' | 'comparison' | 'value' | 'used') =>
-  `Condition ${i}: ${{ what: 'what it checks', group: 'group', comparison: 'comparison', value: 'value', used: 'used or not' }[field]}`
+export const ruleFieldLabel = (i: number, field: 'what' | 'group' | 'comparison' | 'value' | 'applied') =>
+  `Condition ${i}: ${{ what: 'what it checks', group: 'group', comparison: 'comparison', value: 'value', applied: 'applied or not' }[field]}`
 export const ruleRemoveLabel = (i: number) => `Remove condition ${i}`
 /** A variable a blind coder cannot filter by (#1615): offered greyed, with the reason. */
 export const RULE_WITHHELD_OPTION_SUFFIX = ' (left out while blind)'

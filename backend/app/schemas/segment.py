@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from datetime import datetime
-from .common import UTCTimestamp, AppliedCodeDetail
+from .common import UTCTimestamp, AppliedCodeDetail, strip_required_text
 
 from .excerpt import SegmentExcerptInfo
 
@@ -100,14 +100,45 @@ class TextEditPlanResponse(BaseModel):
     capped: bool = False
 
 
+class SpeakerParticipant(BaseModel):
+    """The participant a speaker is: enough to name them and to open their page (row 63, D422)."""
+    id: int
+    identifier: str
+    display_name: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class SpeakerResponse(BaseModel):
     id: int
     name: str
     is_facilitator: bool
     color_index: int
     color: str | None = None
+    # None for a facilitator, a joined speaker and a speaker nobody linked. No default: a route
+    # that builds this without saying who the speaker is would read as "nobody".
+    participant: SpeakerParticipant | None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SpeakerCreateRequest(BaseModel):
+    """A speaker the researcher types from a turn's speaker list (#2053). The cap is
+    `ParticipantCreate.identifier`'s: the name becomes a participant's ID."""
+    name: str = Field(..., min_length=1, max_length=100)
+    is_facilitator: bool = False
+    # #1190 D12 — a name or ID the withdrawal record remembers is refused (409,
+    # `{"error": "withdrawn_identifier", "message"}`) unless the researcher confirms.
+    confirm_withdrawn: bool = False
+
+    _trim_name = field_validator("name")(strip_required_text("name"))
+
+
+class SpeakerCreateResponse(SpeakerResponse):
+    """The new speaker, and who they are: `participant_id` is None for a facilitator, and
+    `participant_created` is False when the name was already a participant's ID."""
+    participant_id: int | None = None
+    participant_created: bool = False
 
 
 class SegmentNoteInfo(BaseModel):

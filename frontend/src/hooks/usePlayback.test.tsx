@@ -84,6 +84,7 @@ function setup(
     followPlayhead?: boolean
     findUnitsAtTime?: (units: Segment[], time: number) => number[]
     isSelectable?: (unit: Segment) => boolean
+    onFollow?: (ids: number[]) => void
   } = {},
 ) {
   const onSelectionChange = vi.fn()
@@ -104,6 +105,7 @@ function setup(
         followPlayhead: opts.followPlayhead,
         findUnitsAtTime: opts.findUnitsAtTime,
         isSelectable: opts.isSelectable,
+        onFollow: opts.onFollow,
       }),
     { initialProps: props },
   )
@@ -662,6 +664,50 @@ describe('usePlayback — D27 Follow: findUnitsAtTime writes the FULL containmen
     audio.currentTime = 9 // inside segment 2 (8.5–17) by floor semantics
     act(() => audio.emit('timeupdate'))
     expect(onSelectionChange).toHaveBeenCalledWith([2])
+  })
+})
+
+/**
+ * #2221 — an open rating scale outlives the recording's own moves and closes on the researcher's, so the
+ * two must arrive apart. (Every test above passes no `onFollow`: both then reach `onSelectionChange`.)
+ */
+describe('usePlayback — #2221: what playback selects by itself goes to onFollow', () => {
+  it('🔴 the turn it plays into, from the recording and from the clock past its end', () => {
+    const onFollow = vi.fn()
+    const { onSelectionChange } = setup([1], { onFollow })
+    act(() => audio.emit('play'))
+    audio.currentTime = 9
+    act(() => audio.emit('timeupdate'))
+    expect(onFollow.mock.calls).toEqual([[[2]]])
+    expect(onSelectionChange).not.toHaveBeenCalled()
+  })
+
+  it('every clip under the playhead, and the empty gap', () => {
+    const onFollow = vi.fn()
+    const { onSelectionChange } = setup([1], { onFollow, findUnitsAtTime: (units, t) => findClipsAtTime(units, t).map(u => u.id) })
+    act(() => audio.emit('play'))
+    audio.currentTime = 90   // between segment 3 and segment 4
+    act(() => audio.emit('timeupdate'))
+    expect(onFollow.mock.calls).toEqual([[[]]])
+    expect(onSelectionChange).not.toHaveBeenCalled()
+  })
+
+  it('the first turn, when Play starts with none selected — with a recording and without one', () => {
+    for (const source of [CONVERSATION, { ...CONVERSATION, media_type: null, media_filename: null } as unknown as Conversation]) {
+      const onFollow = vi.fn()
+      const { result, onSelectionChange } = setup([], { onFollow, source })
+      act(() => result.current.togglePlayback())
+      expect(onFollow.mock.calls[0]).toEqual([[1]])
+      expect(onSelectionChange).not.toHaveBeenCalled()
+    }
+  })
+
+  it('🔴 a scrub is the RESEARCHER’s choice, and stays with onSelectionChange', () => {
+    const onFollow = vi.fn()
+    const { result, onSelectionChange } = setup([1], { onFollow })
+    act(() => { result.current.handleTimeSeek(20) })
+    expect(onSelectionChange.mock.calls).toEqual([[[3]]])
+    expect(onFollow).not.toHaveBeenCalled()
   })
 })
 

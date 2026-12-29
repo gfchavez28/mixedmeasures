@@ -96,6 +96,7 @@ export const ENTITY_SECTION: Record<string, Section | null> = {
   dataset_row: 'datasets',
   dataset_column: 'datasets',
   canvas: null,
+  participant: null,  // people run through every workspace, so no one workspace's colour
   // A note on a survey answer (Text Coding) — the Datasets workspace's.
   comment: 'datasets',
 }

@@ -21,7 +21,7 @@ import type { ReactNode } from 'react'
 import type { TextCodingColumn } from '@/lib/api'
 import { ApiError } from '@/lib/api/client'
 
-const REFUSAL = '“band” cannot form groups while blind: it comes from participant scores, which combine every coder\'s ratings, so its groups would show your colleagues\' judgements.'
+const REFUSAL = '“band” cannot form groups while blind: it is worked out from coding that includes your colleagues\', so its groups would show their judgements.'
 
 const h = vi.hoisted(() => ({
   blind: { blind: true, withholding: true, settled: true },

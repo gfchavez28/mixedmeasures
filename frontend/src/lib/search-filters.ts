@@ -22,20 +22,24 @@ import type { SearchEntityType } from '@/lib/api'
 
 /** UI filter categories (what the user sees as checkboxes). */
 export type FilterCategory =
-  | 'conversations' | 'documents' | 'observations' | 'text' | 'canvases'
-  | 'codes' | 'notes' | 'memos'
+  | 'conversations' | 'documents' | 'observations' | 'datasets' | 'participants'
+  | 'canvases' | 'codes' | 'notes' | 'memos'
 
 /**
- * Where material lives. Order mirrors the TopRail / Overview convention
- * (Conversations · Datasets · Documents · Observations), so the search chips
- * read in the same order as the rest of the app.
+ * What came into the project: its material, and the people it came from (row 64). The three
+ * segment-bearing sources read together.
+ *
+ * ⚠️ **Each cluster is one line of a 560 px window.** Seven boxes in this one drew the window wider
+ * than its frame and cut off its right side, *Show all* with it (driven 2026-12-23; every test was
+ * green). So a dataset's answers have no box of their own (`filtersToBackendTypes`), and the canvas,
+ * which the researcher writes, is below.
  */
 export const SOURCE_FILTERS: FilterCategory[] = [
-  'conversations', 'documents', 'observations', 'text', 'canvases',
+  'conversations', 'documents', 'observations', 'datasets', 'participants',
 ]
 
 /** What researchers add on top of that material. */
-export const ANNOTATION_FILTERS: FilterCategory[] = ['codes', 'notes', 'memos']
+export const ANNOTATION_FILTERS: FilterCategory[] = ['canvases', 'codes', 'notes', 'memos']
 
 export const ALL_FILTERS: FilterCategory[] = [...SOURCE_FILTERS, ...ANNOTATION_FILTERS]
 
@@ -48,7 +52,7 @@ export const DEFAULT_FILTERS: FilterCategory[] = [...ALL_FILTERS]
  * notes, memos and canvases have no "quoted", so with only those ticked it acts on nothing.
  */
 export const QUOTABLE_FILTERS: ReadonlySet<FilterCategory> = new Set<FilterCategory>([
-  'conversations', 'documents', 'observations', 'text',
+  'conversations', 'documents', 'observations', 'datasets',
 ])
 
 /** #1764 OT-9 — said beside the filters while only one is ticked (it cannot be unticked). */
@@ -59,18 +63,20 @@ export const QUOTED_ONLY_IDLE_HINT = 'Quoted only narrows passages and survey an
 /**
  * Map UI filter selections → backend `SearchEntityType[]` for the API request.
  *
- * Every category is also a backend type, plus one implication: the three
+ * Every category is also a backend type, plus two implications: the three
  * segment-bearing sources additionally request `segments`, because a hit inside
  * a conversation turn, a document paragraph or an observation **clip label** all
- * come back as segment results rather than under their source's own type.
+ * come back as segment results rather than under their source's own type; and
+ * `datasets` requests what one holds, its `variables` and its written answers (`text`).
  */
 export function filtersToBackendTypes(filters: FilterCategory[]): SearchEntityType[] {
   const types = new Set<SearchEntityType>()
   for (const f of filters) {
-    types.add(f as SearchEntityType)
+    types.add(f)
     if (f === 'conversations' || f === 'documents' || f === 'observations') {
       types.add('segments')
     }
+    if (f === 'datasets') types.add('variables').add('text')
   }
   return Array.from(types)
 }

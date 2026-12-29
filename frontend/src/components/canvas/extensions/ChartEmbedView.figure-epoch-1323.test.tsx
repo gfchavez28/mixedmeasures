@@ -42,7 +42,7 @@ import { materialsApi } from '@/lib/api'
 import ChartEmbedView from './ChartEmbedView'
 import { CURRENT_FIGURE_EPOCH, fingerprintComparison, fingerprintQualComparison } from '../figure-baseline'
 
-const QUAL = fingerprintQualComparison({
+const comparison = (tested: number) => fingerprintQualComparison({
   groups: ['Board', 'Staff'],
   group_totals: { Board: { n: 6 }, Staff: { n: 6 } },
   codes: [{
@@ -51,12 +51,16 @@ const QUAL = fingerprintQualComparison({
     delta_proportion: 1,
     test: { p_value: 0.0022, p_adjusted: 0.0368, significant: true, effect_size: null },
   }],
-  basis: { unit: 'participant', correction: 'discrete_holm', family_size: 40 },
+  basis: { unit: 'participant', correction: 'discrete_holm', family_size: tested, family_shown: 1 },
 })
+const QUAL = comparison(1)
+/** The same chart with one code ticked out of the 40 tested (#1607). */
+const TICKED = comparison(40)
 const QUANT = fingerprintComparison({
   groups: ['A', 'B'],
   rows: [{ label: 'x', group_stats: [{ group: 'A', n: 3, mean: 1 }, { group: 'B', n: 3, mean: 2 }],
-           test: { test_type: 't_test', statistic: 2.5, p: 0.04 } }],
+           test: { test_type: 't_test', statistic: 2.5, p: 0.04, p_adjusted: 0.04 } }],
+  correction: 'holm', family_size: 1,
 })
 
 function renderEmbed(attrs: Record<string, unknown>) {
@@ -87,7 +91,7 @@ describe('a comparison embed from before its fingerprint (#1323 D12)', () => {
     expect(await screen.findByText('The figures have changed')).toBeInTheDocument()
     const notice = screen.getByRole('status')
     expect(notice).toHaveTextContent(/counts participants, not passages/)
-    expect(notice).toHaveTextContent('It now shows 1 of 40 codes starred.')
+    expect(notice).toHaveTextContent('It now shows 1 of 1 codes starred.')
     expect(update).not.toHaveBeenCalled()         // HEAD: seeded silently with 1.5.9's numbers
   })
 
@@ -96,8 +100,27 @@ describe('a comparison embed from before its fingerprint (#1323 D12)', () => {
     const update = renderEmbed({})
     fireEvent.click(await screen.findByRole('button', { name: 'Mark as reviewed' }))
     expect(update).toHaveBeenCalledWith(expect.objectContaining({
-      figureHash: QUAL.hash, figureHeadline: '1 of 40 codes starred', figureEpoch: CURRENT_FIGURE_EPOCH,
+      figureHash: QUAL.hash, figureHeadline: '1 of 1 codes starred', figureEpoch: CURRENT_FIGURE_EPOCH,
     }))
+  })
+})
+
+describe('a comparison of ticked codes, saved before the correction covered every code (#1607)', () => {
+  const saved = { figureHash: 'deadbeef', figureHeadline: '2 of 2 codes starred', figureStampedAt: '2026-12-01' }
+
+  it('says before, after and why', async () => {
+    emitted.figure = TICKED
+    renderEmbed({ ...saved, figureEpoch: 3 })
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The figures have changed since 2026-12-01. 2 of 2 codes starred is now 1 of 1 codes starred. '
+      + 'An update changed how its p-values are adjusted: across every code tested, not only the '
+      + 'codes chosen for this chart. Check the text around this chart still says what the data says.')
+  })
+
+  it('blames no update once that one has been reviewed', async () => {
+    emitted.figure = TICKED
+    renderEmbed({ ...saved, figureEpoch: CURRENT_FIGURE_EPOCH })
+    expect(await screen.findByRole('status')).not.toHaveTextContent(/An update/)
   })
 })
 
@@ -115,10 +138,10 @@ describe('a change that moves no headline (#1529 D94)', () => {
 
   it('control — a headline that moved still says before and after', async () => {
     emitted.figure = QUAL
-    renderEmbed({ figureHash: 'deadbeef', figureHeadline: '0 of 40 codes starred',
+    renderEmbed({ figureHash: 'deadbeef', figureHeadline: '0 of 1 codes starred',
                   figureStampedAt: '2026-11-04', figureEpoch: CURRENT_FIGURE_EPOCH })
     expect(await screen.findByRole('status'))
-      .toHaveTextContent('0 of 40 codes starred is now 1 of 40 codes starred.')
+      .toHaveTextContent('0 of 1 codes starred is now 1 of 1 codes starred.')
   })
 })
 

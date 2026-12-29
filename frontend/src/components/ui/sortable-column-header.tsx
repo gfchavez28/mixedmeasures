@@ -34,15 +34,25 @@ const SORT_BUTTON =
  * would make reading the explanation also re-sort the table. That header sets
  * `aria-sort={columnSort(…)}` on its own `<th>`; every other header uses
  * `SortableColumnHeader`.
+ *
+ * `arrowOnly` (#1627, D437) draws the arrow alone, for a heading whose own text does something else:
+ * a click on the Data grid's opens the variable's editor. `label` is then the act, and is read out only.
+ * 24 px each way to press (WCAG 2.5.8), of which the row it stands in takes the height of its text.
  */
-export function SortButton({ label, sort, onSort }: {
+export function SortButton({ label, sort, onSort, arrowOnly = false }: {
   label: string
   sort: ColumnSort
   onSort: () => void
+  arrowOnly?: boolean
 }) {
   return (
-    <button type="button" className={SORT_BUTTON} onClick={onSort}>
-      {label}
+    <button
+      type="button"
+      className={arrowOnly ? `${SORT_BUTTON} mx-0! h-6 w-6 -my-1 shrink-0 justify-center` : SORT_BUTTON}
+      title={arrowOnly ? label : undefined}
+      onClick={onSort}
+    >
+      {arrowOnly ? <span className="sr-only">{label}</span> : label}
       {sort && (
         <span aria-hidden="true" className="text-mm-text-faint">
           {sort === 'ascending' ? '↑' : '↓'}

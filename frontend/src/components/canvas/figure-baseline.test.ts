@@ -31,8 +31,10 @@ const comparison = (mean = 2.31, stat = 690.88) => ({
       { group: 'Under 45', n: 120, mean, sd: 0.5 },
       { group: '45 and over', n: 98, mean: 1.88, sd: 0.6 },
     ],
-    test: { test_type: 'one_way_anova', statistic: stat, p: 0.0001 },
+    test: { test_type: 'one_way_anova', statistic: stat, p: 0.0001, p_adjusted: 0.0001 },
   }],
+  correction: 'holm',
+  family_size: 1,
 })
 
 const metrics = (n = 218, pct = 47.1) => ([{
@@ -56,6 +58,7 @@ describe('the fingerprint stays silent when nothing visible moved', () => {
   it('ignores a reordering that moves no number', () => {
     const base = comparison()
     const reordered = {
+      ...base,
       groups: ['45 and over', 'Under 45'],
       rows: [{ ...base.rows[0], group_stats: [...base.rows[0].group_stats].reverse() }],
     }
@@ -99,6 +102,19 @@ describe('the fingerprint fires when a figure moved', () => {
     expect(fingerprintMetrics(metrics(300)).hash).not.toBe(fingerprintMetrics(metrics(218)).hash)
   })
 
+  it('#1441: the headline is the n drawn, the groups together, never whoever is in no group', () => {
+    const chart = (n: number) => [{ id: 1, grouping_column_id: 9, results: [
+      { group_value: null, valid_n: 43, result_data: {} },
+      { group_value: 'Applied', valid_n: n, result_data: {} }, { group_value: 'Not applied', valid_n: 5, result_data: {} },
+    ] }]
+    const before = fingerprintMetrics(chart(14))
+    expect(before.headline).toBe('n = 19')
+    // What the marker prints: a before and an after that differ when a group moved.
+    expect(figureDrift({ hash: before.hash, headline: before.headline }, fingerprintMetrics(chart(15))))
+      .toMatchObject({ was: 'n = 19', now: 'n = 20' })
+    expect(fingerprintMetrics(metrics(218)).headline).toBe('n = 218')      // control: an ungrouped chart
+  })
+
   it('sees a changed code count on a qualitative chart', () => {
     const src = (count: number) => ({
       sources: [{ source_type: 'observation', source_id: 1, coded_segments: 6, code_counts: { '65': { count } } }],
@@ -134,14 +150,46 @@ describe('the headline is the figure worth a before/after', () => {
   })
 
   it('is empty rather than invented when no test ran', () => {
-    const noTest = { groups: ['A'], rows: [{ label: 'x', group_stats: [{ group: 'A', n: 1, mean: 1 }], test: null }] }
+    const noTest = { groups: ['A'], rows: [{ label: 'x', group_stats: [{ group: 'A', n: 1, mean: 1 }], test: null }], correction: 'holm', family_size: 0 }
     expect(fingerprintComparison(noTest).headline).toBe('')
+  })
+})
+
+describe('#1859 — a comparison whose stars now allow for its list says so, and only that one', () => {
+  const list = (over: { correction?: string; family_size?: number; p_adjusted?: number } = {}) => {
+    const { p_adjusted = 0.0005, ...basis } = over
+    const one = comparison()
+    return { ...one, correction: 'holm', family_size: 5, ...basis, rows: [{ ...one.rows[0], test: { ...one.rows[0].test, p_adjusted } }] }
+  }
+  const before = fingerprintComparison(comparison())          // what 1.9.0 stamped: no adjusted p
+
+  it('an embed from before the update is told why its figures moved', () => {
+    const drift = figureDrift({ hash: before.hash, epoch: 3, stampedAt: '2026-12-14' }, fingerprintComparison(list()))
+    expect(drift!.note).toMatch(/^An update changed what its stars read: a p-value adjusted for the number of variables tested/)
+    expect(drift!.note).toMatch(/which has not changed/)
+  })
+
+  it('one variable, or no correction, hashes as it did and keeps quiet', () => {
+    for (const same of [list({ family_size: 1 }), list({ correction: 'none' })]) {
+      expect(fingerprintComparison(same).hash).toBe(before.hash)
+      expect(figureDrift({ hash: before.hash, epoch: 3 }, fingerprintComparison(same))).toBeNull()
+    }
+  })
+
+  it('a moved adjusted p is a moved figure: another variable can move it alone', () => {
+    expect(fingerprintComparison(list({ p_adjusted: 0.04 })).hash).not.toBe(fingerprintComparison(list()).hash)
+  })
+
+  it('once reviewed, a later change blames the data and not the update', () => {
+    const now = fingerprintComparison(list({ p_adjusted: 0.04 }))
+    expect(figureDrift({ hash: fingerprintComparison(list()).hash, epoch: CURRENT_FIGURE_EPOCH }, now)!.note).toBe('')
   })
 })
 
 describe('the qualitative comparison has a fingerprint (#1323 D12)', () => {
   type Q = Parameters<typeof fingerprintQualComparison>[0]
-  const qual = (over: { pAdj?: number; share?: number | null; sig?: boolean; correction?: string } = {}): Q => ({
+  const qual = (over: { pAdj?: number; share?: number | null; sig?: boolean; correction?: string
+                         tested?: number; shown?: number } = {}): Q => ({
     groups: ['Board', 'Staff'],
     group_totals: { Board: { n: 6 }, Staff: { n: 6 } },
     codes: [
@@ -164,7 +212,8 @@ describe('the qualitative comparison has a fingerprint (#1323 D12)', () => {
         test: { p_value: 1, p_adjusted: 1, significant: false, effect_size: null, can_reach_significance: false },
       },
     ],
-    basis: { unit: 'participant', correction: over.correction ?? 'discrete_holm', family_size: 2 },
+    basis: { unit: 'participant', correction: over.correction ?? 'discrete_holm',
+             family_size: over.tested ?? 2, family_shown: over.shown ?? 2 },
   })
 
   it('stays silent on a reordering of the codes', () => {
@@ -185,10 +234,49 @@ describe('the qualitative comparison has a fingerprint (#1323 D12)', () => {
       .not.toBe(fingerprintQualComparison(qual({ share: 0 })).hash)
   })
 
-  it('heads itself with how many codes carry a star, of how many tested', () => {
+  it('heads itself with how many codes carry a star, of the tested ones it shows', () => {
     expect(fingerprintQualComparison(qual()).headline).toBe('1 of 2 codes starred')
-    const untested = { ...qual(), basis: { unit: 'passage', correction: 'discrete_holm', family_size: 0 } }
+    // #1607: the stars are counted among the rows, so the rows are what they are out of.
+    expect(fingerprintQualComparison(qual({ tested: 30 })).headline).toBe('1 of 2 codes starred')
+    const untested = { ...qual(), basis: { unit: 'passage', correction: 'discrete_holm', family_size: 0, family_shown: 0 } }
     expect(fingerprintQualComparison(untested).headline).toBe('')
+  })
+
+  it('sees a wider family, and not one the chart does not mention (#1607)', () => {
+    const base = fingerprintQualComparison(qual()).hash
+    expect(fingerprintQualComparison(qual({ tested: 30 })).hash).not.toBe(base)
+    // Only codes that could not be tested are ticked: the note says nothing of a family.
+    expect(fingerprintQualComparison(qual({ tested: 30, shown: 0 })).hash)
+      .toBe(fingerprintQualComparison(qual({ tested: 0, shown: 0 })).hash)
+  })
+
+  describe('an update that moved the numbers says so over a baseline (#1607)', () => {
+    const FAMILY = /adjusted: across every code tested, not only the codes chosen for this chart/
+    const ticked = fingerprintQualComparison(qual({ tested: 30 }))
+
+    it.each([1, 2, 3])('to a chart of ticked codes placed under generation %i', (epoch) => {
+      const drift = figureDrift({ hash: 'old', headline: '2 of 2 codes starred', epoch }, ticked)
+      expect(drift).toMatchObject({ was: '2 of 2 codes starred', now: '1 of 2 codes starred' })
+      expect(drift!.note).toMatch(FAMILY)
+      expect(drift!.note).not.toMatch(/counts participants/) // it was told that already
+    })
+
+    it('and not once it has been reviewed, nor to a chart placed since', () => {
+      expect(figureDrift({ hash: 'old', epoch: CURRENT_FIGURE_EPOCH }, ticked)!.note).toBe('')
+    })
+
+    it('nor where every tested code is shown: only the data can have moved those', () => {
+      expect(figureDrift({ hash: 'old', epoch: 1 }, fingerprintQualComparison(qual()))!.note).toBe('')
+    })
+
+    it('an embed from before both updates is told both, in order', () => {
+      expect(figureDrift({ hash: null }, ticked)!.note)
+        .toMatch(/counts participants, not passages.*adjusted: across every code tested/)
+    })
+
+    it('control: another kind’s moved baseline still carries no note', () => {
+      expect(figureDrift({ hash: 'old', epoch: 1 }, fingerprintComparison(comparison()))!.note).toBe('')
+    })
   })
 })
 
@@ -202,13 +290,13 @@ describe('an embed placed before its kind had a fingerprint speaks (#1323 D12)',
       delta_proportion: 1,
       test: { p_value: 0.0022, p_adjusted: 0.0368, significant: true, effect_size: null },
     }],
-    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 40 },
+    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_shown: 1 },
   })
 
   it('says the figures changed, names how, and quotes what it shows now', () => {
     // An embed from before 1.5.9: no baseline, no `figureEpoch`.
     const drift = figureDrift({ hash: null }, qualFigure)
-    expect(drift).toMatchObject({ changed: true, was: '', now: '1 of 40 codes starred', stampedAt: null })
+    expect(drift).toMatchObject({ changed: true, was: '', now: '1 of 1 codes starred', stampedAt: null })
     expect(drift!.note).toMatch(/counts participants, not passages/)
     // No version number: whether that release is 1.5.9 or 1.6.0 is undecided.
     expect(drift!.note).not.toMatch(/\d\.\d/)
@@ -232,10 +320,14 @@ describe('an embed placed before its kind had a fingerprint speaks (#1323 D12)',
     // A POPULATION check: every fingerprint projection is listed here with a
     // fixture, so a new one cannot ship without deciding its generation.
     const epochs: Record<string, number> = {
-      fingerprintComparison: fingerprintComparison(comparison()).epoch,
+      // #1859: generation 4, of a comparison that tested more than one variable.
+      fingerprintComparison: fingerprintComparison({ ...comparison(), family_size: 2 }).epoch,
       fingerprintMetrics: fingerprintMetrics(metrics()).epoch,
       fingerprintSourceFrequencies: fingerprintSourceFrequencies({ sources: [], totals: null }, { codedShare: false }).epoch,
-      fingerprintQualComparison: qualFigure.epoch,
+      // #1607: generation 4, of a figure that shows fewer codes than were tested.
+      fingerprintQualComparison: fingerprintQualComparison({
+        groups: [], codes: [], basis: { unit: 'participant', correction: 'holm', family_size: 2, family_shown: 1 },
+      }).epoch,
       fingerprintCooccurrence: fingerprintCooccurrence(cooccurrence()).epoch,
       // #1544: generation 3 (`figure-baseline.saturation-1544.test.ts`).
       fingerprintSaturation: fingerprintSaturation({ points: [], total_unique_codes: 0, total_sources: 0, category_level: false }).epoch,

@@ -90,6 +90,57 @@ export function invalidateColumnRemoved(
 }
 
 /**
+ * A comparison or a chart grouped by a variable of the participant table reads each record's PERSON
+ * (row 62): linking a record, and refreshing the table, both move it. The Quantitative page's
+ * comparison (its charts are computed again each time the page opens), the Canvas's comparisons and
+ * charts, which keep their answer for five minutes, and the saved metrics and tests the server has
+ * just marked out of date (`staleness.mark_person_grouped_metrics_stale`).
+ */
+export function invalidateResultsByPerson(qc: QueryClient, projectId: number | string): void {
+  for (const root of ['group-comparison', 'canvas-comparison', 'canvas-chart', 'metrics', 'statistical-tests']) {
+    qc.invalidateQueries({ queryKey: [root, projectId] })
+  }
+}
+
+/**
+ * #2036 — what a refresh of the participant table moves: its cells, and every result that reads
+ * them. One list for every door that refreshes it (the Data view's *Refresh*, the line beside an
+ * out-of-date result: `useRefreshParticipantTable`), so the result the line stood beside is asked
+ * again, says it is no longer out of date, and the line goes. The per-dataset families are the
+ * project's: the page beside a result does not hold the table's id.
+ */
+export const PARTICIPANT_TABLE_READERS = [
+  'datasets', 'dataset-data', 'dataset-columns', 'column-frequencies', 'project-columns',
+  'domain-scores', 'analysis-cross-tab', 'canvas-cross-tab', 'correlation-matrix', 'scatter-matrix',
+  'qual-demographic-comparison', 'canvas-qual-comparison', 'joint-display', 'joint-display-cases',
+] as const
+
+export function invalidateAfterParticipantTableRefresh(qc: QueryClient, projectId: number | string): void {
+  for (const root of PARTICIPANT_TABLE_READERS) qc.invalidateQueries({ queryKey: [root, projectId] })
+  invalidateResultsByPerson(qc, projectId)
+}
+
+/**
+ * ROADMAP row 62 — the setup window saved: the participant table was created or refreshed,
+ * variables came and went, and the viewer's "fully coded" marks moved with them.
+ *
+ * The dataset id is the SERVER's to say and a failed save does not say it, so the per-dataset
+ * families are invalidated for the project: two queries in practice, the open table's.
+ */
+export function invalidateAfterCodeVariables(qc: QueryClient, projectId: number | string): void {
+  for (const root of [
+    'datasets', 'dataset-data', 'dataset-columns', 'column-frequencies', 'recode-definitions',
+    'project-columns', 'analysis-columns', 'analysis-domains', 'equivalence-groups',
+    'domain-scores', 'analysis-cross-tab', 'correlation-matrix',
+    'scatter-matrix', 'dq-summary', 'dq-patterns',
+    // The grouping lists name the new variables, and creating the table moves two counts.
+    'participants', 'project', 'project-summary', 'text-columns',
+    'coding-marks', 'code-variables',
+  ]) qc.invalidateQueries({ queryKey: [root, projectId] })
+  invalidateResultsByPerson(qc, projectId)
+}
+
+/**
  * Row 47 — a dataset's ROW SET changing, which is a different blast radius from
  * a column's dictionary changing.
  *

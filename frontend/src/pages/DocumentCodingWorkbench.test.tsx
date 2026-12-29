@@ -60,6 +60,7 @@ vi.mock('@/lib/api', async () => {
     authApi: { ...actual.authApi, listCoders: (...a: unknown[]) => listCoders(...a) },
     excerptsApi: { ...actual.excerptsApi, list: (...a: unknown[]) => listExcerpts(...a) },
     codeAnalysisApi: { ...actual.codeAnalysisApi, coderCoverage: (...a: unknown[]) => coderCoverage(...a) },
+    codingMarksApi: { ...actual.codingMarksApi, list: async () => ({ marks: [], others: null }) },
     codingApi: {
       ...actual.codingApi,
       applyCode: (...a: unknown[]) => applyCode(...a),
@@ -332,8 +333,7 @@ describe('#964 — an unanswered coder roster keeps colleagues hidden', () => {
     const rows = await screen.findAllByRole('option')
     await waitFor(() => expect(within(rows[1]).getByText('Engagement')).toBeInTheDocument())
     expect(within(rows[0]).queryByText('Disruption')).not.toBeInTheDocument()
-    const gauge = screen.getByRole('progressbar', { name: 'Coding progress' })
-    expect(gauge.getAttribute('aria-valuetext')).toMatch(/^1 of 2 segments coded by visible coders/)
+    expect(screen.getByRole('button', { name: '1/2 coded, 1 of 2 segments has a code from the coders shown' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Colleagues/ })).not.toBeInTheDocument()
   })
 
@@ -594,6 +594,35 @@ function renderWithNav() {
   )
 }
 
+describe('#1629 — the "fully coded" button on the document page', () => {
+  const gauge = () => screen.getByRole('button', { name: /segments? (has|have) a code/, hidden: true })
+
+  it('blind, its count says so', async () => {
+    listCoders.mockResolvedValue([
+      { id: 1, username: 'Alice', display_color: null, archived: false },
+      { id: 2, username: 'Bob', display_color: null, archived: false },
+    ])
+    renderWorkbench()
+    await waitFor(() => expect(gauge()).toHaveAccessibleName('1/2 coded, 1 of 2 segments has a code (colleagues hidden)'))
+  })
+
+  it('an open panel does not follow a move to another document already read', async () => {
+    const SIX = { ...DOC, id: 6, name: 'Other notes', segments: [segment(61, 0, 'Six one.')] }
+    getDetail.mockImplementation(async (_p: number, id: number) => (id === 6 ? SIX : DOC))
+    renderWithNav()
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByText('go-to-6'))
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    fireEvent.click(screen.getByText('link-to-51'))
+    await waitFor(() => expect(document.getElementById('segment-51')).not.toBeNull())
+    fireEvent.click(gauge())
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByText('go-to-6'))   // cached, so the toolbar never unmounts
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
 // #1800 — an undo replayed after moving to another document selected the old
 // document's paragraph; a chord then coded it. The merge result's id (99) is not
 // a listed paragraph, so only the UNDO's inverse can select 51.
@@ -655,6 +684,55 @@ describe('#1965 — an open rating strip on a move to another document', () => {
     fireEvent.keyDown(window, { key: '3' })
     await new Promise(r => setTimeout(r, 50))
     expect(setMagnitude).not.toHaveBeenCalled()
+  })
+})
+
+// #2257, found driving #2224: *Edit Text* in the row's menu did nothing. The closing menu took the keyboard back from the
+// box, which saves as it is left, so it shut at once. ⚠️ jsdom's timers run the other way round from Chrome's here,
+// so what tells the fix from the fault is the first assertion: the box waits for the menu.
+it('🔴 #2257: *Edit Text* from the row’s menu opens the box once the menu has gone, with the keyboard in it', async () => {
+  renderWorkbench()
+  fireEvent.contextMenu((await screen.findAllByRole('option'))[0])
+  fireEvent.click(await screen.findByRole('menuitem', { name: /^Edit Text/ }))
+  expect(screen.queryByLabelText('Edit segment text'), 'not on the click').toBeNull()
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  await waitFor(() => expect(screen.getByLabelText('Edit segment text')).toHaveFocus())
+  await new Promise(r => setTimeout(r, 30))
+  expect(screen.getByLabelText('Edit segment text')).toHaveFocus()
+})
+
+// 🔴 #2221 — the same, one level down: another PARAGRAPH of the same document left the scale open, and the next
+// number went to the paragraph before.
+describe('#2221 — an open rating strip when another paragraph is chosen', () => {
+  const openOnSecond = async () => {
+    renderWithNav()
+    const rows = await screen.findAllByRole('option')
+    fireEvent.mouseDown(rows[1], { button: 0 })
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')   // positive control
+    return rows
+  }
+
+  it('🔴 a click and a right-click on another each close it, so nothing rates the one before', async () => {
+    const rows = await openOnSecond()
+    fireEvent.mouseDown(rows[0], { button: 0 })
+    expect(screen.queryByTestId('magnitude-strip')).toBeNull()
+    fireEvent.mouseDown(rows[1], { button: 0 })
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    fireEvent.contextMenu(rows[0])
+    await waitFor(() => expect(screen.queryByTestId('magnitude-strip')).toBeNull())
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('a search that hides the paragraph leaves it open, naming it, and it still rates that paragraph', async () => {
+    await openOnSecond()
+    fireEvent.change(screen.getByPlaceholderText('Search segments...'), { target: { value: 'first' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    const strip = screen.getByTestId('magnitude-strip')
+    expect(within(strip).getByTestId('magnitude-passage')).toHaveTextContent('“The second paragraph.”')
+    fireEvent.click(within(strip).getByRole('radio', { name: '3' }))
+    await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(52, 7, 3))
   })
 })
 

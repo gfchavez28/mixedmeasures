@@ -98,7 +98,7 @@ class TestTheCheapStageAnswersForAnOverCapFile:
         the cap is what protects the memory budget."""
         with pytest.raises(HTTPException) as exc:
             _run(preview_dataset(
-                project_id=project, file=_upload(_over_cap_csv()), encoding="utf-8",
+                project_id=project, file=_upload(_over_cap_csv()),
                 sheet_name=None, column_indices=None, user=user, db=db_session,
             ))
         assert exc.value.status_code == 400
@@ -106,7 +106,7 @@ class TestTheCheapStageAnswersForAnOverCapFile:
 
     def test_columns_describes_the_same_file(self, db_session, project, user):
         result = _run(describe_dataset_columns(
-            project_id=project, file=_upload(_over_cap_csv()), encoding="utf-8",
+            project_id=project, file=_upload(_over_cap_csv()),
             sheet_name=None, user=user, db=db_session,
         ))
 
@@ -125,7 +125,7 @@ class TestTheCheapStageAnswersForAnOverCapFile:
         refusal's counter, and must not make the client carry a copy of the
         threshold."""
         result = _run(describe_dataset_columns(
-            project_id=project, file=_upload(_over_cap_csv()), encoding="utf-8",
+            project_id=project, file=_upload(_over_cap_csv()),
             sheet_name=None, user=user, db=db_session,
         ))
 
@@ -140,7 +140,7 @@ class TestPreviewWithASelection:
         pick = list(range(300))  # 12,000 x 300 = 3.6M, under the cap
 
         result = _run(preview_dataset(
-            project_id=project, file=_upload(text), encoding="utf-8", sheet_name=None,
+            project_id=project, file=_upload(text), sheet_name=None,
             column_indices=json.dumps(pick), user=user, db=db_session,
         ))
 
@@ -159,7 +159,7 @@ class TestPreviewWithASelection:
         one. 12,000 x 400 = 4.8M is still over."""
         with pytest.raises(HTTPException) as exc:
             _run(preview_dataset(
-                project_id=project, file=_upload(_over_cap_csv()), encoding="utf-8",
+                project_id=project, file=_upload(_over_cap_csv()),
                 sheet_name=None, column_indices=json.dumps(list(range(400))),
                 user=user, db=db_session,
             ))
@@ -175,7 +175,7 @@ class TestPreviewWithASelection:
         text = "a,b,c,d,e\n1,2,3,4,5\n6,7,8,9,10\n"
 
         result = _run(preview_dataset(
-            project_id=project, file=_upload(text), encoding="utf-8", sheet_name=None,
+            project_id=project, file=_upload(text), sheet_name=None,
             column_indices=json.dumps([4, 1]), user=user, db=db_session,
         ))
 
@@ -200,7 +200,7 @@ class TestTheSameSelectionRoundTrips:
         pick = [0, 2, 4]  # pid, score, note — skipping the two junk columns
 
         preview = _run(preview_dataset(
-            project_id=project, file=_upload(text), encoding="utf-8", sheet_name=None,
+            project_id=project, file=_upload(text), sheet_name=None,
             column_indices=json.dumps(pick), user=user, db=db_session,
         ))
         assert [c.column_name for c in preview.columns] == ["pid", "score", "note"]
@@ -219,7 +219,7 @@ class TestTheSameSelectionRoundTrips:
         )
         _run(import_dataset(
             project_id=project, file=_upload(text),
-            import_config=config.model_dump_json(), encoding="utf-8",
+            import_config=config.model_dump_json(),
             user=user, db=db_session,
         ))
         db_session.flush()
@@ -249,7 +249,7 @@ class TestTheSameSelectionRoundTrips:
         two-stage path must not become the common path."""
         text = "a,b\n1,2\n3,4\n"
         preview = _run(preview_dataset(
-            project_id=project, file=_upload(text), encoding="utf-8", sheet_name=None,
+            project_id=project, file=_upload(text), sheet_name=None,
             column_indices=None, user=user, db=db_session,
         ))
         assert [c.column_name for c in preview.columns] == ["a", "b"]
@@ -504,7 +504,7 @@ class TestAnUnknownColumnIsRefused:
         because the file parses and the fault is in the REQUEST."""
         with pytest.raises(HTTPException) as exc:
             _run(preview_dataset(
-                project_id=project, file=_upload("a,b\n1,2\n"), encoding="utf-8",
+                project_id=project, file=_upload("a,b\n1,2\n"),
                 sheet_name=None, column_indices=json.dumps([0, 99]),
                 user=user, db=db_session,
             ))

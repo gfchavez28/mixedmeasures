@@ -14,6 +14,8 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
+from typing import NamedTuple
+
 from sqlalchemy import insert as sa_insert
 from sqlalchemy.orm import Session
 
@@ -33,6 +35,7 @@ from .missing_values import (  # noqa: F401 — _NA_PREFIXES/_is_na re-export (#
     missing_rules_for,
 )
 from .dataset_rows import materialise_manual_cells  # #897
+from .survey_headings import RECORDS_READ, HeadingRows, recognise_heading_rows
 
 # #691: this module called logger.warning() at two sites with no `logger` in scope,
 # so a malformed .sav — the exact case the warnings exist to report — raised
@@ -1001,9 +1004,14 @@ class CsvRecords:
 
     ⚠️ **Single-pass**, like the reader underneath it. ``overlong`` is complete
     only once the records have been read to the end.
+
+    ``leave_out`` (#1235) drops that many records from the top: a survey export's
+    extra heading rows. Record numbers count from the first one kept, and line
+    numbers stay the file's own.
     """
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, *, leave_out: int = 0):
+        self._leave_out = leave_out
         text = _strip_bom(text)
         # For the separator arm of the sentence (#1127): a semicolon file trips the
         # quote rule, and the fault to name is the separator.
@@ -1028,6 +1036,7 @@ class CsvRecords:
     def _records(self) -> Iterator[list[str]]:
         reader = self._reader
         width = self.width
+        leave_out = self._leave_out
         pending_blank_lines = 0
         record = 0
         previous_line = reader.line_num
@@ -1052,6 +1061,10 @@ class CsvRecords:
             if width > 1 and len(cells) == 1 and not cells[0].strip():
                 # #1083 (c): spaces or a tab and no delimiter — a blank line in a
                 # wider file, never a respondent (see the class docstring).
+                continue
+            if leave_out:
+                leave_out -= 1
+                pending_blank_lines = 0
                 continue
             for _ in range(pending_blank_lines):
                 record += 1
@@ -2088,8 +2101,12 @@ def _open_xlsx(content: bytes):
 
 
 def _xlsx_sheet(wb, sheet_name: str | None):
-    """The requested worksheet plus the workbook's sheet names, validated."""
-    sheet_names = list(wb.sheetnames)
+    """The requested worksheet plus the workbook's worksheet names, validated.
+
+    `worksheets`, never `sheetnames` (#2182): a chart on a tab of its own is a sheet with no
+    cells and no size, so as the first tab it made the whole file a 500.
+    """
+    sheet_names = [sheet.title for sheet in wb.worksheets]
     if not sheet_names:
         raise XlsxImportError("The Excel workbook contains no worksheets.")
     target = sheet_name or sheet_names[0]
@@ -2098,58 +2115,182 @@ def _xlsx_sheet(wb, sheet_name: str | None):
     return wb[target], sheet_names, target
 
 
+def _sheet_rows(ws) -> Iterator[Sequence]:
+    """Every row of a sheet, to its real end (#2118).
+
+    🔴 openpyxl stops at the size the sheet STATES, and some programs state a smaller one than
+    they wrote (one that writes row by row states ``A1``): the columns and records past it were
+    dropped without a word. So the stated size is forgotten before the first row is read, and
+    a caller that wants it asks for it first.
+
+    A row is still at least as wide as the sheet states, so a sheet that states its size
+    rightly reads as it always did. Past that size only what holds something is read:
+    formatting left behind there was never part of the table, and must not refuse it now.
+    """
+    rows_stated, width_stated = ws.max_row, ws.max_column or 0
+    ws.reset_dimensions()
+    blank = 0
+    for number, row in enumerate(ws.iter_rows(values_only=True), start=1):
+        if len(row) < width_stated:
+            row = (*row, *[None] * (width_stated - len(row)))
+        elif width_stated and len(row) > width_stated:
+            end = len(row)
+            while end > width_stated and row[end - 1] in (None, ""):
+                end -= 1
+            row = row[:end]
+        if rows_stated and number > rows_stated and all(v in (None, "") for v in row):
+            blank += 1  # a record only if one with something in it follows
+            continue
+        for _ in range(blank):
+            yield (None,) * width_stated
+        blank = 0
+        yield row
+
+
+_TAIL_BYTES = 1024 * 1024
+_ROW_NUMBER = re.compile(rb'<(?:\w+:)?row\b[^>]*?\sr="(\d{1,9})"')
+
+
+def _last_row_written(ws) -> int:
+    """The number of a sheet's last row, read off the end of its text; 0 when none is given.
+
+    Unpacked and never parsed: 0.2 s for GSS's 107 MB, where reading its cells takes 20.
+    """
+    before = last = b""
+    with ws._get_source() as part:
+        while chunk := part.read(_TAIL_BYTES):
+            before, last = last, chunk
+    numbers = _ROW_NUMBER.findall(before + last)
+    return int(numbers[-1]) if numbers else 0
+
+
 def describe_xlsx(content: bytes, sheet_name: str | None = None) -> dict:
     """The cheap first stage for a workbook (#973 c) — `describe_csv_text`'s twin.
 
     Returns ``{"headers", "row_count", "samples", "sheet_names"}``.
 
-    🔴 **MEASURED: 0.02 s and ~2 MB on the GSS workbook, against 9.3 s and 222 MB
-    for the full conversion.** That gap is what makes a two-stage preview worth
+    🔴 **MEASURED: about 0.5 s on the GSS workbook, against 20 s and 222 MB for
+    the full conversion.** That gap is what makes a two-stage preview worth
     having at all on this format: `xlsx_to_csv_text` materialises every cell of
     the sheet and then the whole CSV string, so an over-cap workbook costs the
     memory the cap exists to refuse just to find out what its columns are called.
 
     ⚠️ **Applies NO cap**, for the reason `describe_csv_text` gives.
-    ⚠️ ``row_count`` is openpyxl's DECLARED `max_row`, which can OVERCOUNT on a
+    ⚠️ ``row_count`` is the size the sheet STATES, which can OVERCOUNT on a
     sheet carrying formatting residue — the same figure `xlsx_to_csv_text` uses
     for its cheap pre-check, and stated as approximate for the same reason. The
     authoritative count comes from the narrowed conversion in stage two.
+    ⚠️ It reads past the top rows only while the sheet says it is wider than its last
+    heading, or does not say (`_xlsx_width`): GSS says 41 and has 41, and stops there.
+    🔴 A sheet that states too little is read to its end (#2118): known by a top row wider
+    than stated, or a last row below. Not seen: a column with no heading, past the stated
+    width, whose first answer is below the top rows. The conversion reads that one.
     """
     wb = _open_xlsx(content)
     try:
         ws, sheet_names, _target = _xlsx_sheet(wb, sheet_name)
-        headers: list[str] = []
-        samples: list[list[str]] = []
-        for i, row in enumerate(ws.iter_rows(values_only=True, max_row=DESCRIBE_SAMPLE_ROWS + 1)):
-            cells = [_xlsx_cell_to_str(v) for v in row]
-            if i == 0:
-                while cells and cells[-1] == "":
-                    cells.pop()
-                headers = cells
-                samples = [[] for _ in headers]
-                continue
-            for j, sample in enumerate(samples):
-                sample.append(cells[j] if j < len(cells) else "")
-        declared_rows = max((ws.max_row or 1) - 1, 0)
+        rows_stated, width_stated = ws.max_row, ws.max_column
+        rows = _sheet_rows(ws)
+        top = [[_xlsx_cell_to_str(v) for v in row]
+               for row in islice(rows, 1 + RECORDS_READ + DESCRIBE_SAMPLE_ROWS)]
+        header = top[0] if top else []
+        rows_read = len(top)
+
+        def below() -> Iterator[Sequence]:
+            nonlocal rows_read
+            yield from top[1:]
+            for row in rows:
+                rows_read += 1
+                yield row
+
+        believed = bool(
+            rows_stated and width_stated
+            and max(map(len, top), default=0) <= width_stated
+            and _last_row_written(ws) <= rows_stated
+        )
+        width = _xlsx_width(header, below(), stated=width_stated if believed else None)
+        declared_rows = max(rows_read, rows_stated if believed else 0) - 1
     finally:
         wb.close()
 
-    if not headers:
+    if not width:
         raise XlsxImportError('The selected worksheet has no header row.')
+    header = _as_wide(header, width)
+    headings = recognise_heading_rows(header, top[1:])
+    left_out = headings.count if headings else 0
+    sampled = top[1 + left_out:][:DESCRIBE_SAMPLE_ROWS]
     return {
-        "headers": headers,
-        "row_count": declared_rows,
-        "samples": samples,
+        "headers": _described_names(header[:width], headings),
+        "row_count": max(declared_rows - left_out, 0),
+        "samples": [[row[i] if i < len(row) else "" for row in sampled] for i in range(width)],
         "sheet_names": sheet_names,
     }
+
+
+def _xlsx_width(
+    header: Sequence[str], below: Iterable[Sequence], stated: int | None = None,
+) -> int:
+    """How many columns a sheet has: up to the last with a heading, or with something in any
+    row below it. 0 when it has no heading at all.
+
+    Excel reports phantom trailing columns (formatting left behind), and those go. 🔴 A column
+    is not one because its heading is blank: a heading alone decided this once, and the answers
+    under a blank one were dropped without a word (#2110; #2108 was SurveyMonkey's last question).
+
+    🔴 Both steps ask this, over every row, the extra heading rows too: a different width would
+    move every column number the page holds. ``stated``, the width the sheet gives, only ends
+    the reading, and is passed only where it can be believed (`describe_xlsx`, #2118).
+    """
+    width = max((i + 1 for i, name in enumerate(header) if name), default=0)
+    if not width:
+        return 0
+    for row in below:
+        if width == stated:
+            break
+        beyond = row[width:]
+        # Counted, not walked: formatting can make every row 16,384 cells wide.
+        if beyond.count(None) + beyond.count("") < len(beyond):
+            width = max((width + i + 1 for i, cell in enumerate(beyond)
+                         if _xlsx_cell_to_str(cell).strip()), default=width)
+    return width
+
+
+def _as_wide(row: list[str], width: int) -> list[str]:
+    """A row of a sheet that does not state its width ends at its own last cell."""
+    return row + [""] * (width - len(row))
+
+
+def _described_names(header: list[str], headings: HeadingRows | None) -> list[str]:
+    """What to call each column in a list of them: its wording where the heading is blank."""
+    if headings is None:
+        return header
+    return [name or headings.wording[i] or "" for i, name in enumerate(header)]
+
+
+class XlsxText(NamedTuple):
+    """A worksheet as CSV text, its workbook's sheet names, and the extra heading rows it had."""
+    text: str
+    sheet_names: list[str]
+    #: Present whenever the sheet has them, kept or left out: the page offers the other choice.
+    headings: HeadingRows | None
 
 
 def xlsx_to_csv_text(
     content: bytes, sheet_name: str | None = None, columns: list[int] | None = None,
 ) -> tuple[str, list[str]]:
+    """The text and the sheet names alone — see `convert_xlsx`."""
+    converted = convert_xlsx(content, sheet_name, columns)
+    return converted.text, converted.sheet_names
+
+
+def convert_xlsx(
+    content: bytes, sheet_name: str | None = None, columns: list[int] | None = None,
+    *, keep_heading_rows: bool = False,
+) -> XlsxText:
     """Convert one worksheet of a .xlsx upload into CSV text.
 
-    Returns (csv_text, sheet_names). ``sheet_name`` None selects the first sheet.
+    ``sheet_name`` None selects the first sheet. A survey export's extra heading rows
+    (#1235) are left out unless ``keep_heading_rows``.
     Formula cells carry the file's cached computed value (``data_only=True``); a
     workbook saved without computed caches yields blanks for them.
 
@@ -2179,18 +2320,24 @@ def xlsx_to_csv_text(
         # because that is all this conversion will emit. Counting the sheet's
         # full width here would refuse the very file the selection exists to
         # rescue, which is the dead end (c) is fixing.
-        if columns is not None:
-            try:
-                _refuse_unknown_columns(columns, ws.max_column or 0)
-            except ColumnSelectionError as e:
-                raise XlsxImportError(str(e)) from e
         declared_cols = len(columns) if columns is not None else (ws.max_column or 0)
         declared = cell_count_error(ws.max_row or 0, declared_cols)
         if declared:
             raise XlsxImportError(declared)
 
         rows: list[list[str]] = []
-        for i, row in enumerate(ws.iter_rows(values_only=True)):
+        top: list[list[str]] = []  # the first rows at FULL width, to recognise extra headings by
+        widest = 0
+        # Rows up to the last one with anything in it, at FULL width (#2181): somebody who left
+        # only the CHOSEN columns empty is still a record, and the base of every rate.
+        written = 0
+        least_width = len(columns) if columns is not None else 0
+        for i, row in enumerate(_sheet_rows(ws)):
+            widest = max(widest, len(row))
+            if row.count(None) + row.count("") < len(row):
+                written = i + 1
+            if i <= RECORDS_READ:
+                top.append([_xlsx_cell_to_str(v) for v in row])
             if i >= MAX_XLSX_ROWS:
                 raise XlsxImportError(
                     f"The worksheet has more than {MAX_XLSX_ROWS:,} rows. "
@@ -2208,43 +2355,49 @@ def xlsx_to_csv_text(
                 rows.append([
                     _xlsx_cell_to_str(row[c]) if c < len(row) else "" for c in columns
                 ])
+            # #2118: a sheet that states no size, or too small a one, is past the check above.
+            # Refused where it crosses the cap, never read to its end first: that would hold
+            # every cell of it. The extra heading rows (#1235) are not records.
+            if i == 0 and columns is None:
+                least_width = max((n + 1 for n, name in enumerate(rows[0]) if name), default=0)
+            if (i - RECORDS_READ) * least_width > MAX_DATASET_CELLS and written == i + 1:
+                raise XlsxImportError(cell_cap_exceeded_message(least_width))
     finally:
         wb.close()
+    if columns is not None:
+        _refuse_unknown_xlsx_columns(columns, widest)  # what was read, not what is stated
 
     # Excel sheets often report phantom trailing rows/columns (formatting residue).
-    # Trim fully-empty trailing rows, then size every row to the header's width.
-    while rows and all(v == "" for v in rows[-1]):
-        rows.pop()
+    # Trim fully-empty trailing rows, then size every row to the sheet's own width.
+    del rows[written:]
     if not rows:
         raise XlsxImportError(f'Worksheet "{target}" has no data.')
 
-    header = rows[0]
-    # ⚠️ #973 (c): only trim trailing blank headers when converting the WHOLE
+    headings = recognise_heading_rows(_as_wide(top[0], widest), top[1:])
+    # ⚠️ #973 (c): only trim trailing empty columns when converting the WHOLE
     # sheet. With a selection the width IS the selection — chosen from the header
     # list `describe_xlsx` already trimmed — so trimming again could silently
     # return fewer columns than were asked for, and every `column_index` the
     # wizard holds would then point one place to the left.
-    if columns is None:
-        while header and header[-1] == "":
-            header.pop()
-    if not header:
+    width = _xlsx_width(rows[0], islice(rows, 1, None)) if columns is None else len(columns)
+    if not width:
         raise XlsxImportError(f'Worksheet "{target}" has no header row.')
-    width = len(header)
+    left_out = headings.count if headings and not keep_heading_rows else 0
 
     # #803: the authoritative check, on the TRIMMED dimensions. The pre-read
     # check above uses openpyxl's declared size, which can overcount.
-    trimmed = cell_count_error(len(rows) - 1, width)
+    trimmed = cell_count_error(len(rows) - 1 - left_out, width)
     if trimmed:
         raise XlsxImportError(trimmed)
 
     out = _io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(header)
-    for row in rows[1:]:
-        sized = row[:width] + [""] * (width - len(row[:width]))
-        writer.writerow(sized)
+    for row in [rows[0], *rows[1 + left_out:]]:
+        writer.writerow(row[:width] + [""] * (width - len(row[:width])))
 
-    return out.getvalue(), sheet_names
+    if headings:
+        headings = headings.narrowed(range(width) if columns is None else columns)
+    return XlsxText(out.getvalue(), sheet_names, headings)
 
 
 class ColumnSelectionError(ValueError):
@@ -2257,6 +2410,13 @@ class ColumnSelectionError(ValueError):
     file parses perfectly, and the fault is in the REQUEST. Both routers catch
     this one first and show its message verbatim.
     """
+
+
+def _refuse_unknown_xlsx_columns(columns: list[int], width: int) -> None:
+    try:
+        _refuse_unknown_columns(columns, width)
+    except ColumnSelectionError as e:
+        raise XlsxImportError(str(e)) from e
 
 
 def _refuse_unknown_columns(columns: list[int], width: int) -> None:
@@ -2294,8 +2454,9 @@ def describe_csv_text(text: str) -> dict:
     that scales is the caller's whole-file `str`, which the 50 MB upload cap
     already bounds.
     """
-    records = CsvRecords(text)
-    headers = records.header
+    headings = csv_heading_rows(text)
+    records = CsvRecords(text, leave_out=headings.count if headings else 0)
+    headers = _described_names(records.header, headings)
     samples: list[list[str]] = [[] for _ in headers]
     row_count = 0
 
@@ -2311,13 +2472,24 @@ def describe_csv_text(text: str) -> dict:
     return {"headers": headers, "row_count": row_count, "samples": samples}
 
 
+def csv_heading_rows(text: str) -> HeadingRows | None:
+    """A CSV's extra heading rows (#1235), from its first few records."""
+    records = CsvRecords(text)
+    return recognise_heading_rows(records.header, list(islice(records, RECORDS_READ)))
+
+
 def select_csv_columns(text: str, columns: list[int]) -> str:
     """The narrowed text alone — see `narrow_csv_columns`."""
     return narrow_csv_columns(text, columns)[0]
 
 
-def narrow_csv_columns(text: str, columns: list[int]) -> tuple[str, OverlongRecords]:
+def narrow_csv_columns(
+    text: str, columns: list[int] | None, *, leave_out: int = 0,
+) -> tuple[str, OverlongRecords]:
     """Re-emit `text` carrying only `columns`, by ORIGINAL index and in order.
+
+    ``columns`` None keeps every column, for a file re-emitted only to drop the
+    ``leave_out`` extra heading rows at its top (#1235).
 
     Returns the narrowed text AND the ORIGINAL file's `OverlongRecords` (#985):
     the narrowed text is exactly as wide as the selection by construction, so the
@@ -2353,8 +2525,10 @@ def narrow_csv_columns(text: str, columns: list[int]) -> tuple[str, OverlongReco
     """
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    records = CsvRecords(text)
+    records = CsvRecords(text, leave_out=leave_out)
     header = records.header
+    if columns is None:
+        columns = list(range(len(header)))
     _refuse_unknown_columns(columns, len(header))
     writer.writerow([header[i] for i in columns])
     for row in records:

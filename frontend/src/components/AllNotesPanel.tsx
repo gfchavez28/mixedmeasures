@@ -16,6 +16,7 @@ import {
 import { useTheme } from '@/lib/theme-context'
 import { getUnfocusedStyle } from '@/lib/utils'
 import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
+import { placeOfNote } from '@/lib/note-passage-hidden'
 import { restoredNoteMessage } from '@/lib/note-restore-message'
 import { type ChipColors, SECTION_CHIP } from '@/lib/section-colors'
 
@@ -61,6 +62,7 @@ interface FlatNote {
   speakerName?: string
   contextText?: string
   conversationId?: number
+  /** The passage its link opens (`placeOfNote`), which is not always the one it was written on. */
   segmentId?: number | null
   /** #1761 LP-7 — shown only while *Archived* is on; the card is marked and offers Restore. */
   isArchived: boolean
@@ -181,7 +183,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
           sourceName: conv.conversation_name,
           contextText: note.segment_text ?? undefined,
           conversationId: conv.conversation_id,
-          segmentId: note.segment_id,
+          segmentId: placeOfNote(note),
           isArchived: note.is_archived,
         })
       }
@@ -198,7 +200,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
             speakerName: speaker.speaker_name,
             contextText: note.segment_text ?? undefined,
             conversationId: conv.conversation_id,
-            segmentId: note.segment_id,
+            segmentId: placeOfNote(note),
             isArchived: note.is_archived,
             focusTarget: speaker.speaker_id != null ? { type: 'speaker', id: speaker.speaker_id } : undefined,
           })
@@ -225,7 +227,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
         sourceId: doc.document_id,
         sourceName: doc.document_name,
         contextText: note.segment_text ?? undefined,
-        segmentId: note.segment_id,
+        segmentId: placeOfNote(note),
         isArchived: note.is_archived,
       }))
       if (notes.length > 0) {
@@ -251,7 +253,7 @@ export default function AllNotesPanel({ projectId, search = '', focusedType, foc
         // A clip's label may legitimately be '' — leave the context block off
         // rather than rendering an empty quote.
         contextText: note.segment_text || undefined,
-        segmentId: note.segment_id,
+        segmentId: placeOfNote(note),
         isArchived: note.is_archived,
       }))
       if (notes.length > 0) {

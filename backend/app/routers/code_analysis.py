@@ -18,6 +18,7 @@ from .helpers import (
 from .export_helpers import csv_safe, file_scope_line
 from ..services import comparison_basis as cmp_basis
 from ..services.coding_layers import LAYER_SCOPE_PATTERN
+from ..services.groupings_tried import sent_sentence
 from ..services.code_analysis import (
     get_code_frequencies,
     get_segments_with_context,
@@ -29,8 +30,10 @@ from ..services.code_analysis import (
     get_saturation_data,
     get_text_columns_with_coding,
     GroupingColumnError,
+    comparison_grouping_columns,
     grouping_column,
 )
+from ..services.participant_table_freshness import reads_out_of_date_table  # #2036
 from ..services.irr import compute_irr, parse_source_token
 from ..services.machine_agreement import compute_machine_agreement
 from ..services.open_cut_reliability import (
@@ -355,8 +358,9 @@ def source_frequencies(  # def, not async: #1526 D82 — test_endpoint_event_loo
             observation_ids=body.observation_ids,
             blind_scope=_blind_scope(body.coder_ids, body.ratings_follow_coder_ids,  # #1615
                                      ratings_viewer_id=body.ratings_viewer_id),
+            group_by_column_id=body.group_by_column_id,  # #1357 LIVE-07 (D166)
         )
-    except GroupingColumnError as exc:  # #1615 — a rating-derived subtype while blind
+    except GroupingColumnError as exc:  # #1615 — a rating-derived grouping while blind; D166's 404/400
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
     return result
 
@@ -390,7 +394,12 @@ def demographic_comparison(  # def, not async: #1323 D11 — test_endpoint_event
         )
     except GroupingColumnError as exc:  # D166 — before any ValueError arm
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
-    return result
+    # #2036 — the groups are people's answers in the columns that form them; one of the
+    # participant table's is as its last refresh left it. "Fewer than two groups" included.
+    grouping = comparison_grouping_columns(
+        db, project_id, body.group_by_subtype, body.group_by_column_id)
+    return {**result, "participant_table_out_of_date": reads_out_of_date_table(
+        db, project_id, column_ids=[c.id for c in grouping if c is not None])}
 
 
 @router.get("/saturation", response_model=SaturationResponse)
@@ -768,11 +777,18 @@ def source_frequencies_csv(  # def, not async: #1528 D89 — test_endpoint_event
     participant_filter_label: str | None = None,
     # #1615: sent ONLY while blind mode withholds (D102's shape). Bare default, last.
     ratings_follow_coder_ids: bool = False,
+    # #1357 LIVE-07 (D166): the JSON route's twin — ONE column named by id, at most one of it
+    # and `group_by_subtype`. Bare default, appended last.
+    group_by_column_id: int | None = None,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Export source frequencies as CSV (the analysis page's *Exports › Source Data CSV*)."""
     _get_project_or_404(db, project_id, user.id)
+    if group_by_subtype and group_by_column_id is not None:  # the JSON route's schema refuses it too
+        raise HTTPException(
+            status_code=400,
+            detail="Name the groups by group_by_subtype or group_by_column_id, not both.")
 
     # Forward coder_ids + layer_scope so the export matches the on-screen filter
     # (J2-5 L; also closes a pre-existing J1 coder_ids gap in the CSV path).
@@ -794,8 +810,9 @@ def source_frequencies_csv(  # def, not async: #1528 D89 — test_endpoint_event
             observation_ids=parse_source_ids(observation_ids),
             blind_scope=_blind_scope(parse_int_list(coder_ids), ratings_follow_coder_ids,  # #1615
                                      ratings_viewer_id=None),  # no Canvas caller
+            group_by_column_id=group_by_column_id,
         )
-    except GroupingColumnError as exc:  # #1615
+    except GroupingColumnError as exc:  # #1615; D166's 404 / 400
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
     output = io.StringIO()
@@ -891,6 +908,8 @@ def demographic_comparison_csv(  # def, not async: #1323 D11 — test_endpoint_e
     ratings_follow_coder_ids: bool = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    # #1607 E-2 (D416): the page's visit, as a saved comparison keeps it (JSON). Bare default, last.
+    groupings_tried: str | None = None,
 ):
     """Export demographic comparison as CSV."""
     _get_project_or_404(db, project_id, user.id)
@@ -952,11 +971,24 @@ def demographic_comparison_csv(  # def, not async: #1323 D11 — test_endpoint_e
     )
     if no_coding:
         writer.writerow([csv_safe(no_coding)])
+    # #1607: which codes the correction covers, when the rows do not show it, and the code
+    # the groups are made of. Neither line in an ordinary file.
+    for note in (cmp_basis.grouping_codes_note(basis["grouping_codes"]),
+                 cmp_basis.family_note(basis)):
+        if note:
+            writer.writerow([csv_safe(note)])
+    # #1607 E-2 (D416): the groupings the page's visit tried, as the page said it beside this
+    # result. The page sends it only from the comparison view, so a file asked for elsewhere
+    # starts with its header as before.
+    if tried := sent_sentence(groupings_tried, "codes"):
+        writer.writerow([csv_safe(tried)])
 
     # Header — #1323: the UNIT is in every count column's name, the n beside it.
     header = ["Code", "Category"]
     for g in groups:
-        header.append(csv_safe(f"{g} ({unit_word} who used it)"))
+        # "with this code", not "it was applied to": grouped by a code the groups are named
+        # *Applied* and *Not applied*, and "Not applied (… it was applied to)" contradicts itself.
+        header.append(csv_safe(f"{g} ({unit_word} with this code)"))
         header.append(csv_safe(f"{g} ({unit_word} with material)"))
         header.append(csv_safe(f"{g} (Proportion)"))
         header.append(csv_safe(f"{g} (Passages coded)"))

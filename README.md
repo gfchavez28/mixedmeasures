@@ -79,6 +79,9 @@ mean anything is wrong:
 - **macOS** — the app is notarized, so it should open normally. If it doesn't,
   right-click the app → **Open**.
 
+**New here?** The [user guide](guide/README.md) has a short page for each task, and the
+[worked example](examples/README.md) is a finished study you can open inside the app.
+
 ## What it does
 
 ### Bring data in
@@ -112,8 +115,9 @@ mean anything is wrong:
 
 ### Describe and prepare variables
 
-Every dataset has two views. **Data** is the grid of records; **Variables** is
-where a variable is described.
+Every dataset has two views. **Data** is the grid of records, which you can sort,
+filter and search without changing any analysis; **Variables** is where a variable is
+described.
 
 - **A variable dictionary** — name and label, type, and the **value labels** that
   say what each stored code means (`1` = "Strongly disagree"), so exports and
@@ -200,16 +204,20 @@ across, leaving the original and its coding untouched.
 - A structured **codebook** (codes, categories, universal codes), coded-segment
   tracking, **excerpts** and a **Quote Board**, **memos**, **notes**, and a
   quick-capture **Scratchpad**.
+- An **Audit Trail** page lists who did what in a project, and when, in plain sentences
+  you can narrow by person, kind of work or day. It never shows the words of an edit,
+  some acts have no entry, and an imported project's record begins at its import.
 - **Rating scales on codes** — a code can declare a scale (minimum, maximum, step,
   anchor labels) and a coder rates each application on it: not just *is this
   present* but *how much*. Unrated is a real, distinct state, never a zero. Ratings
   carry into the reliability figures, the consensus layer and the exports, and can
   be recorded on **every coding surface** — conversation and document transcripts,
-  observation clips, and open-text responses. A second-pass **Ratings** sweep
-  walks the passages you have coded with a scaled code but not yet rated, one at a
-  time with that code's scale and anchors on screen, so a scale declared after the
-  coding was done can be caught up — and so a run of ratings is given against the
-  same instrument, which is what makes them comparable.
+  observation clips, and open-text responses. The **Ratings** page holds everything
+  you have coded with a scaled code. What is not yet rated comes one at a time with
+  that code's scale and anchors on screen, so a scale declared after the coding was
+  done can be caught up — and so a run of ratings is given against the same
+  instrument, which is what makes them comparable. What is rated is a list you can
+  search, and change in place.
 - **Code sets** — a group of codes a passage takes exactly **one** of (a stance
   that is positive, negative, neutral or ambiguous), coded with a single-choice
   control and reported on the Reliability tab as one agreement figure per set, with
@@ -221,13 +229,16 @@ across, leaving the original and its coding untouched.
   that are about them** — a report, a workplan, a case file. Datasets with an
   identifier column ("Participant ID", "Respondent", …) link their rows to
   participants automatically at import, append, or retroactively; a document is
-  linked by naming its subject, and one person can have any number of them.
+  linked by naming its subject, and one person can have any number of them. Each
+  participant has a **page**: the codes applied to what they said, set beside how many
+  others have each one, with their quotes, records and your memos about them.
 - Qualitative analysis: code frequencies, **co-occurrence**, a **code saturation
   curve** (how many distinct codes have appeared, source by source, in the order the
-  sources were added), **group comparisons that count participants** (how many in
-  each group used a code, tested with exact tests — a seeded simulation when the
-  groups are too large to count every table — and corrected across the codes
-  compared), and a **codebook treemap** overview.
+  sources were added), **group comparisons that count participants** (by role, a
+  demographic or any categorical variable of a linked dataset: how many in
+  each group a code was applied to, tested with exact tests — a seeded simulation when the
+  groups are too large to count every table — and corrected across every code
+  that could be tested), and a **codebook treemap** overview.
 
 ### Analyze quantitatively
 - Descriptives (means, SDs, frequencies, proportions). The Excel export and the R
@@ -243,6 +254,8 @@ across, leaving the original and its coding untouched.
   (Brown–Forsythe) for equal variances — with a note when a group's size makes the
   normality test misleading. They report; the choice of test stays yours.
 - **Correlation matrices** (Pearson / Spearman) with scatter matrix and trendlines.
+  Stars on correlations and on group comparisons allow for how many tests were run
+  (Holm's method), with each test's own p-value beside the adjusted one.
 - **Cross-tabulation** with chi-square and Cramér's V, which says when its
   approximation is unreliable rather than printing a p-value you should not read.
 - **Reliability**: Cronbach's alpha with **per-item diagnostics** (alpha if the
@@ -256,16 +269,18 @@ across, leaving the original and its coding untouched.
   multi-instrument survey work.
 
 ### Integrate
-- **A participant table turns code ratings into variables.** Where a code carries a
-  rating scale, the tool maintains a table whose rows are the project's
-  participants and whose columns are each person's average rating for a rated code,
-  alongside the number of passages it rests on — because an average over one
-  passage and over eight are the same number and not the same evidence. Those
-  columns are ordinary variables, so they compare, chart, cross-tabulate and export
-  like any survey item. The rows are the tool's and the columns are yours: you can
-  add your own variables beside the scores and type in case attributes, but a row
-  follows the participant list rather than being edited away. Each refresh records
-  when it ran, and says who was coded but not yet rated.
+- **A participant table turns coding into variables.** It is a dataset with one row per
+  participant. A code becomes a variable that says *Applied* or *Not applied* for each
+  person, and stays blank until you have marked all of that person's material as
+  **fully coded**, so unfinished coding does not count as absence. A code with a rating
+  scale adds each person's average rating, alongside the number of passages it rests
+  on — because an average over one passage and over eight are the same number and not
+  the same evidence. You can compare survey scores by a code, group a chart by one,
+  cross-tabulate these variables and export them. The rows are the tool's and the
+  columns are yours: you can add your own variables beside them and type in case
+  attributes, but a row follows the participant list rather than being edited away. The
+  table changes when you refresh it, and a result on screen that uses it says when it is
+  out of date.
 - The **Canvas** is a theme-based integration workspace with **Writing** and
   **Spatial** modes, rich-text prose (Tiptap), inline embeds of excerpts /
   materials / memos, typed relationships between themes, versioned snapshots, and a
@@ -293,8 +308,9 @@ across, leaving the original and its coding untouched.
   Spearman–Brown coefficient comes out negative, the app shows 0 and the script
   prints the formula's value. **Not in the script:** effect sizes, assumption
   checks, the missing-data diagnostics (Little's MCAR test
-  among them), trend lines, box plots and Q–Q plots, confidence
-  intervals on means and on agreement, kappa and percent agreement with three or
+  among them), histograms, trend lines, box plots and Q–Q plots, confidence
+  intervals on agreement (those on means appear only for grouped means and for saved
+  charts that show them), kappa and percent agreement with three or
   more coders, the agreement measures for recordings, the Model comparison
   tab, and the qualitative analysis figures. Unsaved analyses are not exported.
 - **Canvas export** to Word (`.docx`), Markdown, HTML, and PDF, with each chart
@@ -355,14 +371,18 @@ Being honest about scope:
   this person" is true both of a workplan they wrote and of a policy document that
   merely names them, and only someone who knows the project can tell those apart.
   Quotes pointing into blanked text are removed with it, and so are the codes and notes on
-  their deleted answers; the researcher's other codes, notes and memos are kept and reported
+  their deleted answers and any memo written about them, with its copies on a Canvas; the
+  researcher's other codes, notes and memos are kept and reported
   for review, because deciding whether a memo quotes the person is reading, not matching. What it removed is remembered in the project —
-  by identity, and the person's ID and the names the project knew them by as one-way
-  codes, which is not anonymisation — so merging or importing a copy, linking records
+  by identity, and the person's ID and the names the project still held for them as one-way
+  codes, which is not anonymisation (the project's own Audit Trail also keeps one entry
+  naming the withdrawn ID, as the record of the withdrawal; a project file does not
+  carry it) — so merging or importing a copy, linking records
   or speakers, or importing a transcript whose speaker carries their ID does not bring
   them back, nor does a transcript whose speaker carries one of those names — even
   written with different capitals or spacing, or with accents encoded differently —
-  and re-using their ID asks first. Linking records and merging a copy recognise the ID
+  and re-using their ID asks first. A name you had replaced with an ID is no longer kept,
+  so a transcript that uses it is not recognised. Linking records and merging a copy recognise the ID
   only, with its accents encoded either way but its capitals counting (`P01` and `p01`
   can be two people), so a colleague's copy that knew them by another name can still
   bring their words in. (A withdrawal made in an earlier version recognises the names it
@@ -394,7 +414,7 @@ Being honest about scope:
   does **not** yet read or write `.qdpx`, the full project package that carries
   sources, coded selections and memos — so a complete project cannot currently move
   to NVivo or MAXQDA, or be deposited with an archive that requires QDPX. `.qdpx`
-  export is the next interoperability build; `.mmproject` is an open archive (a ZIP
+  export is planned, with no date; `.mmproject` is an open archive (a ZIP
   of JSON files) in the meantime, but its format is not yet written down as a
   specification and it has one implementation — that is the honest limitation.
 

@@ -6,7 +6,6 @@
 import { describe, it, expect } from 'vitest'
 import type { DemographicComparisonResponse } from '@/lib/api'
 import {
-  COMPARISON_RESTRAINT_SENTENCE,
   cannotReachSignificance,
   comparisonMethodNote,
   comparisonScopeSentence,
@@ -15,6 +14,8 @@ import {
   deltaIntervalTitle,
   deltaIntervalVisual,
   describeOmittedTest,
+  emptyComparisonMessage,
+  groupingCodesNote,
   unitCount,
 } from './comparison-basis'
 import { comparisonSourceParams, comparisonSources } from './qual-comparison'
@@ -40,8 +41,8 @@ function payload(over: Partial<DemographicComparisonResponse['basis']> = {}, tes
       test_omitted_reason: null,
     }],
     basis: {
-      unit: 'participant', correction: 'holm', family_size: 2, family_reachable: 0, tarone_family_size: 0,
-      alpha: 0.05, tested_groups: ['Board', 'Staff'], test_omitted_reason: null, ...over,
+      unit: 'participant', correction: 'holm', family_size: 2, family_shown: 2, grouping_codes: [],
+      family_reachable: 0, tarone_family_size: 0, alpha: 0.05, tested_groups: ['Board', 'Staff'], test_omitted_reason: null, ...over,
     },
     scope: {
       conversations: 2, documents: 1, text_columns: 0, observations_left_out: 3,
@@ -84,16 +85,14 @@ describe('comparisonMethodNote', () => {
     expect(comparisonMethodNote(payload({ correction: 'discrete_holm' })))
       .toMatch(/\(discrete Holm, which leaves out codes these group sizes cannot test\)/)
   })
-  it('says the tests are exploratory and a missing star is not evidence of no difference (D13)', () => {
-    expect(comparisonMethodNote(payload())).toContain(COMPARISON_RESTRAINT_SENTENCE)
-    expect(COMPARISON_RESTRAINT_SENTENCE).toMatch(/exploratory/)
-    expect(COMPARISON_RESTRAINT_SENTENCE).toMatch(/not evidence that the groups do not differ/)
-  })
-  it('says no such thing where no test ran', () => {
-    const passages = comparisonMethodNote(payload({ unit: 'passage', test_omitted_reason: 'passage_unit', family_size: 0 }, false))!
-    expect(passages).not.toContain(COMPARISON_RESTRAINT_SENTENCE)
-    const tooFew = comparisonMethodNote(payload({ test_omitted_reason: 'insufficient_groups', family_size: 0 }, false))!
-    expect(tooFew).not.toContain(COMPARISON_RESTRAINT_SENTENCE)
+  // #1607 session E (2026-12-18): D13's "These tests are exploratory and describe the participants
+  // studied; a code without a star is not evidence …" was removed as advice a researcher does not
+  // need. What a reader cannot see for themselves stays: the rider below, when no code can reach .05.
+  it('gives no advice on how to read a star, tested or not (session E)', () => {
+    const advice = /exploratory|not evidence|describe the participants/
+    expect(comparisonMethodNote(payload())).not.toMatch(advice)
+    expect(comparisonMethodNote(payload({ unit: 'passage', test_omitted_reason: 'passage_unit', family_size: 0 }, false))!).not.toMatch(advice)
+    expect(comparisonMethodNote(payload({ test_omitted_reason: 'insufficient_groups', family_size: 0 }, false))!).not.toMatch(advice)
   })
   it('says when NO code can reach significance at these group sizes (the literature rider)', () => {
     expect(comparisonMethodNote(payload())).toMatch(/no code can reach p < \.05 after the adjustment/)
@@ -105,6 +104,35 @@ describe('comparisonMethodNote', () => {
     expect(note).toMatch(/Counts passages/)
     expect(note).toMatch(/no test is shown/)
     expect(note).not.toMatch(/Fisher/)
+  })
+  it('says how many codes are shown when that is fewer than were tested (#1607)', () => {
+    const note = comparisonMethodNote(payload({ family_size: 30, family_shown: 3, family_reachable: 4 }))!
+    expect(note).toContain('p is adjusted across the 30 codes tested, 3 shown (Holm); the stars read the adjusted p.')
+    // The count is the family's, and only a row on screen can carry the mark.
+    expect(note).toContain('26 of the 30 codes cannot reach p < .05 after the adjustment with these group sizes; any shown here are marked.')
+    expect(comparisonMethodNote(payload({ family_size: 30, family_shown: 30, family_reachable: 4 })))
+      .toMatch(/30 codes tested \(Holm\).*group sizes; they are marked\./)
+    expect(comparisonMethodNote(payload({ family_size: 30, family_shown: 3, correction: 'none' })))
+      .toContain('p is not corrected for the 30 codes tested, 3 shown.')
+  })
+  it('says nothing of a correction when no row shown was tested', () => {
+    const note = comparisonMethodNote(payload({ family_size: 30, family_shown: 0 }, false))!
+    expect(note).not.toMatch(/30|adjusted|star/)
+  })
+  it('leaves the code the groups are made of to its own line (#1607, D411)', () => {
+    const data = payload({ grouping_codes: ['Trust'] })
+    expect(groupingCodesNote(data)).toBe('“Trust” is left out because its coding forms these groups.')
+    expect(comparisonMethodNote(data)).not.toMatch(/Trust/)
+    expect(groupingCodesNote(payload({ grouping_codes: ['A', 'B', 'C'] })))
+      .toBe('“A”, “B” and “C” are left out because their coding forms these groups.')
+    expect(groupingCodesNote(payload())).toBeNull()
+    expect(groupingCodesNote({ ...payload(), basis: undefined })).toBeNull()
+  })
+  it('an empty comparison says which code was left out, when that is why', () => {
+    const empty = { ...payload({ grouping_codes: ['Trust'], family_shown: 0 }), codes: [] }
+    expect(emptyComparisonMessage(empty)).toBe(
+      '“Trust” is left out because its coding forms these groups. There is no other code in this comparison.')
+    expect(emptyComparisonMessage({ ...payload(), codes: [] })).toBe('No comparison data available.')
   })
   it('stays silent for a payload with no basis (never relabels it)', () => {
     const old = { ...payload(), basis: undefined }

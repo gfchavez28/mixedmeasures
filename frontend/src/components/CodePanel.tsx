@@ -2,7 +2,7 @@ import { useState, useMemo, useCallback, useRef, useEffect, forwardRef, useImper
 import { findCodeByName } from '@/lib/code-name'
 import { SELECTED_TINT } from '@/lib/selection'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Search, Plus, Ellipsis, Pencil, Check, X, Power, PowerOff, StickyNote, FolderInput, ChevronLeft, Gauge } from 'lucide-react'
+import { Search, Plus, Ellipsis, Pencil, PencilLine, Check, X, Power, PowerOff, StickyNote, FolderInput, ChevronLeft, Gauge, Trash2 } from 'lucide-react'
 import MagnitudeScaleDialog from '@/components/MagnitudeScaleDialog'
 import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
 import { type Code, codesApi, categoriesApi, retryUnanswered } from '@/lib/api'
@@ -35,7 +35,14 @@ import { focusedElementOwnsKey } from '@/lib/keyboard-scope'
 import { PANEL_SCROLLER } from '@/components/CollapsiblePanel'
 import { toast } from 'sonner'
 import { useCodeSets } from '@/hooks/useCodeSets'
+import { useDialogFromMenu } from '@/hooks/useDialogFromSelectItem'
 import { buildCodeSetIndex, conflictingSetValues, describeSetConflict } from '@/lib/code-sets'
+import { useCodebookGuard } from '@/lib/codebook-guard'
+import { offersDelete, offersRename } from '@/lib/code-edit-doors'
+import { typedCodeMatch } from '@/lib/typed-code'
+import { TypedCodeHint, type TypedCodeAct } from '@/components/TypedCodeHint'
+import DeleteCodeDialog from '@/components/codebook/DeleteCodeDialog'
+import RenameCodeDialog from '@/components/codebook/RenameCodeDialog'
 
 export interface CodePanelHandle {
   focus: () => void
@@ -229,12 +236,23 @@ const CodePanel = forwardRef<CodePanelHandle, CodePanelProps>(function CodePanel
   const codesKnown = codesLoad.status === 'ready'
   const canCreateTyped = codesKnown && !!searchQuery.trim() && !exactMatchExists
 
+  const guardCodebook = useCodebookGuard()
   const handleCreateCode = useCallback(() => {
-    if (canCreateTyped) {
+    if (!canCreateTyped) return
+    guardCodebook('add', () => {
       onCreateCode(searchQuery.trim())
       setSearchQuery('')
-    }
-  }, [canCreateTyped, searchQuery, onCreateCode])
+    })
+  }, [canCreateTyped, searchQuery, onCreateCode, guardCodebook])
+
+  // #2061 — Enter applies the match; it creates only when nothing listed matches. A code already
+  // on the whole selection is left alone: the list's own toggle would take it off.
+  const typedMatch = codesKnown ? typedCodeMatch(allDisplayedCodes, searchQuery) : undefined
+  const typedAct: TypedCodeAct = typedMatch
+    ? disabled || !typedMatch.is_active
+      ? { kind: 'none' }
+      : { kind: selectedCodesMap.get(typedMatch.id) === 'all' ? 'applied' : 'apply', name: typedMatch.name }
+    : canCreateTyped ? { kind: 'create', name: searchQuery.trim() } : { kind: 'none' }
 
   // Expose methods to parent
   useImperativeHandle(ref, () => ({
@@ -430,12 +448,18 @@ const CodePanel = forwardRef<CodePanelHandle, CodePanelProps>(function CodePanel
     }
   }, [isFocused, allDisplayedCodes, focusedIndex, selectedCodeIndices, disabled, onCodeToggle, onMultiCodeToggle, pendingApplyCodeId, onNavigateToTranscript, onNavigateToNextPanel, setIndex, codes])
 
-  const handleInputKeyDown = useCallback((e: React.KeyboardEvent) => {
-    // Tab is claimed ONLY when it creates — while the list is still loading it
-    // must stay ordinary focus movement.
-    if ((e.key === 'Tab' || e.key === 'Enter') && canCreateTyped) {
+  const handleInputKeyDown = (e: React.KeyboardEvent) => {
+    // Tab is not claimed: it moves on to the *Create* button, which is how the keyboard makes a
+    // new code beside a match. An Enter that ends a composed character (Japanese, Chinese) is
+    // the keyboard's own.
+    if (e.key === 'Enter') {
+      if (e.nativeEvent.isComposing || typedAct.kind === 'none') return
       e.preventDefault()
-      handleCreateCode()
+      if (typedAct.kind === 'create') handleCreateCode()
+      else if (typedAct.kind === 'apply' && typedMatch) {
+        onCodeToggle(typedMatch)
+        setSearchQuery('')
+      }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
       setFocusedIndex(0)
@@ -446,7 +470,7 @@ const CodePanel = forwardRef<CodePanelHandle, CodePanelProps>(function CodePanel
       e.preventDefault()
       onNavigateToPrevPanel?.()
     }
-  }, [canCreateTyped, handleCreateCode, onNavigateToPrevPanel])
+  }
 
   // Scroll focused item into view
   useEffect(() => {
@@ -553,21 +577,18 @@ const CodePanel = forwardRef<CodePanelHandle, CodePanelProps>(function CodePanel
             title={
               !codesKnown ? (codesLoad.status === 'failed' ? 'Codes could not be loaded' : 'Codes are still loading')
                 : !searchQuery.trim() ? "Type a name to add a code"
-                  : exactMatchExists ? "Code already exists" : "Add new code (Tab or Enter)"
+                  : exactMatchExists ? "Code already exists" : "Add new code"
             }
           >
             <Plus className={cn("w-4 h-4", canCreateTyped && "text-mm-blue")} />
           </Button>
         </div>
+        <TypedCodeHint
+          act={typedAct}
+          newName={canCreateTyped ? searchQuery.trim() : null}
+          onCreate={handleCreateCode}
+        />
         <div aria-live="polite">
-          {canCreateTyped && (
-            <p className="text-xs text-mm-blue-text mt-1">
-              <kbd className="px-1 py-0.5 bg-mm-bg border border-mm-border-medium rounded text-[10px] font-mono">Tab</kbd>
-              {' or '}
-              <kbd className="px-1 py-0.5 bg-mm-bg border border-mm-border-medium rounded text-[10px] font-mono">Enter</kbd>
-              {' to create \u201c'}{searchQuery.trim()}{'\u201d'}
-            </p>
-          )}
           {pendingApplyCodeId !== null && (
             <p className="text-xs text-mm-blue-text mt-1 bg-mm-blue/12 p-1 rounded">
               <kbd className="px-1 py-0.5 bg-mm-bg border border-mm-border-medium rounded text-[10px] font-mono">Enter</kbd>
@@ -744,6 +765,9 @@ function CodeItem({
   const [descriptionValue, setDescriptionValue] = useState(code.description || '')
   const [showDeactivateDialog, setShowDeactivateDialog] = useState(false)
   const [showScaleDialog, setShowScaleDialog] = useState(false)  // #35 rating scale
+  const [editDialog, setEditDialog] = useState<'rename' | 'delete' | null>(null)
+  const guardCodebook = useCodebookGuard()
+  const dialogFromMenu = useDialogFromMenu()
 
   // #462: categories for the "Move to category" picker. Only fetched once the
   // user opens that view (React Query dedupes the shared key across rows).
@@ -975,6 +999,7 @@ function CodeItem({
       <Popover open={menuOpen} onOpenChange={(o) => { setMenuOpen(o); if (!o) setMenuView('main') }}>
         <PopoverTrigger asChild>
           <button
+            ref={dialogFromMenu.triggerRef}
             className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 hover:bg-mm-surface-hover rounded transition-opacity"
             onClick={(e) => {
               e.stopPropagation()
@@ -989,7 +1014,12 @@ function CodeItem({
             <Ellipsis className="w-4 h-4 text-mm-text-muted" />
           </button>
         </PopoverTrigger>
-        <PopoverContent className={cn(menuView === 'category' ? 'w-64' : 'w-48', 'p-1')} align="end" aria-label="Code actions">
+        <PopoverContent
+          className={cn(menuView === 'category' ? 'w-64' : 'w-48', 'p-1')}
+          align="end"
+          aria-label="Code actions"
+          onCloseAutoFocus={dialogFromMenu.onCloseAutoFocus}
+        >
           {menuView === 'category' ? (
             <>
               <button
@@ -1021,6 +1051,19 @@ function CodeItem({
             </>
           ) : (
             <>
+              {offersRename(code) && (
+                <button
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-mm-surface-hover rounded"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dialogFromMenu.request(() => guardCodebook('rename', () => setEditDialog('rename')))
+                    setMenuOpen(false)
+                  }}
+                >
+                  <PencilLine className="w-4 h-4" />
+                  Rename…
+                </button>
+              )}
               <button
                 className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-mm-surface-hover rounded"
                 onClick={(e) => {
@@ -1100,6 +1143,19 @@ function CodeItem({
                   )}
                 </button>
               )}
+              {offersDelete(code, code.usage_count) && (
+                <button
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-mm-surface-hover rounded"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dialogFromMenu.request(() => guardCodebook('remove', () => setEditDialog('delete')))
+                    setMenuOpen(false)
+                  }}
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete…
+                </button>
+              )}
             </>
           )}
         </PopoverContent>
@@ -1115,6 +1171,12 @@ function CodeItem({
           open={showScaleDialog}
           onOpenChange={setShowScaleDialog}
         />
+      )}
+      {editDialog === 'rename' && (
+        <RenameCodeDialog projectId={projectId} code={code} onClose={() => setEditDialog(null)} />
+      )}
+      {editDialog === 'delete' && (
+        <DeleteCodeDialog projectId={projectId} code={code} onClose={() => setEditDialog(null)} />
       )}
       <Dialog open={showDeactivateDialog} onOpenChange={setShowDeactivateDialog}>
         <DialogContent onClick={(e: React.MouseEvent) => e.stopPropagation()}>

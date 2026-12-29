@@ -1,6 +1,7 @@
 import { Info } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useRecomputeScaleScores } from '@/hooks/useRecomputeScaleScores'
+import type { RecordsLeftOut } from '@/lib/api/comparisons'
 import {
   describeUnavailable,
   isComputableScoreReason,
@@ -10,6 +11,8 @@ interface ComparisonUnavailableProps {
   pid: number
   /** The server's reason. Never derived here — see `comparison-unavailable.ts`. */
   reason: string | null | undefined
+  /** Who is in no group, when the groups come from participants. */
+  leftOut: RecordsLeftOut | null | undefined
   /** The variable groups in the current selection; empty for a column comparison. */
   domainIds: number[]
 }
@@ -27,9 +30,9 @@ interface ComparisonUnavailableProps {
  * statement is that there is nothing to show.
  */
 export default function ComparisonUnavailable({
-  pid, reason, domainIds,
+  pid, reason, leftOut, domainIds,
 }: ComparisonUnavailableProps) {
-  const copy = describeUnavailable(reason)
+  const copy = describeUnavailable(reason, leftOut)
 
   // #823(c)'s undiscoverable fix, made discoverable. The endpoint is idempotent
   // and retries the compute on a stale metric, so it covers BOTH score reasons

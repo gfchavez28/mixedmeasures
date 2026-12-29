@@ -1,5 +1,6 @@
 import type { Code } from '@/lib/api'
 import type { CodeApplicationIdentity } from '@/lib/coding-progress'
+import { memoPreview } from '@/lib/memo-preview'
 
 /**
  * Which codes can THIS coder rate on THIS target, in chip order? (#868 e/f)
@@ -70,4 +71,18 @@ export function ratableCodes(
  */
 export function liveRatingCode(captured: Code, codeMap: Map<number, Code>): Code {
   return codeMap.get(captured.id) ?? captured
+}
+
+/** Longer than the strip's one header line at any width; the cap is for the description a reader hears. */
+const PASSAGE_WORDS_MAX = 80
+
+/**
+ * What an open scale calls its passage while that passage is not the one selected (#2221): who, then
+ * its words — *Ana: “Turn 1 of the talk”* · *R0002: “…”* · *“…”* (a document) · a clip's time alone
+ * when it has no label. One derivation, so the four coding pages say it alike.
+ */
+export function ratedPassageWords(who: string | null | undefined, text: string | null | undefined): string {
+  const words = memoPreview(text, { max: PASSAGE_WORDS_MAX, empty: '' })
+  if (!words) return who || 'a segment with no words'
+  return who ? `${who}: “${words}”` : `“${words}”`
 }

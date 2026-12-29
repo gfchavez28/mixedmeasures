@@ -1,6 +1,8 @@
 import { useMemo, useCallback } from 'react'
 import { toPatternMode, type ChartType, type PatternMode, type SortOrder } from '@/lib/chart-data'
 import { useComposableSearchParams } from '@/hooks/useComposableSearchParams'
+import { splitTextList } from '@/lib/url-text-list'
+import { DEFAULT_LIST_CORRECTION, readListCorrection } from '@/lib/list-correction'
 import { parseIntParam } from '@/lib/utils'
 import { toComparisonChartType, type ComparisonChartType } from '@/lib/comparison-chart-types'
 
@@ -23,6 +25,7 @@ function getDefaultForKey(key: string): string {
     case 'rcView': return 'correlations'
     case 'corrType': return 'pearson'
     case 'sigLevels': return '05,01,001'
+    case 'correction': return DEFAULT_LIST_CORRECTION
     case 'bonferroni': return ''
     case 'showScatter': return ''
     case 'showRegLine': return '1'
@@ -61,7 +64,9 @@ export function useAnalysisUrlState() {
     const parts = new Set(sigLevelsRaw.split(','))
     return { show_05: parts.has('05'), show_01: parts.has('01'), show_001: parts.has('001') }
   }, [sigLevelsRaw])
-  const bonferroniOn = searchParams.get('bonferroni') === '1'
+  // #1859 — `bonferroni=1` is how a link made before the *Correction* control says it, and
+  // how it is still written: only a saved chart or a link can hold it.
+  const correction = readListCorrection(searchParams.get('correction'), searchParams.get('bonferroni') === '1')
   const showScatter = searchParams.get('showScatter') === '1'
   const showRegLine = searchParams.get('showRegLine') !== '0'  // default on
   const showJitter = searchParams.get('showJitter') === '1'
@@ -79,7 +84,7 @@ export function useAnalysisUrlState() {
   // not check against the union beside it.
   const rcChartType: ComparisonChartType = toComparisonChartType(searchParams.get('rcChartType'))
   const excludeGroupsRaw = searchParams.get('excludeGroups') || ''
-  const excludeGroups = useMemo(() => excludeGroupsRaw ? excludeGroupsRaw.split(',').filter(Boolean) : [], [excludeGroupsRaw])
+  const excludeGroups = useMemo(() => splitTextList(excludeGroupsRaw), [excludeGroupsRaw])
   const rcPalette = searchParams.get('rcPalette') || 'default'
   // The *Patterns* option beside it (2026-12-08); absent or unknown is Off.
   const rcPatterns: PatternMode = toPatternMode(searchParams.get('rcPatterns'))
@@ -146,9 +151,7 @@ export function useAnalysisUrlState() {
   }, [searchParams])
   const groupingMode = (searchParams.get('groupMode') || 'column') as 'column' | 'dataset'
   const excludeValuesRaw = searchParams.get('exclude') || ''
-  const excludeValues = useMemo(() => {
-    return excludeValuesRaw ? excludeValuesRaw.split(',').filter(Boolean) : []
-  }, [excludeValuesRaw])
+  const excludeValues = useMemo(() => splitTextList(excludeValuesRaw), [excludeValuesRaw])
 
   // Diverging stacked bar URL state
   const divergingMode = searchParams.get('diverging') === '1'
@@ -184,7 +187,7 @@ export function useAnalysisUrlState() {
     // Parsed tab state
     activeTab,
     // R&C state
-    rcView, corrType, sigLevelsRaw, sigLevels, bonferroniOn,
+    rcView, corrType, sigLevelsRaw, sigLevels, correction,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
     // Comparison state
     compareBy, compareBy2, testType, nonparametric, rcChartType, excludeGroups, rcPalette, rcPatterns,

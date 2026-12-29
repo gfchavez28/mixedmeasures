@@ -18,12 +18,15 @@ export default function MemoEmbedView({ node, updateAttributes, deleteNode, sele
   const previewText = String(preview || '')
   const truncated = previewText.length > 200 ? previewText.slice(0, 200) + '...' : previewText
 
+  // An untitled memo is told from the next one by its number. See ChartEmbedView (#2271 b).
+  const embedName = `Memo: ${title || (numericId != null ? `M-${numericId}` : 'Untitled')}`
+
   return (
     <NodeViewWrapper
       className={`group/material relative my-3 ${selected ? 'ring-2 ring-mm-blue/30' : ''}`}
       data-type="memo-embed"
       role="figure"
-      aria-label={`Memo: ${title || 'Untitled'}${materialTag ? ` (${materialTag})` : ''}`}
+      aria-label={`${embedName}${materialTag ? ` (${materialTag})` : ''}`}
     >
       <ContextMenu>
         <ContextMenuTrigger asChild>
@@ -34,13 +37,14 @@ export default function MemoEmbedView({ node, updateAttributes, deleteNode, sele
                   type="button"
                   onClick={deleteNode}
                   className="opacity-0 group-hover/material:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded text-mm-text-faint hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30"
-                  aria-label="Remove from canvas"
+                  aria-label={`Remove from canvas, ${embedName}`}
                   title="Remove from canvas"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
               <MaterialsTagInline
+                embedName={embedName}
                 tag={materialTag ?? null}
                 tagNote={tagNote ?? null}
                 onTagChange={tag => updateAttributes({ materialTag: tag })}

@@ -11,6 +11,7 @@ from .code import Code
 from .code_category import CodeCategory, CodeCategoryMembership
 from .code_application import CodeApplication
 from .consensus_stale_target import ConsensusStaleTarget
+from .coding_mark import CodingMark
 from .note import Note
 from .memo import Memo
 from .participant import Participant
@@ -48,6 +49,7 @@ __all__ = [
     "CodeCategoryMembership",
     "CodeApplication",
     "ConsensusStaleTarget",
+    "CodingMark",
     "Note",
     "Memo",
     "Participant",

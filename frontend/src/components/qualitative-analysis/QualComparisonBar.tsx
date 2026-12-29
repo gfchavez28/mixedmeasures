@@ -18,8 +18,8 @@ import { GroupLegend } from '@/components/charts/GroupLegend'
 import { usePatternPaint } from '@/components/charts/usePatternPaint'
 import { NO_VALUE } from '@/lib/stat-format'
 import { comparisonBarRows, undefinedComparisonGroups } from '@/lib/qual-comparison'
-import { comparisonMethodNote } from '@/lib/comparison-basis'
-import { QualComparisonUndefinedNote } from './QualComparisonUndefinedNote'
+import { comparisonMethodNote, emptyComparisonMessage } from '@/lib/comparison-basis'
+import { QualComparisonLeftOutNote, QualComparisonUndefinedNote } from './QualComparisonUndefinedNote'
 import type { DemographicComparisonResponse } from '@/lib/api'
 import type { ChartDataRow } from '@/lib/chart-types'
 import { ChartFigure } from '@/components/charts/ChartFigure'
@@ -31,6 +31,10 @@ interface QualComparisonBarProps {
   /** The *Patterns* option beside the palette (`comparison_patterns` on a saved chart). */
   patterns?: PatternMode
   onCodeClick?: (codeId: number) => void
+  /** #1607 session E (D416) — the groupings-tried line, already worded (the page's or a saved chart's). */
+  triedLine?: string | null
+  /** Whether bars grow in. A Canvas embed is photographed, so it says no (#2082). */
+  isAnimationActive?: boolean | 'auto'
 }
 
 export function ComparisonTooltip({ active, payload, label }: Partial<TooltipContentProps<number, string>>) {
@@ -64,6 +68,8 @@ export default function QualComparisonBar({
   colorPalette = 'default',
   patterns = 'off',
   onCodeClick,
+  triedLine = null,
+  isAnimationActive = 'auto',
 }: QualComparisonBarProps) {
   const chartTheme = useChartColors()
   const isDark = chartIsDark(chartTheme)
@@ -89,7 +95,7 @@ export default function QualComparisonBar({
   }, [chartData])
 
   if (chartData.length === 0 || groups.length === 0) {
-    return <div className="text-center py-16 text-mm-text-muted">No comparison data available.</div>
+    return <div className="text-center py-16 text-mm-text-muted">{emptyComparisonMessage(data)}</div>
   }
 
   const rowHeight = 24 + groups.length * 8
@@ -138,6 +144,7 @@ export default function QualComparisonBar({
               fill={pat.paint(groupFills[g])}
               {...outlineProps(groupFills[g])}
               barSize={16}
+              isAnimationActive={isAnimationActive}
               cursor={onCodeClick ? 'pointer' : undefined}
               onClick={(clicked: BarRectangleItem) => {
                 // #1314: the clicked bar's own row — never `chartData[index]`, which recharts
@@ -149,10 +156,12 @@ export default function QualComparisonBar({
           ))}
         </BarChart>
       </ResponsiveContainer>
+      <QualComparisonLeftOutNote data={data} />
       <QualComparisonUndefinedNote groups={undefinedGroups} />
       {/* #1323: the bars are counts in the result's UNIT — said inside the figure so
           its PNG (Canvas, export) carries it. */}
       {methodNote && <p className="pt-1 text-[11px] text-mm-text-muted">{methodNote}</p>}
+      {triedLine && <p data-testid="groupings-tried" className="text-[11px] text-mm-text-muted">{triedLine}</p>}
     </ChartFigure>
   )
 }

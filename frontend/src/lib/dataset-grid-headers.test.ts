@@ -124,10 +124,12 @@ describe('#776 — drag affordances in the grid do not borrow the word "sortable
     })
   }
 
-  it('the grid really has no sort, so the claim would be false either way', () => {
-    for (const rel of GRID_SOURCES) {
-      expect(stripComments(read(rel))).not.toMatch(/aria-sort/)
-    }
+  it('sorting is the heading’s own, said on the heading and never by the drag handle (#1627)', () => {
+    // The grid had no sort when #776 was fixed. It has one now, which is the better reason still: the
+    // word belongs to the menu and the arrow, and the handle beside them moves the column.
+    const src = stripComments(read('components/DatasetGridComponents.tsx'))
+    expect(src.match(/aria-sort=/g)).toHaveLength(1)
+    expect(src).toMatch(/<th\s[\s\S]*?aria-sort=\{sorted\}/)
   })
 })
 
@@ -182,7 +184,13 @@ describe('#931: every PopoverTrigger in the dataset grid wraps a real control', 
     // passes `toEqual([])` by finding nothing, which is indistinguishable from
     // real success — so assert the population is non-empty first.
     const found = GRID_SOURCES.flatMap(f => triggerChildren(read(f)))
-    expect(found.length).toBeGreaterThanOrEqual(3)
+    // Two since #1627: the heading's arrow opens a menu now, and the editor hands focus back to it.
+    expect(found.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('#1627: the heading’s arrow is a real button, and the menu’s trigger', () => {
+    const src = stripComments(read('components/DatasetGridComponents.tsx'))
+    expect([...src.matchAll(/<DropdownMenuTrigger\s+asChild\s*>\s*<(\w+)/g)].map(m => m[1])).toEqual(['button'])
   })
 
   it('hands none of them a bare div', () => {

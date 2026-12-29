@@ -24,7 +24,9 @@ import type { ListStatus } from '@/lib/list-status'
  * two fragments of one described element once the second rendered late (#1067 c),
  * and this sentence arrives after the dialog opens.
  */
-export function describeRemovalPlan(plan: RemovalPlan): string | null {
+export function describeRemovalPlan(
+  plan: RemovalPlan, what: 'it' | 'a removed variable' = 'it',
+): string | null {
   const sentences: string[] = []
 
   const metrics = plan.saved_metrics_removed
@@ -41,7 +43,7 @@ export function describeRemovalPlan(plan: RemovalPlan): string | null {
     // "1 saved test that uses it", but "1 saved statistic (A) and 1 saved test
     // that use it" — the verb agrees with everything named, not the last noun.
     const one = metrics.length + plan.tests_removed === 1
-    sentences.push(`Also removes ${removed.join(' and ')} that ${one ? 'uses' : 'use'} it.`)
+    sentences.push(`Also removes ${removed.join(' and ')} that ${one ? 'uses' : 'use'} ${what}.`)
   }
 
   const recalculated = plan.groups_recalculated.map(g => g.name)

@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import type { ScatterPair } from '@/lib/api'
 import { jitterOffset, formatPValue } from '@/lib/chart-data'
 import { formatStat, undefinedTooltip } from '@/lib/stat-format'
-import { useFocusTrap } from '@/hooks/useFocusTrap'
+import { keepKeyInTrap, useFocusTrap } from '@/hooks/useFocusTrap'
 
 interface ScatterPlotModalProps {
   pair: ScatterPair
@@ -54,6 +54,7 @@ export default function ScatterPlotModal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
       onClick={handleBackdropClick}
+      onKeyDown={keepKeyInTrap}
       role="dialog"
       aria-modal="true"
       aria-label={`Scatter plot: ${pair.x_label} vs ${pair.y_label}`}

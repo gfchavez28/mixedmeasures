@@ -30,6 +30,9 @@
  * payload from a newer server, and the whole point of the exercise.
  */
 
+import type { RecordsLeftOut } from '@/lib/api/comparisons'
+import { recordsLeftOutNote } from '@/lib/records-left-out'
+
 /** The reasons `services/undefined_stats.py::UNAVAILABLE_REASONS` can send. */
 export type ComparisonUnavailableReason =
   | 'no_variables'
@@ -76,12 +79,11 @@ const COPY = {
       'or whether the variable’s values are declared missing.',
   },
   // #1615 — the server left out every variable asked for (or the grouping variable):
-  // each is a participant rating score, and the viewer is blind (the server decides,
+  // each is a rating score or a code variable, and the viewer is blind (the server decides,
   // `services/rating_withholding.py`). The Data view's words (#1608).
   rating_withheld_blind: {
-    title: 'This comparison uses a rating score, which is hidden while blind.',
-    detail:
-      'A participant score combines every coder’s ratings, so it would show your colleagues’ judgements.',
+    title: 'This comparison uses a variable worked out from coding, which is hidden while blind.',
+    detail: 'It includes your colleagues’ work, so it would show their judgements.',
   },
 } satisfies Record<ComparisonUnavailableReason, UnavailableCopy>
 
@@ -92,9 +94,29 @@ const COPY = {
  */
 export function describeUnavailable(
   reason: string | null | undefined,
+  leftOut?: RecordsLeftOut | null,
 ): UnavailableCopy | null {
   if (!reason) return null
-  return COPY[reason as ComparisonUnavailableReason] ?? null
+  const copy = COPY[reason as ComparisonUnavailableReason] ?? null
+  // Row 62 (3b): grouped by a person's answer, who was left out IS the reason. "Pick a variable
+  // from the same dataset" is then wrong advice: marking the material, or linking the records, is
+  // what would fill the groups.
+  const who = recordsLeftOutNote(leftOut)
+  if (!copy || !who) return copy
+  if (reason === 'no_group_values') return { title: copy.title, detail: who }
+  if (reason === 'insufficient_groups') return { title: copy.title, detail: `${copy.detail} ${who}` }
+  return copy
+}
+
+/** The same as one line, for a place that prints no detail (a Canvas embed, an exported file):
+ *  the headline, and who was left out where that is the reason. */
+export function unavailableLine(
+  reason: string | null | undefined, leftOut?: RecordsLeftOut | null,
+): string | null {
+  const copy = describeUnavailable(reason, leftOut)
+  if (!copy) return null
+  const who = reason === 'no_group_values' || reason === 'insufficient_groups' ? recordsLeftOutNote(leftOut) : null
+  return who ? `${copy.title} ${who}` : copy.title
 }
 
 /** True when the reason is one the researcher fixes by computing a score. */

@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useMemo } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
+import { FOCUS_RING } from '@/lib/selection'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { FileInput, ChevronRight, SlidersHorizontal, Pencil, Trash2, Palette, Package, MessageSquareText, Table2, Users, Loader2, TableProperties as TablePropertiesIcon } from 'lucide-react'
 import { datasetsApi, domainsApi, textCodingApi, extractApiError, retryUnanswered} from '@/lib/api'
@@ -160,6 +161,8 @@ export default function DatasetsListPage() {
     mutationFn: ({ id, ...data }: { id: number; name?: string; color?: string | null }) =>
       datasetsApi.update(projectId, id, data),
     onSuccess: (_result, variables) => {
+      // #2199: a title is on many pages, and can be a name. A color is not.
+      if (variables.name !== undefined) forgetCachedProjectPages(queryClient)
       queryClient.invalidateQueries({ queryKey: ['datasets', projectId] })
       queryClient.invalidateQueries({ queryKey: ['dataset', projectId, variables.id] })
       // The crosswalk's all-columns query carries the denormalized
@@ -476,14 +479,28 @@ export default function DatasetsListPage() {
                               )}
                             </PopoverContent>
                           </Popover>
-                          <InlineEditableText
-                            value={ds.name}
-                            onSave={(name) => updateDatasetMutation.mutate({ id: ds.id, name })}
-                            className="text-sm font-medium text-mm-text"
-                            inputClassName="text-sm font-medium"
-                            startEditing={editingDatasetId === ds.id}
-                            onEditEnd={() => setEditingDatasetId(null)}
-                          />
+                          {/* #2074 — a real link: a click on the name opens the dataset, and so does the
+                              keyboard, which had no way to a row. It keeps its own click, or the row's
+                              would open the page a second time. */}
+                          {editingDatasetId === ds.id ? (
+                            <InlineEditableText
+                              editOn="request"
+                              value={ds.name}
+                              onSave={(name) => updateDatasetMutation.mutate({ id: ds.id, name })}
+                              className="text-sm font-medium text-mm-text"
+                              inputClassName="text-sm font-medium"
+                              startEditing
+                              onEditEnd={() => setEditingDatasetId(null)}
+                            />
+                          ) : (
+                            <Link
+                              to={`/projects/${projectId}/datasets/${ds.id}`}
+                              onClick={e => e.stopPropagation()}
+                              className={`rounded-sm text-sm font-medium text-mm-text hover:underline underline-offset-2 ${FOCUS_RING}`}
+                            >
+                              {ds.name}
+                            </Link>
+                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-sm text-mm-text-muted">{ds.source || '\u2014'}</td>

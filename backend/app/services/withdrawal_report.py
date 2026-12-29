@@ -72,13 +72,12 @@ counted the hidden originals and said nothing of the visible turn still holding 
 words. `reached_turns` is the ONE walk: the report counts it and
 `withdrawal_redaction.apply_withdrawal` blanks exactly it.
 
-⚠️ **`Memo` carries no ForeignKey**, so its reachable arm is found by
-`entity_type`, and the type vocabulary is declared in exactly two places that
-must agree: `schemas/memo.py`'s regex and `project_portability.MEMO_ENTITY_REMAP`.
-Both list `dataset_row` and NEITHER lists `segment` or `participant` — so a
-memo cannot hang off a transcript turn or off the participant itself, and the
-dataset-row arm below is the whole memo story. If `segment` ever becomes
-memo-able, this report gains an arm.
+⚠️ **`Memo` carries no ForeignKey**, so each reachable arm is found by
+`entity_type`, from the one vocabulary (`models/memo.MEMO_ENTITY_TYPES`). Two are
+read here: `participant`, a memo about the person, which the withdrawal DELETES
+(row 63, D421; `services/participant_memos.py`), and `dataset_row`, a memo on their
+record, which it keeps. A memo on a DOCUMENT linked to them is not counted yet
+(#1377). `segment` is not memo-able; if it ever is, this report gains an arm.
 
 ## What it deliberately does NOT include
 
@@ -118,6 +117,8 @@ from .canvas_embed_scrub import (
     read_canvas_copies,
 )
 from .participant_dataset import MANAGED_COLUMN_SOURCE
+from .participant_memos import count_memos_about
+from .split_parts import parts_by_first
 from .tombstones import identifier_key
 
 
@@ -260,6 +261,10 @@ class WithdrawalReport:
     # meta-inference in the project's joint displays (sections and snapshot copies). Beside
     # `total_items`, as the cases are; a stamp is the researcher's, re-made with one press.
     canvas_drift_stamps: int = 0
+    # Row 63 (D421) — memos ABOUT them, deleted with them and so in `total_items`; and the
+    # canvas copies of those memos the withdrawal clears, beside it as the canvas counts are.
+    memos_about: int = 0
+    canvas_memo_copies: int = 0
     # #1606 D234 — other projects here holding someone with this ID (a Duplicate made
     # before the withdrawal keeps everything). Possibly the same person, never provably:
     # beside the report, NOT in `total_items` — the withdrawal does not reach them.
@@ -276,7 +281,7 @@ class WithdrawalReport:
         silently omitted the row being deleted would misstate the very action
         the reader is about to take.
         """
-        return 1 + sum(
+        return 1 + self.memos_about + sum(
             c.segments + c.combined_turns + c.code_applications + c.excerpts + c.notes
             for c in self.conversations
         ) + sum(
@@ -488,26 +493,12 @@ class ReachedTurns:
         return sorted(set(self.own) | set(self.combined))
 
 
-#: A text split makes at most three children — before · selected · after
-#: (`segment_operations._split_single` / `_split_multi`).
-MAX_SPLIT_CHILDREN = 3
-
-
-def _split_children(
-    db: Session, first_children: set[int], reached: set[int], conv_ids: set[int],
-) -> set[int]:
+def _split_children(db: Session, first_children: set[int], reached: set[int]) -> set[int]:
     """The children of each split whose first child is in `first_children`.
 
-    A split points its original(s) at the FIRST child only (`split_into_id`), so
-    the siblings have to be found. ⚠️ Not with `segment_operations.
-    _find_split_siblings`, the rule Unsplit uses: it walks a contiguous run of
-    VISIBLE split results by `sequence_order`, so two adjacent splits read as one
-    family (it would blank another person's split turn) and a child that was later
-    merged or split again is invisible to it (it would leave their words behind).
-    One split inserts its children one after another and nothing else into
-    `segments` in between, so a split's children are consecutive ids from the first
-    one; the run ends at the next id that is not a split result of the same
-    conversation, or that is the FIRST child of another split.
+    A split points its original(s) at the FIRST child only (`split_into_id`);
+    `split_parts.parts_by_first` finds the others, the ones merged or split again
+    since included.
 
     A split across SEVERAL turns (`_split_multi`) whose originals are not all
     reached makes a 'before' child from the first original's text and an 'after'
@@ -516,51 +507,25 @@ def _split_children(
     taken. Anything else is (an edited child, a 'selected' child joining several
     turns): removing too little is the failure that matters here.
     """
-    split_targets = {
-        t for (t,) in db.query(Segment.split_into_id).filter(
-            Segment.conversation_id.in_(conv_ids), Segment.split_into_id.isnot(None),
-        )
-    }
-    window = sorted({f + k for f in first_children for k in range(MAX_SPLIT_CHILDREN)})
-    cand = {
-        r.id: r for r in db.query(
-            Segment.id, Segment.conversation_id, Segment.is_split_result, Segment.text,
-        ).filter(Segment.id.in_(window))
-    }
     out: set[int] = set()
-    for first in sorted(first_children):
-        head = cand.get(first)
-        if head is None:
-            continue
-        batch = [first]
-        for k in range(1, MAX_SPLIT_CHILDREN):
-            child = cand.get(first + k)
-            if (
-                child is None
-                or not child.is_split_result
-                or child.conversation_id != head.conversation_id
-                or child.id in split_targets
-            ):
-                break
-            batch.append(child.id)
-
+    for first, parts in parts_by_first(db, first_children).items():
         originals = (
             db.query(Segment.id, Segment.text).filter(Segment.split_into_id == first).all()
         )
         unreached = [o.text or "" for o in originals if o.id not in reached]
         if not unreached:
-            out.update(batch)
+            out.update(p.id for p in parts)
             continue
         reached_texts = [o.text or "" for o in originals if o.id in reached]
-        for child_id in batch:
-            text = (cand[child_id].text or "").strip()
+        for part in parts:
+            text = (part.text or "").strip()
             others_alone = (
                 bool(text)
                 and any(text in t for t in unreached)
                 and not any(text in t for t in reached_texts)
             )
             if not others_alone:
-                out.add(child_id)
+                out.add(part.id)
     return out
 
 
@@ -596,8 +561,7 @@ def reached_turns(db: Session, speaker_ids: list[int]) -> ReachedTurns:
         merge_results = {rows[i][1] for i in reached if rows[i][1] is not None}
         first_children = {rows[i][2] for i in reached if rows[i][2] is not None}
         children = (
-            _split_children(db, first_children, reached, {rows[i][0] for i in reached})
-            if first_children else set()
+            _split_children(db, first_children, reached) if first_children else set()
         )
         new = (merge_results | children) - reached
         if not new:
@@ -781,7 +745,11 @@ def build_withdrawal_report(
         for tp in documents:
             tp.canvas_quotes = sum(quote_counts[eid] for eid in doc_excerpts[tp.document_id])
 
+    memos = count_memos_about(db, participant.project_id, participant.id, copies=copies)
+
     return WithdrawalReport(
+        memos_about=memos.memos,
+        canvas_memo_copies=memos.canvas_copies,
         participant_id=participant.id,
         identifier=participant.identifier,
         display_name=participant.display_name,

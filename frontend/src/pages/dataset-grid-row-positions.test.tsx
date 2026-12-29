@@ -141,7 +141,9 @@ describe('the table declares the whole set, only when it is paged', () => {
   })
 
   it('aria-rowcount counts the records AND the header row, gated on paging', () => {
-    expect(view).toContain('aria-rowcount={hasPaging ? totalRows + 1 : undefined}')
+    // #1627 — of the LIST: the dataset's records, or the ones a search found.
+    expect(view).toContain('aria-rowcount={hasPaging ? shownRows + 1 : undefined}')
+    expect(view).toContain('const shownRows = inList ?? totalRows')
   })
 
   it('the header row is row 1 under the same gate', () => {

@@ -1,5 +1,5 @@
 /**
- * RatingSweep — the second-pass rating surface (#35 variant B, row 45 (ii)).
+ * RatingSweep — *Unrated*, the walk (#35 variant B, row 45 (ii)).
  *
  * What only a page test can prove, and each pin is a decision from the build:
  *
@@ -13,90 +13,57 @@
  *   · the strip opens with NO cursor here, so Enter alone commits nothing (the
  *     component half is pinned in `MagnitudeStrip.test.tsx`; this is the pin
  *     that the PAGE passes the mode);
- *   · the per-code chips are named from the SERVER's counts, never from the
- *     batch — the defect the named counts were introduced to fix.
+ *   · the codes are named from the SERVER's counts, never from the batch.
  *
- * 🔴 **The fixture scale is −1…+1, so ZERO is interior**, matching the backend
- * suite: on 0–10 a falsy-zero slip and a correct implementation agree.
+ * The two lists, the search and the address are `RatingSweep.lists-1949.test.tsx`'s; what an answer
+ * that lands late may do is `RatingSweep.refetch.test.tsx`'s.
  */
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
-import type { RatingQueueEntry, RatingQueueResponse } from '@/lib/api/coding'
+import {
+  BIPOLAR, chooseCode, codeMenu, onScale, openCodeMenu, pressKey, progress, RatingServer, ratingEntry, shown,
+  stubMenuDom, tab, tabs, waiting, type Asked,
+} from '@/test-support/rating-server'
 
 const getRatingQueue = vi.fn()
 const setMagnitude = vi.fn()
 const setTextMagnitude = vi.fn()
-/** #1905 — the codes list says why an empty queue is empty. */
+/** #1905 — the codes list says why there is nothing to rate. */
 const listCodes = vi.fn()
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return {
     ...actual,
-    codesApi: {
-      ...actual.codesApi,
-      list: (...a: unknown[]) => listCodes(...a),
-    },
+    codesApi: { ...actual.codesApi, list: (...a: unknown[]) => listCodes(...a) },
     codingApi: {
       ...actual.codingApi,
       getRatingQueue: (...a: unknown[]) => getRatingQueue(...a),
       setMagnitude: (...a: unknown[]) => setMagnitude(...a),
     },
-    textCodingApi: {
-      ...actual.textCodingApi,
-      setMagnitude: (...a: unknown[]) => setTextMagnitude(...a),
-    },
+    textCodingApi: { ...actual.textCodingApi, setMagnitude: (...a: unknown[]) => setTextMagnitude(...a) },
   }
 })
-
-vi.mock('@/layouts/ProjectLayout', () => ({
-  useProjectLayout: () => ({ projectId: 1, setBreadcrumbLabel: vi.fn() }),
-}))
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 3 } }) }))
+vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1, setBreadcrumbLabel: vi.fn() }) }))
 
 import RatingSweep from './RatingSweep'
 
-const BIPOLAR = {
-  min: -1, max: 1, step: 0.5,
-  anchors: [{ value: -1, label: 'strongly negative' }, { value: 1, label: 'strongly positive' }],
-}
+let server: RatingServer
 
-const entry = (over: Partial<RatingQueueEntry> = {}): RatingQueueEntry => ({
-  code_id: 7, code_name: 'District support', code_color: null, scale: BIPOLAR,
-  target_kind: 'segment', segment_id: 51, dataset_value_id: null,
-  source_type: 'conversation', source_id: 3, source_label: 'Interview one',
-  text: 'The district has been supportive throughout.',
-  start_time: null, end_time: null, record_identifier: null, n_targets: 1,
-  ...over,
-})
-
-const queue = (over: Partial<RatingQueueResponse> = {}): RatingQueueResponse => ({
-  entries: [entry()],
-  total: 1,
-  truncated: false,
-  per_code: [{ code_id: 7, code_name: 'District support', outstanding: 1 }],
-  ...over,
-})
-
-function renderSweep() {
+function renderSweep(at = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter><RatingSweep /></MemoryRouter>
+      <MemoryRouter initialEntries={[at]}><RatingSweep /></MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
-/** Press a key on whatever the strip focused — autoFocus is the mechanism. */
-function pressInStrip(key: string) {
-  const target = document.activeElement
-  expect(target).not.toBe(document.body)
-  fireEvent.keyDown(target as Element, { key, bubbles: true })
-}
-
-/** The two built-in universal codes, and one code of the project's own. */
+/** The two built-in universal codes, and the project's own. */
 const codesList = (own: { magnitude_scale: typeof BIPOLAR | null }[]) => ({
   codes: [
     { id: 1, name: 'Unsubstantive/Artifact', is_universal: true, magnitude_scale: null },
@@ -105,16 +72,22 @@ const codesList = (own: { magnitude_scale: typeof BIPOLAR | null }[]) => ({
   ],
 })
 
+beforeAll(stubMenuDom)
 beforeEach(() => {
+  server = new RatingServer()
+  server.entries = [ratingEntry()]
   listCodes.mockReset().mockResolvedValue(codesList([{ magnitude_scale: BIPOLAR }]))
-  getRatingQueue.mockReset().mockResolvedValue(queue())
-  setMagnitude.mockReset().mockResolvedValue({})
+  getRatingQueue.mockReset().mockImplementation((_p: number, asked: Asked) => Promise.resolve(server.answer(asked)))
+  setMagnitude.mockReset().mockImplementation((s: number, c: number, v: number | null) => {
+    server.rate(s, c, v)
+    return Promise.resolve({})
+  })
   setTextMagnitude.mockReset().mockResolvedValue({})
 })
 afterEach(cleanup)
 
-describe('RatingSweep — the passage and its instrument', () => {
-  it('shows one passage with its source and its declared scale', async () => {
+describe('the segment and its instrument', () => {
+  it('shows one segment with its source and its declared scale', async () => {
     renderSweep()
     expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /Interview one/ })).toBeInTheDocument()
@@ -122,40 +95,64 @@ describe('RatingSweep — the passage and its instrument', () => {
   })
 
   it('says how many are waiting rather than a percentage', async () => {
-    getRatingQueue.mockResolvedValue(queue({ total: 12, truncated: true }))
+    server.entries = Array.from({ length: 12 }, (_, i) => waiting(60 + i))
     renderSweep()
-    expect(await screen.findByText(/12 waiting/)).toBeInTheDocument()
+    await screen.findByText('Segment 60.')
+    expect(progress()).toBe('12 waiting')
   })
 
   it('🔴 opens with NO cursor, so Enter alone commits nothing', async () => {
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('Enter')
+    pressKey('Enter')
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
     expect(setMagnitude).not.toHaveBeenCalled()
   })
 
-  it('says what a GROUPED rating will cover, since the siblings are off screen', async () => {
-    getRatingQueue.mockResolvedValue(queue({ entries: [entry({ n_targets: 3 })] }))
+  it('says what a GROUPED rating will cover', async () => {
+    server.entries = [ratingEntry({ n_targets: 3 })]
     renderSweep()
     expect(await screen.findByText(/covers 3 grouped segments/i)).toBeInTheDocument()
   })
 
   it('a clip with no label says so rather than rendering an empty quote', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry({ text: '', source_type: 'observation', start_time: 12, end_time: 20 })],
-    }))
+    server.entries = [ratingEntry({ text: '', source_type: 'observation', start_time: 12, end_time: 20 })]
     renderSweep()
     expect(await screen.findByText(/no text on this clip/i)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /0:12–0:20/ })).toBeInTheDocument()
   })
+
+  it('🔴 #2116 — shows ALL the words, however many', async () => {
+    const long = 'One sentence of what they said. '.repeat(60).trim()
+    server.entries = [ratingEntry({ text: long })]
+    renderSweep()
+    await screen.findByRole('radiogroup')
+    expect(shown()).toBe(long)
+  })
+
+  it('🔴 #2270 — the scale that takes the keyboard is described by the words it is for, the next ones too', async () => {
+    server.entries = [ratingEntry(), ratingEntry({ segment_id: 52, text: '', source_type: 'observation', start_time: 12 })]
+    renderSweep()
+    await screen.findByRole('radiogroup')
+    expect(document.activeElement).toHaveAccessibleDescription('The district has been supportive throughout.')
+    pressKey('1')
+    await screen.findByText(/no text on this clip/i)
+    expect(document.activeElement).toHaveAttribute('role', 'radiogroup')
+    expect(document.activeElement).toHaveAccessibleDescription('No text on this clip.')
+  })
+
+  it('D432 — an unrated one that a merged copy had rated says so', async () => {
+    server.entries = [ratingEntry({ other_copy_ratings: [0] })]
+    renderSweep()
+    expect(await screen.findByText('A merged copy of your coding rated this 0. Choose a number to settle it.')).toBeInTheDocument()
+  })
 })
 
-describe('RatingSweep — committing routes to the right endpoint', () => {
+describe('committing routes to the right endpoint', () => {
   it('a SEGMENT entry commits through the segment endpoint', async () => {
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('1')
+    pressKey('1')
     await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(51, 7, 1))
     expect(setTextMagnitude).not.toHaveBeenCalled()
   })
@@ -163,359 +160,245 @@ describe('RatingSweep — committing routes to the right endpoint', () => {
   it('🔴 a DATASET CELL entry commits through the text-coding endpoint', async () => {
     // The two endpoints differ in shape as well as in path — this one is
     // body-keyed on the cell — so a page that routed by habit would 404.
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry({
-        target_kind: 'dataset_value', segment_id: null, dataset_value_id: 88,
-        source_type: 'column', source_label: 'Staff survey › changed',
-        record_identifier: 'R0007',
-      })],
-    }))
+    server.entries = [ratingEntry({
+      target_kind: 'dataset_value', segment_id: null, dataset_value_id: 88,
+      source_type: 'column', source_label: 'Staff survey › changed', record_identifier: 'R0007',
+    })]
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('1')
-    await waitFor(() => expect(setTextMagnitude).toHaveBeenCalledWith(
-      1, { dataset_value_id: 88, code_id: 7, magnitude: 1 },
-    ))
+    pressKey('1')
+    await waitFor(() => expect(setTextMagnitude).toHaveBeenCalledWith(1, { dataset_value_id: 88, code_id: 7, magnitude: 1 }))
     expect(setMagnitude).not.toHaveBeenCalled()
   })
 
   it('🔴 commits a rating of ZERO — it is a judgement, not an absence', async () => {
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('0')
+    pressKey('0')
     await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(51, 7, 0))
   })
 
-  it('advances to the next passage after a commit', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry(), entry({ segment_id: 52, text: 'A second passage.' })],
-      total: 2,
-    }))
+  it('advances to the next one after a commit', async () => {
+    server.entries = [ratingEntry(), waiting(52)]
     renderSweep()
     await screen.findByText(/district has been supportive/i)
-    pressInStrip('1')
-    expect(await screen.findByText('A second passage.')).toBeInTheDocument()
+    pressKey('1')
+    expect(await screen.findByText('Segment 52.')).toBeInTheDocument()
   })
 
   it('shows the SERVER’s reason when a rating is refused', async () => {
     setMagnitude.mockRejectedValue({
-      response: { data: { detail: '“District support” is inactive. Restore it before rating it.' } },
+      status: 400, response: { data: { detail: '“District support” is inactive. Restore it before rating it.' } },
     })
     const { toast } = await import('sonner')
     const error = vi.spyOn(toast, 'error').mockImplementation(() => '' as never)
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('1')
-    await waitFor(() => expect(error).toHaveBeenCalledWith(
-      expect.stringContaining('Restore it before rating it'),
-    ))
+    pressKey('1')
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('Restore it before rating it')))
     error.mockRestore()
   })
 })
 
-describe('RatingSweep — skipping writes nothing', () => {
+describe('skipping writes nothing', () => {
+  beforeEach(() => { server.entries = [ratingEntry(), waiting(52)] })
+
   it('🔴 Esc advances WITHOUT a request', async () => {
-    // The application is already unrated, so a `null` PATCH would change no
-    // state — and would clear a merge-conflict flag as a side effect, which is
-    // an adjudication the coder did not make by pressing skip.
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry(), entry({ segment_id: 52, text: 'A second passage.' })],
-      total: 2,
-    }))
     renderSweep()
     await screen.findByText(/district has been supportive/i)
-    pressInStrip('Escape')
-    expect(await screen.findByText('A second passage.')).toBeInTheDocument()
+    pressKey('Escape')
+    expect(await screen.findByText('Segment 52.')).toBeInTheDocument()
     expect(setMagnitude).not.toHaveBeenCalled()
     expect(setTextMagnitude).not.toHaveBeenCalled()
   })
 
   it('the Skip button does the same and names what it does', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry(), entry({ segment_id: 52, text: 'A second passage.' })],
-      total: 2,
-    }))
     renderSweep()
     await screen.findByText(/district has been supportive/i)
-    fireEvent.click(screen.getByRole('button', { name: /leave unrated and go to the next passage/i }))
-    expect(await screen.findByText('A second passage.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /leave unrated and go on/i }))
+    expect(await screen.findByText('Segment 52.')).toBeInTheDocument()
     expect(setMagnitude).not.toHaveBeenCalled()
   })
 
-  it('Previous is disabled on the first passage and reachable after moving on', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry(), entry({ segment_id: 52, text: 'A second passage.' })],
-      total: 2,
-    }))
+  it('Previous is disabled on the first one and reachable after moving on', async () => {
     renderSweep()
     await screen.findByText(/district has been supportive/i)
-    const back = () => screen.getByRole('button', { name: /previous passage/i })
+    const back = () => screen.getByRole('button', { name: /^Previous/ })
     expect(back()).toBeDisabled()
-    pressInStrip('Escape')
-    await screen.findByText('A second passage.')
+    pressKey('Escape')
+    await screen.findByText('Segment 52.')
     fireEvent.click(back())
     expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
   })
 })
 
-describe('RatingSweep — the per-code filter', () => {
-  it('🔴 names a chip from the SERVER’s counts, not from the batch', async () => {
-    // `entries` is one batch and the counts span the queue, so the second code
-    // has nothing on screen to be named from. A client deriving names from
-    // `entries` would label this chip with a bare id.
-    getRatingQueue.mockResolvedValue(queue({
-      total: 9,
-      per_code: [
-        { code_id: 7, code_name: 'District support', outstanding: 5 },
-        { code_id: 9, code_name: 'Pacing adherence', outstanding: 4 },
-      ],
-    }))
-    renderSweep()
-    // 🔴 Queried by ACCESSIBLE NAME, never by text. The two DIFFER here: the
-    // count sits in its own span and the name algorithm trims each text node
-    // before joining, so a space typed inside that span vanishes. A text
-    // assertion passes over a control that announces "Pacing adherence4".
-    expect(await screen.findByRole('button', { name: /Pacing adherence 4/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Code 9/ })).not.toBeInTheDocument()
+/**
+ * 🔴 **#979 — the filter narrows the WALK and never the MENU.** `per_code` spans every code whatever is
+ * chosen, and the fake server does as the real one does, or none of this is visible.
+ */
+describe('the code menu', () => {
+  beforeEach(() => {
+    server.entries = [waiting(51), waiting(52), waiting(53), ...[90, 91, 92, 93, 94].map(s => waiting(s, 9))]
   })
 
-  it('choosing a code refetches scoped to it and restarts the walk', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      total: 9,
-      per_code: [
-        { code_id: 7, code_name: 'District support', outstanding: 5 },
-        { code_id: 9, code_name: 'Pacing adherence', outstanding: 4 },
-      ],
-    }))
+  it('🔴 names a code from the SERVER’s counts, not from the batch', async () => {
+    server.batch = 2                                    // Pacing has nothing on screen to be named from
     renderSweep()
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 4/ }))
-    await waitFor(() => expect(getRatingQueue).toHaveBeenLastCalledWith(
-      1, expect.objectContaining({ codeId: 9 }),
-    ))
+    await screen.findByText('Segment 51.')
+    expect(openCodeMenu()).toEqual(['All codes 8', 'District support 3', 'Pacing adherence 5'])
   })
 
-  it('the All chip is pressed to begin with', async () => {
-    getRatingQueue.mockResolvedValue(queue({
-      total: 9,
-      per_code: [
-        { code_id: 7, code_name: 'District support', outstanding: 5 },
-        { code_id: 9, code_name: 'Pacing adherence', outstanding: 4 },
-      ],
-    }))
+  it('choosing a code asks for it alone and restarts the walk', async () => {
     renderSweep()
-    const all = await screen.findByRole('button', { name: /All codes/ })
-    expect(all).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByText('Segment 51.')
+    chooseCode('Pacing adherence')
+    expect(await screen.findByText('Segment 90.')).toBeInTheDocument()
+    expect(getRatingQueue).toHaveBeenLastCalledWith(1, expect.objectContaining({ view: 'unrated', codeId: 9 }), expect.anything())
+    expect(progress()).toBe('5 waiting')
+    expect(codeMenu()).toHaveTextContent(/^Pacing adherence$/)      // the name alone, not the item's count (#1561)
   })
 
-  it('#1765 (AL-36): with ONE code to rate there is no chip row — its chip and All codes are one queue', async () => {
-    // The default fixture's queue holds one scaled code. The passage is the positive control:
-    // the page has answered, so the row's absence is a decision, not a load.
+  it('#1765 (AL-36): with ONE code to rate there is no menu — it and All codes are one list', async () => {
+    server.entries = [waiting(51)]
     renderSweep()
-    expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /All codes/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /District support 1/ })).not.toBeInTheDocument()
+    expect(await screen.findByText('Segment 51.')).toBeInTheDocument()      // the page has answered
+    expect(codeMenu()).toBeNull()
   })
 
-  /**
-   * 🔴 **#979 — the filter narrows the QUEUE and never the PICKER.**
-   *
-   * ⚠️ **The mock has to reproduce that asymmetry or none of this is visible.**
-   * The test above serves ONE payload to every call, so the filtered and the
-   * unfiltered answers are identical — the single arrangement in which all
-   * three symptoms disappear. These serve them differently: `entries`/`total`
-   * narrow, `per_code` spans the whole queue (`services/rating_queue.py`).
-   */
-  const serveNarrowedQueue = (pacing = 5) => {
-    const both = [
-      { code_id: 7, code_name: 'District support', outstanding: 3 },
-      { code_id: 9, code_name: 'Pacing adherence', outstanding: pacing },
-    ]
-    getRatingQueue.mockImplementation((_pid: unknown, opts: { codeId?: number }) =>
-      Promise.resolve(opts?.codeId === 9
-        ? queue({
-            entries: [entry({ code_id: 9, code_name: 'Pacing adherence', segment_id: 90 })],
-            total: pacing,
-            per_code: both,
-          })
-        : queue({ entries: [entry()], total: 3 + pacing, per_code: both })))
-  }
-
-  it('🔴 the "All codes" chip counts EVERY code while a filter is active', async () => {
-    serveNarrowedQueue()
+  it('D430 — a code with nothing WAITING is still a code to choose', async () => {
+    server.entries = [waiting(51), ratingEntry({ segment_id: 90, code_id: 9, rating: 1 })]
     renderSweep()
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 5/ }))
-    // 3 + 5. Reading the FILTERED total here put one code's number on a chip
-    // whose label says "All codes".
-    expect(await screen.findByRole('button', { name: /All codes 8/ })).toBeInTheDocument()
+    await screen.findByText('Segment 51.')
+    expect(openCodeMenu()).toEqual(['All codes 1', 'District support 1', 'Pacing adherence 0'])
   })
 
-  it('🔴 a code worked to zero keeps the chip row — it is the only way out', async () => {
-    serveNarrowedQueue(1)
+  it('🔴 "All codes" counts EVERY code while one is chosen', async () => {
     renderSweep()
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 1/ }))
-    await screen.findByRole('radiogroup')
-    pressInStrip('1')
-    await waitFor(() => expect(setMagnitude).toHaveBeenCalled())
-    // The row was gated on having chips to list; with `per_code` narrowed it
-    // emptied here and took the "All codes" chip — the only control that
-    // clears the filter — off the screen with it.
-    expect(await screen.findByRole('button', { name: /All codes 3/ })).toBeInTheDocument()
-    // The selected code keeps its chip at zero, so the active filter is still
-    // visible. This 0 is measured, not a placeholder for an unanswered list.
-    expect(screen.getByRole('button', { name: /Pacing adherence 0/ })).toBeInTheDocument()
+    await screen.findByText('Segment 51.')
+    chooseCode('Pacing adherence')
+    await screen.findByText('Segment 90.')
+    expect(openCodeMenu()[0]).toBe('All codes 8')
   })
 
-  it('a finished code says where the rest of the work is', async () => {
-    serveNarrowedQueue(1)
+  it('a finished code says where the rest of the work is, and the menu stays', async () => {
+    server.entries = [waiting(51), waiting(52), waiting(53), waiting(90, 9)]
     renderSweep()
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 1/ }))
-    await screen.findByRole('radiogroup')
-    pressInStrip('1')
-    expect(await screen.findByText(
-      /Nothing left to rate for this code — 3 still waiting on other codes\./,
-    )).toBeInTheDocument()
+    await screen.findByText('Segment 51.')
+    chooseCode('Pacing adherence')
+    await screen.findByText('Segment 90.')
+    pressKey('1')
+    expect(await screen.findByText('Nothing left to rate for this code. 3 still waiting on other codes.')).toBeInTheDocument()
+    expect(openCodeMenu()).toEqual(['All codes 3', 'District support 3', 'Pacing adherence 0'])
   })
 
-  it('🔴 with the WHOLE queue finished, the filter is still clearable', async () => {
-    // The row's own gate. With nothing outstanding anywhere `per_code` is
-    // empty, so there are no chips to list — and gated purely on having them
-    // the row disappears with the filter still set and no control to clear it.
-    // This is the one state the unfiltered `per_code` does not already cover.
-    // Two codes to begin with, so there is a chip to choose (#1765: one code shows no row).
-    getRatingQueue.mockImplementation((_pid: unknown, opts: { codeId?: number }) =>
-      Promise.resolve(opts?.codeId === 9
-        ? queue({ entries: [], total: 0, per_code: [] })
-        : queue({
-            entries: [entry()],
-            total: 2,
-            per_code: [
-              { code_id: 7, code_name: 'District support', outstanding: 1 },
-              { code_id: 9, code_name: 'Pacing adherence', outstanding: 1 },
-            ],
-          })))
+  it('🔴 a code nobody knows about can still be left — the menu is the only way out of it', async () => {
+    getRatingQueue.mockImplementation((_p: number, asked: Asked) => Promise.resolve(asked.codeId === 9
+      ? { ...server.answer(asked), entries: [], per_code: [] } : server.answer(asked)))
     renderSweep()
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 1/ }))
-    expect(await screen.findByRole('button', { name: /All codes/ })).toBeInTheDocument()
+    await screen.findByText('Segment 51.')
+    chooseCode('Pacing adherence')
+    expect(await screen.findByText('Nothing left to rate for this code.')).toBeInTheDocument()
+    chooseCode('All codes')
+    expect(await screen.findByText('Segment 51.')).toBeInTheDocument()
   })
 
   it('🔴 the count does not subtract a rating given on ANOTHER code', async () => {
-    serveNarrowedQueue()
     renderSweep()
-    await screen.findByRole('radiogroup')
-    pressInStrip('1')                       // rates one on code 7, unfiltered
-    await waitFor(() => expect(setMagnitude).toHaveBeenCalled())
-    fireEvent.click(await screen.findByRole('button', { name: /Pacing adherence 5/ }))
-    // Pacing has five outstanding and none of them was just rated. Subtracting
-    // the whole pass tally from a scoped total read "4 waiting" — against five
-    // entries, and against Pacing's own chip saying 5.
-    expect(await screen.findByText(/^5 waiting$/)).toBeInTheDocument()
+    await screen.findByText('Segment 51.')
+    pressKey('1')                                       // rates one on District support, under All codes
+    await screen.findByText('Segment 52.')
+    chooseCode('Pacing adherence')
+    await screen.findByText('Segment 90.')
+    expect(progress()).toBe('5 waiting')
   })
 })
 
-describe('RatingSweep — the ends of the queue', () => {
-  it('an empty queue names the precondition rather than looking broken', async () => {
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
+describe('the end of what waits', () => {
+  it('rating the last one says everything is rated, and leads to the ratings', async () => {
     renderSweep()
-    expect(await screen.findByText(/every coded passage .* has been rated/i)).toBeInTheDocument()
-    expect(screen.getByText(/appears here once it declares a rating scale/i)).toBeInTheDocument()
+    await screen.findByRole('radiogroup')
+    pressKey('1')
+    expect(await screen.findByText(/Everything you have coded with a rating scale is rated\./)).toBeInTheDocument()
+    expect(progress()).toBe('Nothing waiting · 1 rated in this pass')
+    // D428: the page does not turn by itself.
+    expect(tab('Unrated')).toHaveAttribute('aria-selected', 'true')
+    expect(tabs()).toEqual(['Unrated 0', 'Rated 1', 'All 1'])
+    fireEvent.click(screen.getByRole('button', { name: 'See your ratings' }))
+    expect(await screen.findByRole('button', { name: /district has been supportive/i })).toBeInTheDocument()
+    expect(tab('Rated')).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('#1946 (c) — every unfiltered empty state links to where a scale is set', async () => {
-    // no codes · no scale · every scaled passage rated
-    for (const codes of [[], [{ magnitude_scale: null }], [{ magnitude_scale: BIPOLAR }]]) {
+  it('#1946 (c) — a coder with nothing to rate is told why, with a link to where a scale is set', async () => {
+    server.entries = []
+    const said: [Parameters<typeof codesList>[0], string][] = [
+      [[], 'There are no codes to rate yet.'],
+      [[{ magnitude_scale: null }], 'No code in use has a rating scale yet.'],
+      [[{ magnitude_scale: BIPOLAR }], 'You have not coded anything with a rating scale yet.'],
+    ]
+    for (const [codes, sentence] of said) {
       listCodes.mockResolvedValue(codesList(codes))
-      getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
       const { unmount } = renderSweep()
-      const link = await screen.findByRole('link', { name: 'Codebook page' })
+      expect(await screen.findByText(sentence)).toBeInTheDocument()
+      const link = screen.getByRole('link', { name: 'Codebook page' })
       expect(link).toHaveAttribute('href', '/projects/1/analysis/codebook')
-      // …and says the other door, so a researcher on a coding page is not sent away.
       expect(link.closest('p')).toHaveTextContent(/or from a code’s Options menu on a coding page/)
+      expect(screen.queryByText(/is rated/i)).toBeNull()
       unmount()
     }
   })
 
-  it('#1905 — a project with no codes of its own is not told its passages are rated', async () => {
-    listCodes.mockResolvedValue(codesList([]))
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
-    renderSweep()
-    expect(await screen.findByText('There are no codes to rate yet.')).toBeInTheDocument()
-    expect(screen.queryByText(/has been rated/i)).toBeNull()
-  })
-
-  it('#1905 — codes with no rating scale are named, with where a scale is set', async () => {
-    listCodes.mockResolvedValue(codesList([{ magnitude_scale: null }]))
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
-    renderSweep()
-    expect(await screen.findByText('No code in use declares a rating scale yet.')).toBeInTheDocument()
-    expect(screen.queryByText(/has been rated/i)).toBeNull()
-  })
-
-  it('#1905 — while the codes list cannot be read, it claims only an empty queue', async () => {
+  it('#1905 — while the codes list cannot be read, it claims only what the page’s own answer supports', async () => {
+    server.entries = []
     listCodes.mockRejectedValue(new Error('offline'))
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 0, per_code: [] }))
     renderSweep()
-    expect(await screen.findByText('Nothing is waiting to be rated.')).toBeInTheDocument()
-    expect(screen.queryByText(/has been rated/i)).toBeNull()
+    expect(await screen.findByText('You have not coded anything with a rating scale yet.')).toBeInTheDocument()
   })
 
-  it('a worked-through batch with more waiting offers the next batch', async () => {
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 40, truncated: true }))
-    renderSweep()
-    expect(await screen.findByText(/40 still waiting/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /load the next batch/i })).toBeInTheDocument()
-  })
-
-  it('a failed load says so instead of rendering an empty queue', async () => {
-    getRatingQueue.mockRejectedValue({ response: { data: { detail: 'Project not found' } } })
+  it('a failed load says so, with the server’s reason and a way to try again', async () => {
+    getRatingQueue.mockRejectedValue({ status: 404, response: { data: { detail: 'Project not found' } } })
     renderSweep()
     expect(await screen.findByRole('alert')).toHaveTextContent('Project not found')
+    expect(screen.queryByText(/nothing/i, { selector: 'p.outline-none' })).toBeNull()
+    getRatingQueue.mockImplementation((_p: number, asked: Asked) => Promise.resolve(server.answer(asked)))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
   })
 })
 
-describe('RatingSweep — what the controls announce (a11y-name-sweep run 6)', () => {
+describe('what the controls announce (a11y-name-sweep run 6)', () => {
   it('🔴 Skip and Previous are named STARTING with the word on them (WCAG 2.5.3)', async () => {
-    // Measured in Chrome before the fix: the Skip button announced "Leave unrated
-    // and go to the next passage", so a voice-control user saying "click Skip"
-    // reached nothing. The explanation may follow the visible word; it may not
-    // replace it.
-    getRatingQueue.mockResolvedValue(queue({
-      entries: [entry(), entry({ segment_id: 52, text: 'A second passage.' })],
-      total: 2,
-    }))
     renderSweep()
     await screen.findByRole('radiogroup')
     for (const visible of ['Skip', 'Previous']) {
-      const button = screen.getByRole('button', { name: new RegExp(`^${visible}\\b`) })
-      expect(button).toHaveTextContent(visible)
+      expect(screen.getByRole('button', { name: new RegExp(`^${visible}\\b`) })).toHaveTextContent(visible)
     }
   })
 
-  it('🔴 skipping the LAST passage moves focus to "Load the next batch", described by the sentence', async () => {
-    // Before: the strip held focus, the last Esc unmounted it, and focus fell to
-    // <body> — the coder was put back at the top of the page and nothing said
-    // the batch had ended.
-    getRatingQueue.mockResolvedValue(queue({ entries: [entry()], total: 1 }))
+  it('🔴 skipping the LAST one moves focus to "Load the next batch", described by the sentence', async () => {
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('Escape')
+    pressKey('Escape')
     const next = await screen.findByRole('button', { name: /load the next batch/i })
     await waitFor(() => expect(document.activeElement).toBe(next))
-    expect(next).toHaveAccessibleDescription('That batch is done — 1 still waiting.')
+    expect(next).toHaveAccessibleDescription('That batch is done. 1 still waiting.')
+    // …and the next batch brings the skipped one back, on the scale.
+    fireEvent.click(next)
+    expect(await screen.findByText(/district has been supportive/i)).toBeInTheDocument()
+    expect(onScale()).toBe(true)
   })
 
   it('🔴 rating the last one, with nothing left, moves focus to the sentence that says so', async () => {
-    getRatingQueue.mockResolvedValue(queue({ entries: [entry()], total: 1 }))
     renderSweep()
     await screen.findByRole('radiogroup')
-    pressInStrip('1')
-    const message = await screen.findByText(/every coded passage .* has been rated/i)
-    await waitFor(() => expect(document.activeElement).toBe(message))
+    pressKey('1')
+    const sentence = await screen.findByText(/Everything you have coded with a rating scale is rated\./)
+    await waitFor(() => expect(document.activeElement).toBe(sentence))
   })
 
-  it('a first load that lands on the end state does NOT pull focus into the page', async () => {
-    getRatingQueue.mockResolvedValue(queue({ entries: [], total: 40, truncated: true }))
-    renderSweep()
-    await screen.findByRole('button', { name: /load the next batch/i })
+  it('a page that opens with nothing to walk does NOT pull focus into itself', async () => {
+    server.entries = [ratingEntry({ rating: 1 })]
+    renderSweep('/?view=unrated')
+    await screen.findByText(/Everything you have coded with a rating scale is rated\./)
     expect(document.activeElement).toBe(document.body)
   })
 })

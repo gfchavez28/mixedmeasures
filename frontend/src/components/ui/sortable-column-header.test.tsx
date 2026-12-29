@@ -216,7 +216,7 @@ function twoGroups(): DemographicComparisonResponse {
                 significant: true, effect_size: 0.9, effect_size_label: 'odds_ratio',
                 min_attainable_p: 0.1, can_reach_significance: true } },
     ],
-    basis: { unit: 'participant', correction: 'holm', family_size: 2, family_reachable: 2,
+    basis: { unit: 'participant', correction: 'holm', family_size: 2, family_shown: 2, grouping_codes: [], family_reachable: 2,
              tarone_family_size: 2, alpha: 0.05, tested_groups: ['Board', 'Staff'], test_omitted_reason: null },
     scope: { conversations: 1, documents: 0, text_columns: 0, observations_left_out: 0,
              unassigned_passages: 0, participants_without_group: 0 },

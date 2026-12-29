@@ -85,26 +85,36 @@ export const NONPARAMETRIC_BLOCKS_TEST_TYPE = 'unavailable while the non-paramet
  * refuses then says why in the table), withheld when no row could. ⚠️ Not "more
  * than two groups are listed": three groups of which one holds a single value run
  * the t-test on the other two (#1329's D51), and a control saying otherwise would
- * contradict the result beside it. No payload yet is no claim.
+ * contradict the result beside it. No payload yet is no claim. A row with no group to test
+ * (the variable that forms the groups, a category) could never run one, so it does not count.
  */
 export function tTestBlockedReason(rows: TestableRowLike[] | null | undefined): string | null {
-  if (!rows || rows.length === 0) return null
-  return rows.every(r => testableGroupCount(r) > 2) ? T_TEST_MORE_THAN_TWO_GROUPS : null
+  const testable = (rows ?? []).map(testableGroupCount).filter(n => n > 0)
+  if (testable.length === 0) return null
+  return testable.every(n => n > 2) ? T_TEST_MORE_THAN_TWO_GROUPS : null
 }
 
 /**
- * #1876 / #1887 (1.8.1) — the one omitted test a comparison figure SAYS: a Welch's t-test
- * the researcher CHOSE and the server refused (#1856's `more_than_two_groups`). The strip
+ * #1876 / #1887 (1.8.1) — the omitted tests a comparison figure SAYS: a Welch's t-test
+ * the researcher CHOSE and the server refused (#1856's `more_than_two_groups`), and since row
+ * 62's session 3b a variable the app will not compare by this grouping at all. The strip
  * under the dumbbell, grouped bar, box and Q–Q charts prints the row's name, "—" and the
  * sentence (#1876); the table, whose cells already print "—", prints the sentence once
  * below itself (#1887 — it sat only in the cells' hover title and `sr-only` text, so no
  * keyboard user and no exported picture of the table could read it). Both ask this, so the
- * two cannot disagree about which refusals are said. ⚠️ ONLY this refusal: a test left out
+ * two cannot disagree about which refusals are said. ⚠️ ONLY these: a test left out
  * for another reason (too few values, no variance) predates 1.8.1, and saying it too is a
  * decision for a minor (CHANGELOG's patch rule).
  */
-export const STATED_REFUSAL: UndefinedReason = 'more_than_two_groups'
+const NOT_COMPARED: UndefinedReason[] = ['forms_the_groups', 'people_counted_twice']
+const STATED_REFUSALS: ReadonlySet<string> = new Set<UndefinedReason>(['more_than_two_groups', ...NOT_COMPARED])
+
+/** A variable this grouping cannot compare, whatever its values. Its plot is not drawn: an empty
+ *  one said "No group has enough data to draw a box", which is untrue of it. */
+export function isNotCompared(row: { test_omitted_reason?: string | null }): boolean {
+  return NOT_COMPARED.some(reason => reason === row.test_omitted_reason)
+}
 
 export function isStatedRefusal(row: { test?: unknown; test_omitted_reason?: string | null }): boolean {
-  return !row.test && row.test_omitted_reason === STATED_REFUSAL
+  return !row.test && row.test_omitted_reason != null && STATED_REFUSALS.has(row.test_omitted_reason)
 }

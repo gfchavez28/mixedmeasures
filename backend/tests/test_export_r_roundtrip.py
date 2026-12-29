@@ -448,12 +448,10 @@ def _tool_expected(db) -> dict:
     exp["domain_pooled_mean"] = pm["mean"]
     # Pearson + Spearman correlation (mpg/hp/wt/disp); order mpg(0) hp(1) wt(2) disp(3)
     cp = compute_correlation_matrix(db, project_id=PID, column_ids=[MPG, HP, WT, DISP],
-                                    domain_ids=[], correlation_type="pearson",
-                                    bonferroni=False)["matrix"]
+                                    domain_ids=[], correlation_type="pearson")["matrix"]
     exp["cor_mpg_hp"], exp["cor_mpg_wt"] = cp[0][1]["r"], cp[0][2]["r"]
     cs = compute_correlation_matrix(db, project_id=PID, column_ids=[MPG, HP, WT, DISP],
-                                    domain_ids=[], correlation_type="spearman",
-                                    bonferroni=False)["matrix"]
+                                    domain_ids=[], correlation_type="spearman")["matrix"]
     exp["scor_mpg_hp"], exp["scor_mpg_wt"] = cs[0][1]["r"], cs[0][2]["r"]
     # Chi-square + Cramer's V (cyl x am)
     x = compute_cross_tabulation(db, PID, CYL, AM)
@@ -677,9 +675,10 @@ def test_exported_script_reproduces_tool_results(db_session):
         # order (#1550 b).
         assert ('cmp_rank_mpg_by_am <- .mm_testable(.mm_num(data$mpg, "mpg"), data$am,'
                 ' min_n = 1, order = c(') in script_text
-        assert "print(wilcox.test(y ~ g, data = cmp_rank_mpg_by_am))" in script_text, \
+        # #1859: `.mm_p` prints the test and keeps its p for the table after them.
+        assert '.mm_p(wilcox.test(y ~ g, data = cmp_rank_mpg_by_am))' in script_text, \
             "2-group non-parametric comparison must emit wilcox.test (Mann-Whitney)"
-        assert "print(kruskal.test(y ~ g, data = cmp_rank_mpg_by_cyl))" in script_text, \
+        assert '.mm_p(kruskal.test(y ~ g, data = cmp_rank_mpg_by_cyl))' in script_text, \
             "3-group non-parametric comparison must emit kruskal.test"
         assert "kruskal.test(y ~ g, data = cmp_rank_mpg_by_am)" not in script_text, \
             "2-group comparison must NOT emit kruskal.test"

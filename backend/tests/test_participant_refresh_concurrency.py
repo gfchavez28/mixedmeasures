@@ -358,7 +358,7 @@ class TestOneRefreshAtATime:
     interleave both insert the same rows and one dies on the unique index — then
     marks a freshly refreshed table stale. Two creates 500 on
     `uq_datasets_project_managed_kind` despite the idempotent promise. Reachable
-    since #1022 made the endpoints `def`; the per-column *Refresh scores* item is
+    since #1022 made the endpoints `def`; the per-column *Refresh the table* item is
     not disabled while a refresh runs."""
 
     def _first_refresh_held(self, world, monkeypatch, run):

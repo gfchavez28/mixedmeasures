@@ -35,8 +35,8 @@ function config(overrides: Partial<FileConfig> = {}): FileConfig {
     sourceColumnIndices: null,
     sheetName: null,
     linkParticipants: true,
-    linkColumnIndex: null,
-    valueLabels: {},
+    linkFileColumn: null,
+    labelsByFileColumn: {},
     ...overrides,
   }
 }
@@ -68,16 +68,26 @@ describe('effectiveLinkColumnIndex', () => {
   it('honors the user pick among several, and falls back when the pick went stale', () => {
     const c = config({
       previewColumns: [col(0, 'identifier'), col(1, 'identifier')],
-      linkColumnIndex: 1,
+      linkFileColumn: 1,
     })
     expect(effectiveLinkColumnIndex(c)).toBe(1)
     // The picked column was retyped away → fall back to the first identifier
     const stale = config({
       previewColumns: [col(0, 'identifier'), col(1, 'identifier')],
       typeOverrides: { 1: 'nominal' },
-      linkColumnIndex: 1,
+      linkFileColumn: 1,
     })
     expect(effectiveLinkColumnIndex(stale)).toBe(0)
+  })
+
+  it('follows the picked column to its new place among other chosen columns (#2228)', () => {
+    const previewColumns = [col(0, 'identifier'), col(1, 'identifier')]
+    // File column 4 picked. It stood second; with column 2 left out it stands first; then it goes.
+    const at = (sourceColumnIndices: number[]) =>
+      effectiveLinkColumnIndex(config({ previewColumns, linkFileColumn: 4, sourceColumnIndices }))
+    expect(at([2, 4])).toBe(1)
+    expect(at([4, 7])).toBe(0)
+    expect(at([2, 7])).toBe(0)
   })
 })
 

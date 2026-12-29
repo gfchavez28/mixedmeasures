@@ -1,5 +1,6 @@
-import { memo, useCallback, useMemo, type JSX, type KeyboardEvent, type Ref } from 'react'
-import { useNavigate } from 'react-router'
+import { Fragment, memo, useCallback, useMemo, type JSX, type KeyboardEvent, type Ref } from 'react'
+import { Link, useNavigate } from 'react-router'
+import type { DraggableAttributes } from '@dnd-kit/core'
 import { Copy, ExternalLink, Quote, GripVertical } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,6 +19,9 @@ import { isTimeExcerpt } from '@/lib/excerpt-shape'
 import type { QuoteDensity } from '@/lib/qual-analysis-types'
 import SendToCanvasMenu from '@/components/canvas/SendToCanvasMenu'
 import { sliceByCodePoints, codePointLength } from '@/lib/text-offsets'
+import { aboutPerson, personPagePath } from '@/lib/person-page'
+import { FOCUS_RING } from '@/lib/selection'
+import { PASSAGE_LINK } from '@/components/participant-page/passage-link'
 
 interface QuoteCardProps {
   excerpt: QuotedExcerptItem
@@ -41,6 +45,7 @@ interface QuoteCardProps {
   // DnD props (from useSortable)
   isDraggable?: boolean
   dragHandleRef?: Ref<HTMLButtonElement>
+  dragHandleAttributes?: DraggableAttributes
   // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
   dragHandleListeners?: Record<string, Function>
   isDragging?: boolean
@@ -66,14 +71,19 @@ function clipQuoteText(e: QuotedExcerptItem): string {
   return range ? `Unlabeled clip (${range})` : 'Unlabeled clip'
 }
 
-function formatAttribution(e: QuotedExcerptItem, showSpeaker: boolean, showSource: boolean = true): string {
+/** One part of a quote's attribution. `person` marks the name that opens their page (D422). */
+interface AttributionPart { text: string; person?: true }
+
+function attributionParts(e: QuotedExcerptItem, showSpeaker: boolean, showSource: boolean): AttributionPart[] {
+  const parts: AttributionPart[] = []
+  const add = (text: string) => { parts.push({ text }) }
+  const addPerson = (text: string) => { parts.push({ text, person: true }) }
   if (e.source_type === 'segment') {
     if (e.document_id) {
       // Document segment — no speaker info
-      const parts: string[] = []
-      if (showSource && e.document_name) parts.push(e.document_name)
-      if (e.sequence_order !== null) parts.push(`\u00B6${e.sequence_order + 1}`)
-      return parts.join(', ')
+      if (showSource && e.document_name) add(e.document_name)
+      if (e.sequence_order !== null) add(`\u00B6${e.sequence_order + 1}`)
+      return parts
     }
     if (e.observation_id) {
       // A clip, so the unit word is "Clip" (the NAMING LAW) and the timecode is
@@ -81,24 +91,29 @@ function formatAttribution(e: QuotedExcerptItem, showSpeaker: boolean, showSourc
       // carry. The RANGE shown is the CLIP's — a whole-clip quote has no range
       // of its own, and for a sub-clip quote the card states its range
       // separately rather than overloading the attribution line.
-      const parts: string[] = []
-      if (showSource) parts.push(e.source_name)
+      if (showSource) add(e.source_name)
       const range = clipRangeLabel(e)
-      if (range) parts.push(range)
-      if (e.sequence_order !== null) parts.push(`Clip ${e.sequence_order + 1}`)
-      return parts.join(', ')
+      if (range) add(range)
+      if (e.sequence_order !== null) add(`Clip ${e.sequence_order + 1}`)
+      return parts
     }
-    const parts: string[] = []
-    if (showSpeaker && e.speaker_name) parts.push(e.speaker_name)
-    if (showSource) parts.push(e.source_name)
-    if (e.sequence_order !== null) parts.push(`Seg ${e.sequence_order + 1}`)
-    return parts.join(', ')
+    if (showSpeaker && e.speaker_name) addPerson(e.speaker_name)
+    if (showSource) add(e.source_name)
+    if (e.sequence_order !== null) add(`Seg ${e.sequence_order + 1}`)
+    return parts
   }
-  const parts: string[] = []
-  if (showSource && e.source_name) parts.push(e.source_name)
-  if (showSpeaker && e.participant_name) parts.push(e.participant_name)
-  return parts.join(', ')
+  if (showSource && e.source_name) add(e.source_name)
+  if (showSpeaker && e.participant_name) addPerson(e.participant_name)
+  return parts
 }
+
+function formatAttribution(e: QuotedExcerptItem, showSpeaker: boolean, showSource: boolean = true): string {
+  return attributionParts(e, showSpeaker, showSource).map(p => p.text).join(', ')
+}
+
+/** Whose page the name opens: nobody for a speaker without a participant, or an interviewer. */
+const personQuoted = (e: QuotedExcerptItem): number | null =>
+  e.speaker_is_facilitator ? null : e.participant_id
 
 // eslint-disable-next-line react-refresh/only-export-components
 export { formatAttribution }
@@ -182,6 +197,7 @@ const QuoteCard = memo(function QuoteCard({
   viewerId,
   isDraggable = false,
   dragHandleRef,
+  dragHandleAttributes,
   dragHandleListeners,
   isDragging = false,
 }: QuoteCardProps) {
@@ -208,7 +224,9 @@ const QuoteCard = memo(function QuoteCard({
   }, [navigate, projectId, excerpt])
 
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Enter') {
+    // Enter on the CARD goes to its source. On a link or a button inside it, Enter is that
+    // control's own: cancelled here, it opened the source instead of what was pressed.
+    if (e.key === 'Enter' && e.target === e.currentTarget) {
       e.preventDefault()
       handleNavigate()
     }
@@ -224,7 +242,12 @@ const QuoteCard = memo(function QuoteCard({
     return m
   }, [allCodes])
 
-  const attribution = formatAttribution(excerpt, showSpeaker, showSource)
+  const attribution = attributionParts(excerpt, showSpeaker, showSource)
+  const quotedId = personQuoted(excerpt)
+  // Routed through clipQuoteText so an unlabeled clip announces "Unlabeled
+  // clip (1:05.0–1:12.4)" instead of the bare "Quoted excerpt: " it used to.
+  const quoted = excerpt.observation_id ? clipQuoteText(excerpt) : excerpt.text
+  const quotedWords = `${quoted.slice(0, 60)}${quoted.length > 60 ? '...' : ''}`
 
   const cardContent = (
     <div
@@ -232,23 +255,21 @@ const QuoteCard = memo(function QuoteCard({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="article"
-      // Routed through clipQuoteText so an unlabeled clip announces "Unlabeled
-      // clip (1:05.0–1:12.4)" instead of the bare "Quoted excerpt: " it used to.
-      aria-label={(() => {
-        const t = excerpt.observation_id ? clipQuoteText(excerpt) : excerpt.text
-        return `Quoted excerpt: ${t.slice(0, 60)}${t.length > 60 ? '...' : ''}`
-      })()}
+      aria-label={`Quoted excerpt: ${quotedWords}`}
       aria-roledescription={isDraggable ? 'sortable quote' : undefined}
     >
       {/* Drag handle + Quote text */}
       <div className="flex gap-2">
         {isDraggable && (
+          // #2269: a Tab stop, with dnd-kit's own ARIA on it, so the keyboard drag its description
+          // explains can be started. `tabIndex={-1}` here left no way to it.
           <button
+            type="button"
             ref={dragHandleRef}
+            {...dragHandleAttributes}
             {...(dragHandleListeners ?? {})}
-            className="flex-shrink-0 mt-0.5 w-5 h-5 flex items-center justify-center rounded text-mm-text-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity cursor-grab active:cursor-grabbing hover:text-mm-text"
-            tabIndex={-1}
-            aria-label="Drag to reorder"
+            className={`flex-shrink-0 mt-0.5 w-5 h-5 flex items-center justify-center rounded text-mm-text-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity cursor-grab active:cursor-grabbing hover:text-mm-text ${FOCUS_RING}`}
+            aria-label={`Drag to reorder: ${quotedWords}`}
           >
             <GripVertical className="w-3.5 h-3.5" />
           </button>
@@ -259,9 +280,23 @@ const QuoteCard = memo(function QuoteCard({
       </div>
 
       {/* Attribution */}
-      {attribution && (
+      {attribution.length > 0 && (
         <p className="text-xs text-mm-text-muted mt-2">
-          — {attribution}
+          {'— '}
+          {attribution.map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 && ', '}
+              {part.person && quotedId !== null ? (
+                <Link
+                  to={personPagePath(projectId, quotedId)}
+                  className={PASSAGE_LINK}
+                  title={aboutPerson(excerpt.participant_name ?? part.text)}
+                >
+                  {part.text}
+                </Link>
+              ) : part.text}
+            </Fragment>
+          ))}
         </p>
       )}
 

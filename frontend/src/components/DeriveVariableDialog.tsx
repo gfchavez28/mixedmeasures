@@ -178,7 +178,22 @@ export default function DeriveVariableDialog({
               </div>
             </div>
 
-            {plan.unmapped_values.length > 0 && (
+            {/* A category rule keeps the words of a response it names no group for, and
+                every analysis of names counts them: nothing to warn of (#2125). */}
+            {plan.unmapped_values.length > 0 && plan.output_type === 'categorical' && (
+              <div className="flex items-start gap-2 p-2 rounded bg-mm-bg text-xs text-mm-text-muted">
+                <Info className="w-3.5 h-3.5 flex-none mt-0.5" aria-hidden="true" />
+                <p>
+                  {plan.unmapped_values.length === 1
+                    ? 'One response has no group and keeps its own words'
+                    : `${plan.unmapped_values.length} responses have no group and keep their own words`}:
+                  {' '}{plan.unmapped_values.slice(0, 5).join(', ')}
+                  {plan.unmapped_values.length > 5 && ` and ${plan.unmapped_values.length - 5} more`}.
+                </p>
+              </div>
+            )}
+
+            {plan.unmapped_values.length > 0 && plan.output_type !== 'categorical' && (
               <div className="flex items-start gap-2 p-2 rounded bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-700 dark:text-amber-300">
                 <TriangleAlert className="w-3.5 h-3.5 flex-none mt-0.5" aria-hidden="true" />
                 <p>

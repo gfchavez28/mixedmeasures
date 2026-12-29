@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { formatBytes, plural } from '@/lib/format'
 import { useNavigate } from 'react-router'
-import { Quote, FileInput, ChevronRight, Layers, MessageSquareText, Package, Pencil, MessageSquare, Table2, FileText, BarChart3, Users, StickyNote, Video } from 'lucide-react'
+import { Quote, FileInput, ChevronRight, Layers, MessageSquareText, Package, Pencil, MessageSquare, Table2, FileText, BarChart3, Users, StickyNote, Video, History } from 'lucide-react'
 import { projectsApi } from '@/lib/api'
 import type { RecentConversation, RecentDataset, RecentDocument, RecentObservation } from '@/lib/api'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
@@ -172,6 +172,7 @@ export default function OverviewPage() {
         <div className="min-w-0 flex-1 mr-3">
           <div className="flex items-center gap-1.5">
             <InlineEditableText
+              editOn="double-click"
               value={project?.name ?? 'Project'}
               onSave={(name) => updateProjectMutation.mutate({ name })}
               className="text-lg font-bold text-mm-text"
@@ -190,6 +191,7 @@ export default function OverviewPage() {
           </div>
           <div className="flex items-center gap-1.5 mt-1">
             <InlineEditableText
+              editOn="double-click"
               value={project?.description || ''}
               placeholder="No description"
               onSave={(description) => updateProjectMutation.mutate({ description: description || null })}
@@ -581,6 +583,13 @@ export default function OverviewPage() {
           >
             <Quote className="w-4 h-4 fill-amber-400 text-amber-400" />
             Quotes
+          </button>
+          <button
+            onClick={() => navigate(`/projects/${projectId}/audit-trail`)}
+            className="inline-flex items-center gap-1.5 bg-mm-surface border border-mm-surface-border rounded-[5px] px-3 py-1.5 text-mm-text-secondary hover:text-mm-text hover:border-mm-text-faint hover:shadow-xs transition-all"
+          >
+            <History className="w-3.5 h-3.5" aria-hidden="true" />
+            Audit Trail
           </button>
         </div>
       )}

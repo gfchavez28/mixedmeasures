@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -29,6 +29,7 @@ from ..models.dataset import (
 )
 from ..models.participant import Participant
 from ..schemas.dataset import (
+    CodeVariableProgress,
     PrimaryRecodeSummary,
     DatasetColumnsResponse,
     DatasetColumnSummary,
@@ -51,6 +52,10 @@ from ..schemas.dataset import (
     DatasetValueCell,
     DatasetDataRow,
     DatasetDataResponse,
+    DatasetRecordListResponse,
+    DatasetAnswerCount,
+    DatasetFilterOffer,
+    DatasetRowFound,
     DatasetDataColumnResponse,
     data_column_response,
     RecodeDefinitionSummary,
@@ -100,17 +105,19 @@ from ..services.dataset_import import (
     OverlongRecords,
     append_cell_count_error,
     cell_count_error,
+    convert_xlsx,
+    csv_heading_rows,
     describe_csv_text,
     describe_xlsx,
     preview_dataset_csv,
     import_dataset_csv,
+    is_importer_numbering,
     narrow_csv_columns,
     parse_header,
-    _strip_bom,
     is_xlsx_upload,
-    xlsx_to_csv_text,
     XlsxImportError,
 )
+from ..services.survey_headings import HeadingRows, apply_to_columns
 from ..services.sav_import import (
     apply_sav_metadata,
     describe_sav,
@@ -119,6 +126,7 @@ from ..services.sav_import import (
     SavColumnMeta,
     SavImportError,
 )
+from ..services.uploaded_text import TextFile, UnreadableTextError, read_uploaded_text
 from ..services.id_set import in_id_set
 from ..services.value_labels import (
     build_code_to_label,
@@ -143,7 +151,11 @@ from ..services.staleness import (
     grouping_sets,
     mark_dataset_grouped_metrics_stale,
     mark_metrics_stale,
+    mark_person_grouped_metrics_stale,
     mark_regrouped_metrics_stale,
+)
+from ..services.canvas_quote_sources import (  # #2128, #2133
+    follow_rename, follow_words, quoted_as, words_on,
 )
 from ..services.column_retype import plan_rederived_cells, write_rederived_cells  # #1079 (b)
 from ..services.append_duplicates import (  # #1014
@@ -171,10 +183,16 @@ from ..services.participant_dataset import (
     managed_dataset_refusal,
 )
 from ..services.rating_withholding import rating_withholding  # #1615
+from ..services.record_list import (  # #1627
+    MAX_FILTERED_VARIABLES, filter_offer, find_in_records, link_counts, make_record_list,
+    read_filters, record_numbers,
+)
 from ..services.participant_scores import (
     withheld_rating_column_ids,
     PARTICIPANT_TABLE_BUSY_MESSAGE,
     ParticipantTableBusy,
+    mark_participant_scores_stale,
+    mark_stale_if_question,
     parse_managed_spec,
     participant_table_turn,
     refresh_participant_dataset,
@@ -221,7 +239,6 @@ FORMULA_CANNOT_RUN = "The formula cannot run on this data:"
 
 from .helpers import (
     _get_project_or_404, _get_dataset_or_404, parse_int_list, read_upload_with_limit,
-    validate_encoding,
 )
 
 
@@ -609,7 +626,6 @@ def _parse_column_selection(raw: str | None, *, field: str = "columns") -> list[
 async def describe_dataset_columns(
     project_id: int,
     file: UploadFile = File(...),
-    encoding: str = Form("utf-8"),
     sheet_name: str | None = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -630,7 +646,6 @@ async def describe_dataset_columns(
     sheet's declared dimensions instead of every cell.
     """
     _get_project_or_404(db, project_id, user.id)
-    validate_encoding(encoding)
 
     content = await read_upload_with_limit(file)
     sheet_names: list[str] | None = None
@@ -642,9 +657,8 @@ async def describe_dataset_columns(
         elif is_sav_upload(file.filename, content):
             described = await run_in_threadpool(describe_sav, content)
         else:
-            described = await run_in_threadpool(
-                describe_csv_text, _decode_csv(content, encoding),
-            )
+            text, _ = await _read_csv_text(content)
+            described = await run_in_threadpool(describe_csv_text, text)
     except (XlsxImportError, SavImportError) as e:
         logger.warning("column describe failed: %s", e)
         raise HTTPException(status_code=400, detail=str(e))
@@ -687,9 +701,9 @@ async def describe_dataset_columns(
 async def preview_dataset(
     project_id: int,
     file: UploadFile = File(...),
-    encoding: str = Form("utf-8"),
     sheet_name: str | None = Form(None),
     column_indices: str | None = Form(None),
+    keep_heading_rows: Annotated[bool, Form()] = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -701,12 +715,10 @@ async def preview_dataset(
     ordinary import, which is every file that fits.
     """
     _get_project_or_404(db, project_id, user.id)
-    validate_encoding(encoding)
 
     selection = _parse_column_selection(column_indices, field="column_indices")
-    text, sheet_names, sav_meta, narrowed_overlong = await _upload_to_csv_text(
-        file, encoding, sheet_name, selection,
-    )
+    upload = await _upload_to_csv_text(file, sheet_name, selection, keep_heading_rows)
+    sav_meta = upload.sav_meta
 
     try:
         # #596: .sav carries its user-missing declaration, and the preview must
@@ -723,7 +735,7 @@ async def preview_dataset(
         # is pure — a str in, a dict out, no Session.
         result = await run_in_threadpool(
             preview_dataset_csv,
-            text,
+            upload.text,
             missing_rules_by_column=(
                 {n: m.missing_rules for n, m in sav_meta.items() if m.missing_rules}
                 if sav_meta else None
@@ -750,17 +762,22 @@ async def preview_dataset(
     # the wizard still shows them to the user for confirmation.
     if sav_meta:
         apply_sav_metadata(result["columns"], sav_meta)
+    # #1235: the left-out rows held the question wording. Kept as records, they are data.
+    if upload.headings and upload.headings_left_out:
+        apply_to_columns(result["columns"], upload.headings)
 
     return DatasetPreviewResponse(
         total_rows=result["total_rows"],
         columns=[DatasetColumnPreview(**col) for col in result["columns"]],
-        sheet_names=sheet_names,
+        sheet_names=upload.sheet_names,
         # #985: a narrowed file is exactly as wide as the selection, so its own
         # read finds nothing — the ORIGINAL's report comes from the narrowing.
         overlong_records=(
-            narrowed_overlong.as_payload() if narrowed_overlong is not None
+            upload.narrowed_overlong.as_payload() if upload.narrowed_overlong is not None
             else result["overlong_records"]
         ),
+        words_to_check=upload.words_to_check,
+        extra_heading_rows=upload.headings_payload(),
     )
 
 
@@ -809,13 +826,11 @@ async def import_dataset(
     project_id: int,
     file: UploadFile = File(...),
     import_config: str = Form(...),
-    encoding: str = Form("utf-8"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Import a dataset CSV with confirmed column configs."""
     _get_project_or_404(db, project_id, user.id)
-    validate_encoding(encoding)
 
     # Parse import config
     try:
@@ -834,8 +849,11 @@ async def import_dataset(
         selection = _parse_column_selection(
             json.dumps(selection), field="source_column_indices",
         )
-    text, _sheet_names, sav_meta, narrowed_overlong = await _upload_to_csv_text(
-        file, encoding, config.sheet_name, selection,
+    upload = await _upload_to_csv_text(
+        file, config.sheet_name, selection, config.keep_heading_rows,
+    )
+    text, sav_meta, narrowed_overlong = (
+        upload.text, upload.sav_meta, upload.narrowed_overlong,
     )
 
     # Convert Pydantic models to dicts for the service
@@ -1151,8 +1169,11 @@ def refresh_participants_dataset(
     project_id: int,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    # 🔴 Who is fully coded is colleagues' progress: only for a request that says the viewer
+    # is not blind, as `routers/code_variables.py` has it.
+    include_team: bool = False,
 ):
-    """Recompute the participant dataset's rows AND every score column.
+    """Recompute the participant dataset's rows AND every column the tool keeps in it.
 
     🔴 **ON THE DATASET, NOT THE COLUMN, deliberately departing from
     `POST …/columns/{id}/recompute`.** The rollup is ONE project-wide scan that
@@ -1185,10 +1206,11 @@ def refresh_participants_dataset(
             status_code=404,
             detail=(
                 "This project has no participant table yet. Create one from the "
-                "Datasets page to hold per-person scores."
+                "Datasets page to hold per-person variables."
             ),
         )
     db.commit()
+    filled = report.code_progress if include_team else None
 
     return ParticipantDatasetRefreshResponse(
         rows_added=report.rows_added,
@@ -1202,6 +1224,7 @@ def refresh_participants_dataset(
         participants_coded_unrated=report.participants_coded_unrated,
         excluded_ratings=report.excluded_ratings,
         synced_at=report.synced_at,
+        code_progress=None if filled is None else CodeVariableProgress(**vars(filled)),
     )
 
 
@@ -1322,8 +1345,10 @@ async def update_dataset(
     ds = _get_dataset_or_404(db, project_id, dataset_id, user.id)
 
     renamed = "name" in data.model_fields_set and data.name != ds.name
+    was = quoted_as(ds)
     for field in data.model_fields_set:
         setattr(ds, field, getattr(data, field))
+    follow_rename(db, project_id, ds, was)
     if renamed:
         # A variable group grouped BY DATASET labels its groups with dataset
         # names, so its saved result shows the old name until recomputed.
@@ -1457,6 +1482,7 @@ async def delete_dataset(
     )
 
     db.delete(dataset)
+    mark_participant_scores_stale(db, project_id)  # D408 — its answers' codings went with it
     db.commit()
     return {"ok": True}
 
@@ -1492,6 +1518,8 @@ async def delete_row(
 
     # #1546 (D157) — its answers' edit wording leaves the audit trail with them.
     strip_deleted_answer_words(db, project_id, row_ids=[row.id])
+    if row.participant_id is not None:
+        mark_participant_scores_stale(db, project_id)  # D408 — that person's answers go
     db.delete(row)
     db.flush()
 
@@ -1627,8 +1655,17 @@ async def get_dataset_data(
     db: Session = Depends(get_db),
     # #1608 — bare default, LAST (direct-call tests); the grid sends it while blind.
     coder_ids: str | None = None,
+    # #1627 — the page's records BY ID, for a sorted, searched or filtered grid, and the words to mark.
+    row_ids: str | None = None,
+    find: str | None = None,
 ):
     """One PAGE of dataset data as a spreadsheet-like grid (#800).
+
+    🔴 **#1627 — with ``row_ids`` the page is THOSE records, in that order**, and ``offset`` is only
+    said back: the grid holds a list made once by `GET …/record-list` and asks for a slice of it, so
+    no refetch can move a record. A record that has gone, or is not in this dataset, is left out:
+    the answer can be shorter than what was asked. An empty ``row_ids`` is a page of nothing (a
+    search that found no record), never "every record".
 
     ⚠️ **This used to return every row with every value in one response.**
     MEASURED on a 75,699 x 41 import (3,103,659 values): **90.1s, 226 MB of
@@ -1697,18 +1734,31 @@ async def get_dataset_data(
     # SQLAlchemy 2.0 wraps this in a subquery (`anon_1`) — checked against the
     # real 75,699-row dataset: limit 5 returns 5 entities, each with all 41
     # values. Do not "optimise" the subquery away.
-    rows = (
-        db.query(DatasetRow)
-        .options(
-            joinedload(DatasetRow.values),
-            joinedload(DatasetRow.participant),
-        )
-        .filter(DatasetRow.dataset_id == dataset_id)
-        .order_by(*dataset_row_order())
-        .offset(offset)
-        .limit(limit)
-        .all()
+    page = db.query(DatasetRow).options(
+        joinedload(DatasetRow.values),
+        joinedload(DatasetRow.participant),
     )
+    if row_ids is None:
+        rows = (
+            page.filter(DatasetRow.dataset_id == dataset_id)
+            .order_by(*dataset_row_order())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        numbers = {row.id: offset + i + 1 for i, row in enumerate(rows)}
+    else:
+        asked = _record_ids_of_one_page(row_ids)
+        # Read by id alone and scoped in Python (`sql-id-sets.md` §6).
+        held = {
+            row.id: row for row in page.filter(DatasetRow.id.in_(asked))
+            if row.dataset_id == dataset_id
+        }
+        rows = [held[row_id] for row_id in asked if row_id in held]
+        numbers = record_numbers(
+            db, dataset_id, [row.id for row in rows if not row.row_identifier],
+        )
+    found = find_in_records(db, [row.id for row in rows], find or "", withheld=withheld)
 
     # Build dataset response with counts from loaded collections
     dataset_resp = _dataset_to_response(
@@ -1740,8 +1790,10 @@ async def get_dataset_data(
             participant_id=row.participant_id,
             participant_display_name=participant_name,
             row_identifier=row.row_identifier,
+            record_number=None if row.row_identifier else numbers.get(row.id),
             submitted_at=row.submitted_at,
             values=values_dict,
+            found=DatasetRowFound(**found[row.id]._asdict()) if row.id in found else None,
         ))
 
     # Build column responses. `_column_to_response` carries `recode_definitions`
@@ -1769,6 +1821,113 @@ async def get_dataset_data(
         linked_participants=linked_participants,
         withheld_rating_columns=len(withheld),
     )
+
+
+def _record_ids_of_one_page(raw: str) -> list[int]:
+    """``row_ids`` as asked for: at most one page of plain record ids, or a 400."""
+    try:
+        asked = [int(part) for part in raw.split(",") if part.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="row_ids must be record ids.")
+    if len(asked) > MAX_DATASET_PAGE_SIZE:
+        raise HTTPException(
+            status_code=400, detail=f"Ask for at most {MAX_DATASET_PAGE_SIZE:,} records at a time.",
+        )
+    return asked
+
+
+@router.get(
+    "/{dataset_id}/record-list",
+    response_model=DatasetRecordListResponse,
+)
+def get_record_list(
+    project_id: int,
+    dataset_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    sort: int | None = None,
+    descending: bool = False,
+    find: str | None = None,
+    filters: Annotated[list[str] | None, Query(alias="filter")] = None,
+    coder_ids: str | None = None,
+):
+    """The Data grid's list: every record it shows, in the asked order (#1627).
+
+    Made once and held by the page, which reads its records through ``/data?row_ids=`` (D441).
+    ``sort`` is a variable of this dataset; each ``filter`` is one choice in one of them
+    (`record_list.read_filters`).
+
+    ⚠️ A plain ``def``: it reads every record of the dataset, 1 to 2.5 s encrypted on 75,699
+    (`test_endpoint_event_loop.py`).
+    """
+    ds = _get_dataset_or_404(db, project_id, dataset_id, user.id)
+    withheld = withheld_rating_column_ids(db, ds, parse_int_list(coder_ids))
+    try:
+        asked, linked = read_filters(filters or ())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="That is not a filter this page knows.")
+    if len(asked) > MAX_FILTERED_VARIABLES:
+        raise HTTPException(
+            status_code=400, detail=f"Filter by at most {MAX_FILTERED_VARIABLES} variables at a time.",
+        )
+    columns = _listed_columns(db, dataset_id, {*asked, *(() if sort is None else (sort,))}, withheld)
+    return DatasetRecordListResponse(row_ids=make_record_list(
+        db, dataset_id, sort=None if sort is None else columns[sort], descending=descending,
+        find=find, filters=[(columns[column_id], what) for column_id, what in asked.items()],
+        linked=linked, withheld=withheld,
+    ))
+
+
+def _listed_columns(
+    db: Session, dataset_id: int, column_ids: set[int], withheld: set[int],
+) -> dict[int, DatasetColumn]:
+    """The variables a list is asked to sort or filter by, or a 404 that names the ones it cannot.
+
+    🔴 **One a blind viewer may not see is refused in the words of one that is not there (D445):** a
+    different answer would say that it exists. The ids are said back because the page drops those
+    parts of its question and keeps the rest.
+    """
+    columns = {column.id: column for column in db.query(DatasetColumn).filter(
+        DatasetColumn.id.in_(column_ids), DatasetColumn.dataset_id == dataset_id,
+    ) if column.id not in withheld} if column_ids else {}
+    gone = sorted(column_ids - columns.keys())
+    if gone:
+        raise HTTPException(status_code=404, detail={
+            "message": "That variable is not in this dataset.", "variables": gone,
+        })
+    return columns
+
+
+@router.get(
+    "/{dataset_id}/record-list/filter",
+    response_model=DatasetFilterOffer,
+)
+def get_record_filter(
+    project_id: int,
+    dataset_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    variable: int | None = None,
+    find: str | None = None,
+    coder_ids: str | None = None,
+):
+    """What the Data grid's filter offers for one variable, with how many records hold each choice
+    (#1627, D439); for the *Participant* column where none is named. ``find`` narrows the answers.
+
+    Refuses as the list does: a withheld variable's counts are its answers.
+
+    ⚠️ A plain ``def``: it reads that variable in every record (`test_endpoint_event_loop.py`).
+    """
+    ds = _get_dataset_or_404(db, project_id, dataset_id, user.id)
+    if variable is None:
+        linked, not_linked = link_counts(db, dataset_id)
+        return DatasetFilterOffer(offers="participant", linked=linked, not_linked=not_linked)
+    withheld = withheld_rating_column_ids(db, ds, parse_int_list(coder_ids))
+    column = _listed_columns(db, dataset_id, {variable}, withheld)[variable]
+    offer = filter_offer(db, column, find=find)._asdict()
+    for part in ("answers", "missing"):
+        offer[part] = [DatasetAnswerCount(**answer._asdict()) for answer in offer[part]]
+    return DatasetFilterOffer(**offer)
 
 
 @router.get(
@@ -1999,7 +2158,11 @@ async def link_participant(
 
         participant_name = participant.display_name or participant.identifier
 
+    relinked = row.participant_id != req.participant_id
     row.participant_id = req.participant_id
+    mark_participant_scores_stale(db, project_id)  # D408 — whose answers these are
+    if relinked:
+        mark_person_grouped_metrics_stale(db, project_id, [dataset_id])
 
     # Auto-fill role from linked row if applicable
     if req.participant_id is not None:
@@ -2143,6 +2306,10 @@ async def bulk_link_participants(
         ))
         # Track this participant as linked for subsequent items
         existing_links[item.participant_id] = row.row_identifier or f"Row #{row.id}"
+
+    if linked or unlinked:
+        mark_participant_scores_stale(db, project_id)  # D408 — whose answers these are
+        mark_person_grouped_metrics_stale(db, project_id, [dataset_id])
 
     log_action(
         db,
@@ -2413,6 +2580,7 @@ async def update_column_header(
 
     # #1168 door 8 — the short name is tier 3 of the sibling match.
     before = grouping_sets(db, project_id) if req.column_name is not None else None
+    was = quoted_as(column)
     if req.column_name is not None:
         column.column_name = req.column_name.strip() or None
 
@@ -2421,6 +2589,7 @@ async def update_column_header(
         if new_text and new_text != column.column_text:
             column.column_text = new_text
             changed_text = True
+    follow_rename(db, project_id, column, was)
 
     # #353: per-column opt-out for the participant detail panel.
     if req.show_in_participant_profile is not None:
@@ -2750,6 +2919,7 @@ def update_manual_column(
                 detail=f"Cannot change type: column has {recode_count} recode definition(s). Delete them first.",
             )
 
+        mark_stale_if_question(db, project_id, column.column_type, req.column_type)
         column.column_type = req.column_type
 
         # Clear inapplicable metadata when type changes
@@ -2765,7 +2935,9 @@ def update_manual_column(
             column.demographic_subtype = None
 
     if req.column_text is not None:
+        was = quoted_as(column)
         column.column_text = req.column_text
+        follow_rename(db, project_id, column, was)
     if req.column_code is not None:
         column.column_code = req.column_code
     if req.group_code is not None:
@@ -2872,6 +3044,7 @@ async def delete_manual_column(
         },
     )
 
+    mark_stale_if_question(db, project_id, column.column_type)
     db.delete(column)
     db.commit()
 
@@ -3438,6 +3611,7 @@ async def update_value(
     if value.column.source != "manual":
         raise HTTPException(status_code=403, detail="Only manual column values can be edited")
 
+    said = words_on(db, project_id, value)  # #2133
     old_value = value.value_text
     new_value = req.value_text.strip() if req.value_text and req.value_text.strip() else None
     value.value_text = new_value
@@ -3481,7 +3655,9 @@ async def update_value(
             )
         value.value_numeric = number
 
+    follow_words(db, project_id, value, said)
     mark_metrics_stale(db, project_id, column_ids=[value.column_id])
+    mark_stale_if_question(db, project_id, value.column.column_type)
 
     log_action(
         db,
@@ -3513,26 +3689,40 @@ async def update_value(
 # ── Append import endpoints ─────────────────────────────────────────────────
 
 
+class DatasetUpload(NamedTuple):
+    """A dataset file as CSV text, and what CSV text cannot say about it."""
+    text: str
+    #: .xlsx only.
+    sheet_names: list[str] | None = None
+    #: .sav only: SPSS's measure and code-ordered scale points. Only the preview can act on
+    #: them — everything downstream consumes plain CSV, unchanged.
+    sav_meta: dict[str, SavColumnMeta] | None = None
+    #: #985: the ORIGINAL file's too-long records when a CSV was narrowed to a selection. The
+    #: narrowed text is exactly as wide as the selection, so it cannot show them.
+    narrowed_overlong: OverlongRecords | None = None
+    #: #1233: words for the researcher to check, when a CSV was read as Windows text.
+    words_to_check: list[str] = []
+    #: #1235: the file's extra heading rows, for the columns in `text`. Set whether or not they
+    #: were left out of it (`headings_left_out`), so the page can offer the other choice.
+    headings: HeadingRows | None = None
+    headings_left_out: bool = False
+
+    def headings_payload(self) -> dict | None:
+        return self.headings and self.headings.as_payload(left_out=self.headings_left_out)
+
+
 async def _upload_to_csv_text(
     file: UploadFile,
-    encoding: str,
     sheet_name: str | None = None,
     columns: list[int] | None = None,
-) -> tuple[str, list[str] | None, dict[str, SavColumnMeta] | None, OverlongRecords | None]:
+    keep_heading_rows: bool = False,
+) -> DatasetUpload:
     """Read a dataset upload (CSV, .xlsx, or SPSS .sav) as CSV text (#523/#28).
 
     The single format seam for ALL dataset upload endpoints (preview / import /
     append preview / append import): .xlsx converts through the openpyxl adapter
     and .sav through the pyreadstat adapter (both in a threadpool — untrusted
-    binary parse); everything else takes the existing text-decode path.
-
-    Returns ``(csv_text, sheet_names, sav_meta, narrowed_overlong)``.
-    ``sheet_names`` is xlsx-only; ``sav_meta`` is .sav-only and carries what CSV
-    cannot express (SPSS's measure and code-ordered scale points). Only the
-    preview endpoint can act on the metadata — everything downstream consumes
-    plain CSV, unchanged. ``narrowed_overlong`` (#985) is the ORIGINAL file's
-    too-long records when a CSV was narrowed to ``columns``, else None: the
-    narrowed text is exactly as wide as the selection, so it cannot show them.
+    binary parse); everything else is a text file, read by `_read_csv_text`.
 
     🔴 **``columns`` (#973 c) narrows to those ORIGINAL column indices HERE, at
     the one seam every dataset upload passes through, and that placement is the
@@ -3551,60 +3741,126 @@ async def _upload_to_csv_text(
     ⚠️ Each format narrows at its own source — openpyxl per row, pyreadstat via
     `usecols`, CSV by re-emitting — because a post-hoc filter would first spend
     the memory the cell cap exists to refuse.
+
+    🔴 **A survey export's extra heading rows (#1235) go HERE too**, for the same
+    reason: every step then reads a file without them. ``keep_heading_rows`` is the
+    researcher's choice to import them as records, and it must be the same at the
+    preview and the import. What the rows ARE is worked out from the file each time.
     """
     content = await read_upload_with_limit(file)
     if is_xlsx_upload(file.filename, content):
         try:
-            text, sheet_names = await run_in_threadpool(
-                xlsx_to_csv_text, content, sheet_name, columns,
+            sheet = await run_in_threadpool(
+                convert_xlsx, content, sheet_name, columns,
+                keep_heading_rows=keep_heading_rows,
             )
-            return text, sheet_names, None, None
+            return DatasetUpload(
+                sheet.text, sheet_names=sheet.sheet_names, headings=sheet.headings,
+                headings_left_out=sheet.headings is not None and not keep_heading_rows,
+            )
         except XlsxImportError as e:
             logger.warning("xlsx parse failed: %s", e)
             raise HTTPException(status_code=400, detail=str(e))
     if is_sav_upload(file.filename, content):
         try:
             text, sav_meta = await run_in_threadpool(sav_to_csv_text, content, columns)
-            return text, None, sav_meta, None
+            return DatasetUpload(text, sav_meta=sav_meta)
         except SavImportError as e:
             logger.warning("sav parse failed: %s", e)
             raise HTTPException(status_code=400, detail=str(e))
-    text = _decode_csv(content, encoding)
+    text, words_to_check = await _read_csv_text(content)
     narrowed_overlong = None
-    if columns is not None:
-        try:
-            text, narrowed_overlong = await run_in_threadpool(
-                narrow_csv_columns, text, columns,
-            )
-        except ColumnSelectionError as e:
-            # Converted HERE, like the two binary arms above: the narrowing runs
-            # before either endpoint's own try block, and a bare ValueError
-            # escaping to their generic arm would be rewritten to "check the file
-            # format" — wrong twice, since the file parses and the fault is in
-            # the request (#797).
-            logger.warning("column selection rejected: %s", e)
-            raise HTTPException(status_code=400, detail=str(e))
-        except CsvReadError as e:
-            # 🔴 #1083 (a): a file the reader could not read escaped this seam as a
-            # 500 — only `ColumnSelectionError` was caught here, and the endpoints'
-            # own arms sit below this call. Without a selection the same file
-            # answered 400, so the two paths disagreed about one file.
-            logger.warning("CSV parse failed while narrowing: %s", e)
-            raise HTTPException(status_code=400, detail=str(e))
-    return text, None, None, narrowed_overlong
-
-
-def _decode_csv(content: bytes, encoding: str) -> str:
-    """Decode CSV bytes with encoding and strip BOM."""
     try:
-        text = content.decode(encoding)
-    except (UnicodeDecodeError, LookupError) as e:
-        logger.warning("File decode failed: %s", e)
-        raise HTTPException(status_code=400, detail="Unable to decode file. Ensure it uses UTF-8 or the specified encoding.")
-    return _strip_bom(text)
+        headings = await run_in_threadpool(csv_heading_rows, text)
+        left_out = headings.count if headings and not keep_heading_rows else 0
+        if columns is not None or left_out:
+            text, narrowed_overlong = await run_in_threadpool(
+                narrow_csv_columns, text, columns, leave_out=left_out,
+            )
+    except ColumnSelectionError as e:
+        # Converted HERE, like the two binary arms above: the narrowing runs
+        # before either endpoint's own try block, and a bare ValueError
+        # escaping to their generic arm would be rewritten to "check the file
+        # format" — wrong twice, since the file parses and the fault is in
+        # the request (#797).
+        logger.warning("column selection rejected: %s", e)
+        raise HTTPException(status_code=400, detail=str(e))
+    except CsvReadError as e:
+        # 🔴 #1083 (a): a file the reader could not read escaped this seam as a
+        # 500 — only `ColumnSelectionError` was caught here, and the endpoints'
+        # own arms sit below this call. Without a selection the same file
+        # answered 400, so the two paths disagreed about one file.
+        logger.warning("CSV parse failed at the format seam: %s", e)
+        raise HTTPException(status_code=400, detail=str(e))
+    if headings and columns is not None:
+        headings = headings.narrowed(columns)
+    return DatasetUpload(
+        text, narrowed_overlong=narrowed_overlong, words_to_check=words_to_check,
+        headings=headings, headings_left_out=bool(left_out),
+    )
 
 
-def _read_append_records(text: str) -> tuple[CsvRecords, list[str], list[list[str]]]:
+async def _read_csv_text(content: bytes) -> tuple[str, list[str]]:
+    """A CSV's text and the words to check (#1233), or a 400 saying what is wrong with it.
+
+    Off the event loop: deciding how a 50 MB file was written takes about half a second.
+    """
+    try:
+        read = await run_in_threadpool(read_uploaded_text, content, TextFile.CSV)
+    except UnreadableTextError as e:
+        logger.warning("CSV could not be read as text: %s", e)
+        raise HTTPException(status_code=400, detail=str(e))
+    return read.text, read.words_to_check
+
+
+def _append_column_matcher(columns: list[DatasetColumn]):
+    """How an appended file's columns find their variables: ``(heading, wording) → (column, how)``,
+    asked in the file's order, each variable given out once.
+
+    By the code in its heading, then by a heading that IS a code the first file brought
+    (Qualtrics' ``Q1``, whose variable is named by the question), then by its wording in a
+    second heading row (#1235), then by its heading.
+
+    🔴 **A blank heading matches nothing (#2107).** It names no variable, and SurveyMonkey's file has
+    dozens: matched on blank text, the first of them went into the LAST blank-named variable
+    of the dataset, so one question's answers were stored under another, without a word.
+    ⚠️ Variables that share a name are given out in the dataset's order, for the same reason.
+    """
+    by_code: dict[str, list[DatasetColumn]] = {}
+    by_brought_code: dict[str, list[DatasetColumn]] = {}
+    by_text: dict[str, list[DatasetColumn]] = {}
+    for q in columns:
+        code = (q.column_code or "").strip().lower()
+        if code:
+            by_code.setdefault(code, []).append(q)
+            if not is_importer_numbering(q.column_code, q.sequence_order):
+                by_brought_code.setdefault(code, []).append(q)
+        if q.column_text.strip():
+            by_text.setdefault(q.column_text.strip().lower(), []).append(q)
+    given: set[int] = set()
+
+    def match(heading: str, wording: str | None) -> tuple[DatasetColumn | None, str]:
+        parsed = parse_header(heading.strip())
+        for how, named, name in (
+            ("code", by_code, parsed["column_code"]),
+            ("code", by_brought_code, heading),
+            ("text", by_text, wording),
+            ("text", by_text, parsed["column_text"]),
+        ):
+            found = named.get((name or "").strip().lower())
+            if found:
+                q = next((q for q in found if q.id not in given), None)
+                if q:
+                    given.add(q.id)
+                return q, how
+        return None, ""
+
+    return match
+
+
+def _read_append_records(
+    upload: DatasetUpload,
+) -> tuple[OverlongRecords, list[str], list[list[str]]]:
     """Both append steps read the file here, through `CsvRecords` (#983/#985).
 
     So an append counts records by the rule an import does — a blank line in a
@@ -3617,7 +3873,7 @@ def _read_append_records(text: str) -> tuple[CsvRecords, list[str], list[list[st
     before the cap refusal, and the preview a sample; that retention is #984.
     """
     try:
-        records = CsvRecords(text)
+        records = CsvRecords(upload.text)
         rows = list(records)
     except CsvReadError as e:
         # #1083 — the reader's sentence, not the generic one below.
@@ -3630,7 +3886,10 @@ def _read_append_records(text: str) -> tuple[CsvRecords, list[str], list[list[st
         raise HTTPException(status_code=400, detail="This file has no column headings.")
     if not rows:
         raise HTTPException(status_code=400, detail="This file has no data rows.")
-    return records, records.header, rows
+    # A file re-emitted without its extra heading rows is no wider than its headings, so
+    # the too-long report is the ORIGINAL's, as it is for the preview (#985).
+    overlong = records.overlong if upload.narrowed_overlong is None else upload.narrowed_overlong
+    return overlong, records.header, rows
 
 
 @router.post(
@@ -3641,8 +3900,8 @@ async def append_preview(
     project_id: int,
     dataset_id: int,
     file: UploadFile = File(...),
-    encoding: str = Form("utf-8"),
     sheet_name: str | None = Form(None),
+    keep_heading_rows: Annotated[bool, Form()] = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -3650,12 +3909,13 @@ async def append_preview(
     _get_project_or_404(db, project_id, user.id)
     ds = _get_dataset_or_404(db, project_id, dataset_id, user.id)
     _refuse_if_managed(ds, ACTION_APPEND)
-    validate_encoding(encoding)
 
-    text, sheet_names, _sav_meta, _narrowed = await _upload_to_csv_text(file, encoding, sheet_name)
+    upload = await _upload_to_csv_text(
+        file, sheet_name, keep_heading_rows=keep_heading_rows,
+    )
 
     # `CsvRecords`: the import's record rule (#983) and its too-long report (#985).
-    records, csv_headers, csv_rows = _read_append_records(text)
+    overlong, csv_headers, csv_rows = _read_append_records(upload)
 
     # #972: refuse here as well as at the import, so the wall arrives BEFORE the
     # researcher maps every column rather than after. The import keeps its own
@@ -3677,40 +3937,23 @@ async def append_preview(
     if not columns:
         raise HTTPException(status_code=400, detail="Dataset has no imported columns to match against")
 
-    # Build lookup maps for matching
-    code_map: dict[str, DatasetColumn] = {}  # lowercase column_code -> column
-    text_map: dict[str, DatasetColumn] = {}  # lowercase column_text -> column
-
-    for q in columns:
-        if q.column_code:
-            code_map[q.column_code.strip().lower()] = q
-        text_map[q.column_text.strip().lower()] = q
-
     # Match CSV columns to existing dataset columns
     matched: list[AppendMatchedColumn] = []
     unmatched_csv: list[AppendUnmatchedCsvColumn] = []
     matched_column_ids: set[int] = set()
     col_to_column: dict[int, DatasetColumn] = {}  # csv col_index -> column
+    match_column = _append_column_matcher(columns)
+    wording = (
+        upload.headings.wording if upload.headings and upload.headings_left_out
+        else [None] * len(csv_headers)
+    )
 
     for col_idx, header in enumerate(csv_headers):
-        parsed = parse_header(header.strip())
-        csv_code = parsed["column_code"]
+        q, match_method = match_column(header, wording[col_idx])
+        # A SurveyMonkey option has a blank heading: show the name the file does give it.
+        header = header.strip() or wording[col_idx] or ""
 
-        # Pass 1: match by column_code
-        q = None
-        match_method = ""
-        if csv_code:
-            q = code_map.get(csv_code.strip().lower())
-            if q:
-                match_method = "code"
-
-        # Pass 2: match by column_text (exact, trimmed, case-insensitive)
-        if not q:
-            q = text_map.get(parsed["column_text"].strip().lower())
-            if q:
-                match_method = "text"
-
-        if q and q.id not in matched_column_ids:
+        if q:
             matched_column_ids.add(q.id)
             col_to_column[col_idx] = q
             qtype = q.column_type.value
@@ -3804,9 +4047,11 @@ async def append_preview(
         preview_rows=preview_rows,
         next_row_id=next_rid,
         row_pad_width=pad_width,
-        sheet_names=sheet_names,
+        sheet_names=upload.sheet_names,
         participant_link_column=participant_link_column,
-        overlong_records=records.overlong.as_payload(),
+        overlong_records=overlong.as_payload(),
+        words_to_check=upload.words_to_check,
+        extra_heading_rows=upload.headings_payload(),
     )
 
 
@@ -3819,7 +4064,6 @@ async def append_import(
     dataset_id: int,
     file: UploadFile = File(...),
     import_config: str = Form(...),
-    encoding: str = Form("utf-8"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -3827,7 +4071,6 @@ async def append_import(
     _get_project_or_404(db, project_id, user.id)
     ds = _get_dataset_or_404(db, project_id, dataset_id, user.id)
     _refuse_if_managed(ds, ACTION_APPEND)
-    validate_encoding(encoding)
 
     # Parse config
     try:
@@ -3849,9 +4092,11 @@ async def append_import(
         logger.warning("Invalid import config: %s", e)
         raise HTTPException(status_code=400, detail="Invalid import configuration.")
 
-    text, _sheet_names, _sav_meta, _narrowed = await _upload_to_csv_text(file, encoding, config.sheet_name)
+    upload = await _upload_to_csv_text(
+        file, config.sheet_name, keep_heading_rows=config.keep_heading_rows,
+    )
 
-    records, csv_headers, csv_rows = _read_append_records(text)
+    overlong, csv_headers, csv_rows = _read_append_records(upload)
 
     # #972: BEFORE the duplicate-fingerprint read below, which reads every existing
     # value of the mapped columns (#1014). See `_refuse_oversize_append`.
@@ -3945,7 +4190,7 @@ async def append_import(
     duplicates_skipped = 0
     new_row_ids: list[int] = []
     # #985: the row each named too-long record became, for the report's links.
-    overlong_by_record = {e["record"]: e for e in records.overlong.examples}
+    overlong_by_record = {e["record"]: e for e in overlong.examples}
     # #575: value_texts of appended cells per scale column, so we can report which
     # appended values ended with NO number (an unknown label; an undeclared code
     # on an ORDINAL column, #1730) — the append analog of the wizard's
@@ -4160,7 +4405,7 @@ async def append_import(
         next_row_id=final_next_rid,
         participant_link_report=participant_link_report,
         unmapped_values=sorted(unmapped_values),
-        overlong_records=records.overlong.as_payload(),
+        overlong_records=overlong.as_payload(),
         derived_not_filled=derived_not_filled,
     )
 

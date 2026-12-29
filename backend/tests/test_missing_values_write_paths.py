@@ -896,7 +896,7 @@ class TestAppendMissingChannel:
         user = db.get(User, 1)
         return _run(append_import(
             project_id=1, dataset_id=dataset.id, file=upload,
-            import_config=config, encoding="utf-8", user=user, db=db,
+            import_config=config, user=user, db=db,
         ))
 
     def test_appended_code_substitutes_to_missing_label(self, db_session):
@@ -1084,7 +1084,7 @@ class TestImportMissingLabelParity:
         })
         resp = _run(append_import(
             project_id=1, dataset_id=ds.id, file=upload,
-            import_config=config, encoding="utf-8", user=user, db=db_session,
+            import_config=config, user=user, db=db_session,
         ))
         assert resp.rows_created == 0 and resp.duplicates_skipped == 1, (
             "the appended raw '99' resolves to 'Refused' (append channel) and "

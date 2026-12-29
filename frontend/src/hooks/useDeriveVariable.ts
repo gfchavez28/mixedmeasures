@@ -72,7 +72,8 @@ export function useDeriveVariable(
       // and it has rotted once already.
       invalidateColumnDictionary(queryClient, projectId, datasetId)
       toast.success(
-        res.unmapped_values.length > 0
+        // A category rule leaves such a response its own words, as the window said (#2125).
+        res.unmapped_values.length > 0 && plan?.output_type !== 'categorical'
           ? `Variable created (${res.values_written} values). `
             + `${res.unmapped_values.length} response${res.unmapped_values.length === 1 ? '' : 's'} `
             + 'had no value under this rule.'

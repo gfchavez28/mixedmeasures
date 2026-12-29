@@ -88,9 +88,9 @@ describe('writing the misfit (r3-9, r3-12)', () => {
 
 describe('what a case’s cell says (r3-2: unknown is never "no")', () => {
   const facts = (over = {}) => ({ has_material: true, coded: true, values: [], codes: [{ code_id: 3, passages: 2, used: true }], ...over })
-  it('used · not used · not coded yet · no material', () => {
-    expect(caseCodeText(facts(), 3, 'codes')).toBe('used (2 passages)')
-    expect(caseCodeText(facts({ codes: [{ code_id: 3, passages: 0, used: false }] }), 3, 'codes')).toBe(W.CASE_NOT_USED_TEXT)
+  it('applied · not applied · not coded yet · no material', () => {
+    expect(caseCodeText(facts(), 3, 'codes')).toBe('applied (2 passages)')
+    expect(caseCodeText(facts({ codes: [{ code_id: 3, passages: 0, used: false }] }), 3, 'codes')).toBe(W.CASE_NOT_APPLIED_TEXT)
     expect(caseCodeText(facts({ coded: false, codes: [{ code_id: 3, passages: 0, used: false }] }), 3, 'codes')).toBe(W.CASE_NOT_CODED_TEXT)
     expect(caseCodeText(facts({ has_material: false, codes: [{ code_id: 3, passages: 0, used: null }] }), 3, 'codes')).toBe(W.CASE_NO_MATERIAL_TEXT)
     expect(caseCodeText(facts({ has_material: false }), 3, 'text_codes')).toBe(W.CASE_NO_ANSWER_TEXT)

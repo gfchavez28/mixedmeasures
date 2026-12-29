@@ -48,6 +48,9 @@ SPEAKER = "speaker"
 DATASET_ROW = "dataset_row"
 EXCERPT = "excerpt"
 NOTE = "note"
+#: A memo about them (row 63, D421). By uuid, not only through its person: in a copy whose
+#: record of them was deleted, the memo hangs off the PROJECT, and a merge would add it back.
+MEMO = "memo"
 #: Not removed — BLANKED (#1320 keeps the turn). Named so the merge's text gate can
 #: tell a withdrawal's blank from an edit, and drop new quotes of her words.
 SEGMENT_BLANKED = "segment_blanked"
@@ -60,8 +63,8 @@ SEGMENT_BLANKED = "segment_blanked"
 #: participant's uuid, follows it through the re-mint with `rekey` (#1471).
 PARTICIPANT_REINSTATED = "participant_reinstated"
 #: #1472 (D73, 1.5.9) — a NAME the withdrawn person was known by in the project (her
-#: display name, her speakers' names and labels, her turns' original labels — every
-#: spelling `apply_withdrawal`'s `her_names` collects; since #1605 (D229) the ID's own
+#: display name and her speakers' names — every spelling `apply_withdrawal`'s `her_names`
+#: collects, never one an ID was typed over (#2052); since #1605 (D229) the ID's own
 #: spelling too, FOLDED, because a participant made from a transcript has ID == name and
 #: the name kind is the one that ignores capitals — `name_hashes_to_remember`). Read
 #: ONLY by the conversation import's speaker-label door
@@ -73,7 +76,7 @@ PARTICIPANT_REINSTATED = "participant_reinstated"
 PARTICIPANT_NAME = "participant_name"
 
 ENTITY_TYPES = frozenset({
-    PARTICIPANT, SPEAKER, DATASET_ROW, EXCERPT, NOTE, SEGMENT_BLANKED,
+    PARTICIPANT, SPEAKER, DATASET_ROW, EXCERPT, NOTE, MEMO, SEGMENT_BLANKED,
     PARTICIPANT_REINSTATED, PARTICIPANT_NAME,
 })
 
@@ -91,6 +94,22 @@ WITHDRAWN_IDENTIFIER_MESSAGE = (
 #: invisible, so it is exact too). FOLDED: only once capitals or spacing were ignored.
 SPEAKER_MATCH_EXACT = "exact"
 SPEAKER_MATCH_FOLDED = "folded"
+
+
+def withdrawn_speaker_refusal(match: str) -> dict:
+    """#2053 — the 409 detail for a speaker the researcher TYPES whose name the withdrawal
+    record remembers (`withdrawn_speaker_match` said how). The identifier refusal's shape and
+    kind, so the client asks the same question; its own sentence, because this door also reads
+    the names a withdrawn person was known by, and a shared first name is often someone else."""
+    written = (", written here with different capitals or spacing"
+               if match == SPEAKER_MATCH_FOLDED else "")
+    return {
+        "error": WITHDRAWN_IDENTIFIER_ERROR,
+        "message": (
+            f"This project's record of a withdrawal remembers that name or ID{written}. Use it "
+            "again only if this speaker is someone else, or has agreed to take part."
+        ),
+    }
 
 
 def withdrawn_speaker_warning(count: int, folded: int = 0) -> str:

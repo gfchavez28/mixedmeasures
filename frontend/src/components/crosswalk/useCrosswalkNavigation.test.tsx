@@ -79,6 +79,26 @@ describe('#1993 — a `?focusRow=` target waits for the grid', () => {
   })
 })
 
+describe('#2129 — the group of the linked variables was deleted', () => {
+  it('lands on their cards in Unassigned: scrolls to the first, highlights each', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll as unknown as Element['scrollIntoView']
+    const showUngrouped = vi.fn(() => ['unassigned-card-1', 'unassigned-card-2'])
+    function Page() {
+      useCrosswalkNavigation({ projectId: 1, searchQuery: '', setSearchQuery: () => undefined, ready: true, showUngrouped })
+      return <><i data-testid="unassigned-card-1" /><i data-testid="unassigned-card-2" /><i data-testid="unassigned-card-3" /></>
+    }
+    render(<MemoryRouter initialEntries={['/?focusRow=eg:7']}><Page /></MemoryRouter>)
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(showUngrouped).toHaveBeenCalledWith(7)
+    expect(scroll).toHaveBeenCalledTimes(1)
+    const lit = [...document.querySelectorAll<HTMLElement>('.crosswalk-focus-highlight')].map((e) => e.dataset.testid)
+    expect(lit).toEqual(['unassigned-card-1', 'unassigned-card-2'])
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
+
 describe('useCrosswalkNavigation focus-row resolution', () => {
   it('warns and resolves when legacy ?focusRowId=N is used', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)

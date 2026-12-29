@@ -44,6 +44,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 // #1608 — the profile's read follows blind mode (`useBlindScope`); here it is every coder's.
 vi.mock('@/hooks/useBlindScope', () => ({ useBlindScope: () => ({ coderScope: undefined, scopeReady: true }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -84,6 +85,7 @@ const report = (over: Partial<WithdrawalReport> = {}): WithdrawalReport => ({
   canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] },
   canvas_misfit_cases: 0,  // joint display slice 2 (r3-6)
   canvas_drift_stamps: 0,  // #1674 (D357)
+  memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
   other_projects_with_identifier: { projects: [], total: 0 },
   pre_update_copies: { count: 0, folder: '/home/r/backups' }, ...over,
 })
@@ -276,7 +278,7 @@ describe('#1474 — what the act costs the Participants page itself', () => {
     fireEvent.click(confirm)
     await waitFor(() => expect(withdraw).toHaveBeenCalled())
     // Let every refetch the act started run out.
-    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
     expect({
       detail: getDetail.mock.calls.filter(([, id]) => id === 1).length - detailBefore,
@@ -299,15 +301,22 @@ describe('#1474 — what the act costs the Participants page itself', () => {
     listParticipants.mockResolvedValue({ participants: [P1, P2], total: 2 })
     renderPage()
     await screen.findByText('P001')
-    fireEvent.click(row('P002'))
-    await screen.findByRole('heading', { level: 2, name: 'P002' })
-    const before = getDetail.mock.calls.filter(([, id]) => id === 2).length
-    // Withdraw P001 from their ROW's action while P002's panel is open.
+    // P001's withdrawal is still running (a backup is taken first) when P002 is opened.
+    const outcome = await withdraw()
+    withdraw.mockClear()
+    let finish!: () => void
+    withdraw.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(outcome) }))
+    const p002 = row('P002')
     fireEvent.click(within(row('P001')).getByRole('button', { name: /^Withdraw P001 / }))
     const confirm = await screen.findByRole('button', { name: /Back up and remove/ })
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(confirm)
     await waitFor(() => expect(withdraw).toHaveBeenCalled())
+    fireEvent.click(p002)
+    await screen.findByRole('heading', { level: 2, name: 'P002', hidden: true })
+    await waitFor(() => expect(getDetail.mock.calls.filter(([, id]) => id === 2).length).toBe(1))
+    const before = 1
+    finish()
     await waitFor(() => expect(getDetail.mock.calls.filter(([, id]) => id === 2).length).toBeGreaterThan(before))
     expect(screen.getByRole('heading', { level: 2, name: 'P002' })).toBeInTheDocument()
   })

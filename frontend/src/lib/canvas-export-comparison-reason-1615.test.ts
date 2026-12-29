@@ -1,8 +1,8 @@
 /**
  * #1615 (lead addition from r6's found-beside) — a Canvas comparison the server answered with no
  * rows and a REASON exports that reason, as the embed shows it on screen. Before, the file printed
- * nothing for it (the embed said D275's "This comparison uses a rating score, which is hidden
- * while blind." and the document said nothing at all).
+ * nothing for it (the embed said D275's sentence, now "This comparison uses a variable worked out
+ * from coding, which is hidden while blind.", and the document said nothing at all).
  *
  * Positive control: an empty answer with no reason (a server that predates the field) still
  * exports nothing, exactly as before.
@@ -20,7 +20,8 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { comparisonsApi } from '@/lib/api'
-import { fetchChartTables } from './canvas-export'
+import { docxChartTables, fetchChartTables } from './canvas-export'
+import { recordsLeftOutNote } from './records-left-out'
 
 const NO_MACHINES: ReadonlySet<number> = new Set()
 const LENS = { blind: true, self: 7, machineCoderIds: NO_MACHINES, selfName: null }
@@ -44,9 +45,12 @@ describe('an emptied comparison exports its reason (#1615)', () => {
     vi.mocked(comparisonsApi.groupComparison).mockResolvedValue(
       { rows: [], groups: [], unavailable_reason: 'rating_withheld_blind' } as never,
     )
-    const entry = (await fetchChartTables(themeWithChart(COMPARISON), 4, LENS)).get(1)
-    expect(entry?.md).toContain('This comparison uses a rating score, which is hidden while blind.')
-    expect(entry?.html).toContain('This comparison uses a rating score, which is hidden while blind.')
+    const tables = await fetchChartTables(themeWithChart(COMPARISON), 4, LENS)
+    const entry = tables.get(1)
+    expect(entry?.md).toContain('This comparison uses a variable worked out from coding, which is hidden while blind.')
+    // #1637: and Word, which printed "Chart data unavailable".
+    expect(docxChartTables(tables).get(1)?.message).toBe('This comparison uses a variable worked out from coding, which is hidden while blind.')
+    expect(entry?.html).toContain('This comparison uses a variable worked out from coding, which is hidden while blind.')
   })
 
   it('positive control: no reason sent — the file stays empty, as before', async () => {
@@ -55,5 +59,26 @@ describe('an emptied comparison exports its reason (#1615)', () => {
     const tables = await fetchChartTables(themeWithChart(COMPARISON), 4, LENS)
     expect(tables.has(1)).toBe(false)
     expect(comparisonsApi.groupComparison).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('row 62 (3b) — who is in no group travels into the file', () => {
+  const left_out = { records: 7, of: 23, not_linked: 3, no_value: 4, variables: ['Trust (code)'], by_code: true }
+  const exported = async (payload: object) => {
+    vi.mocked(comparisonsApi.groupComparison).mockResolvedValue(payload as never)
+    return (await fetchChartTables(themeWithChart(COMPARISON), 4, LENS)).get(1)
+  }
+
+  it('under the table', async () => {
+    const stats = ['Applied', 'Not applied'].map(group => ({ group, n: 8, mean: 3, sd: 1, median: 3 }))
+    const rows = [{ label: 'Score', full_label: 'Score', source_id: 1, source_type: 'column', group_stats: stats, test: null, test_omitted_reason: 'no_variance', untested_groups: [] }]
+    const payload = { rows, groups: ['Applied', 'Not applied'], correction: 'holm', family_size: 0 }
+    expect((await exported({ ...payload, left_out }))?.html).toContain(recordsLeftOutNote(left_out))
+    expect((await exported({ ...payload, left_out: null }))?.html).not.toContain('left out')
+  })
+
+  it('in place of a table nobody is in', async () => {
+    const entry = await exported({ rows: [], groups: [], unavailable_reason: 'no_group_values', left_out })
+    expect(entry?.html).toContain(`None of these records has a value for the grouping variable. ${recordsLeftOutNote(left_out)}`)
   })
 })

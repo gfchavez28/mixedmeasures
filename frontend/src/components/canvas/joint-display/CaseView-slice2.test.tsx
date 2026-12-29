@@ -77,7 +77,7 @@ describe('the case view — its states (never a "0 cases" before an answer)', ()
     expect(screen.queryByRole('table')).toBeNull()
   })
 
-  it('ready (positive control): one row per case, each code and value said — no material is never "not used"', async () => {
+  it('ready (positive control): one row per case, each code and value said — no material is never "not applied"', async () => {
     api.cases.mockResolvedValue(resp())
     renderView()
     const table = await screen.findByRole('table')
@@ -85,7 +85,7 @@ describe('the case view — its states (never a "0 cases" before an answer)', ()
     expect(within(t5).getByText(W.CASE_NO_MATERIAL_TEXT)).toBeInTheDocument()
     expect(within(t5).getByText('no answer')).toBeInTheDocument()
     const t1 = within(table).getByRole('rowheader', { name: 'T1' }).closest('tr')!
-    expect(within(t1).getByText('used (2 passages)')).toBeInTheDocument()
+    expect(within(t1).getByText('applied (2 passages)')).toBeInTheDocument()
     // r3-13 b, in the dialog's description
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription(`${W.MISFIT_PRINCIPLE_TEXT} ${W.CASE_VIEW_DISCLOSURE_TEXT}`)
     // the read is the compute's: its scope and the row's bindings

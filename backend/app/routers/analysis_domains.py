@@ -41,6 +41,7 @@ from ..services.equivalence_validators import (
     assert_cross_dataset_members_are_paired,
     assert_domain_members_numeric_eligible,
 )
+from ..services.link_partners import links_held_only_by, part_from_partners_left_behind
 from ..services.staleness import (
     grouping_sets,
     mark_metrics_stale,
@@ -225,6 +226,7 @@ async def create_domain(
         assert_cross_dataset_members_are_paired(
             db, [m.member_id for m in data.members],
         )
+        part_from_partners_left_behind(db, project_id, [m.member_id for m in data.members])
 
     # Auto-assign sequence_order = max + 1
     max_order = (
@@ -378,10 +380,13 @@ async def add_members(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Add members to a domain. Skips already-existing members (unique index).
+    """Add members to a domain, in the order sent. Skips already-existing members (unique index).
 
-    Rate-limited 60/min (audit P7) — per-action endpoint, may fan out from
-    multi-select bulk-assign flows. Matches `swap_columns` precedent.
+    All of them or none: *Add…* on Variable Groups sends its whole list in one request, because
+    one request for each variable lost the ones that were refused and stored the rest in the
+    order they arrived (#2129, #2146).
+
+    Rate-limited 60/min (audit P7). Matches `swap_columns` precedent.
     """
     _get_project_or_404(db, project_id, user.id)
     domain = _get_domain_or_404(db, project_id, domain_id)
@@ -397,6 +402,7 @@ async def add_members(
         [m.member_id for m in data.members if m.member_type == "column"],
         existing_member_ids=existing_member_ids,
     )
+    part_from_partners_left_behind(db, project_id, [m.member_id for m in data.members])
 
     # Get current max sequence_order for this domain
     max_order = (
@@ -777,8 +783,8 @@ async def suggest_domains(
              slot is one EquivalenceGroup containing one column from each dataset
              that participates in that slot.
           6. If any column is unpaired in any participating dataset, return
-             unpaired=True (we don't ship partial pairings — the user can either
-             accept the whole cluster as unpaired or dismiss it).
+             unpaired=True (we don't ship partial pairings, and this router refuses a
+             cross-dataset group with one, so the page offers no Accept on it, #2192).
         """
         by_dataset: dict[int, list[DatasetColumn]] = defaultdict(list)
         for c in cols:
@@ -818,6 +824,25 @@ async def suggest_domains(
         if not edges:
             return [], False, None
 
+        # Columns already linked with each other (the group that held them was deleted) are
+        # paired: the text decides only what no link does, or Accept would be refused (#301).
+        group_of: dict[int, int] = {}  # col_id → group_index
+        groups: list[dict[int, DatasetColumn]] = []  # each group: dataset_id → DatasetColumn
+        by_link: dict[int, dict[int, DatasetColumn]] = defaultdict(dict)
+        for c in cols:
+            if c.equivalence_group_id is not None:
+                by_link[c.equivalence_group_id][c.dataset_id] = c
+        for linked in by_link.values():
+            if len(linked) >= 2:
+                group_of.update({c.id: len(groups) for c in linked.values()})
+                groups.append(linked)
+
+        def _settled(col: DatasetColumn, dataset_id: int) -> bool:
+            return col.id in group_of and dataset_id in groups[group_of[col.id]]
+
+        edges = [e for e in edges
+                 if not _settled(e[1], e[2].dataset_id) and not _settled(e[2], e[1].dataset_id)]
+
         # Ambiguity bail: for each column, walk its candidates per OTHER dataset.
         # Within a single other-dataset, if the top two candidates are within
         # PAIRING_AMBIGUITY_TOLERANCE and both above threshold, the cluster
@@ -838,8 +863,6 @@ async def suggest_domains(
         # Greedy maximum-weight matching: build "groups" by walking edges in
         # descending similarity order. Each column joins exactly one group.
         edges.sort(key=lambda e: e[0], reverse=True)
-        group_of: dict[int, int] = {}  # col_id → group_index
-        groups: list[dict[int, DatasetColumn]] = []  # each group: dataset_id → DatasetColumn
         chosen_ratios: list[float] = []
 
         for ratio, a, b in edges:
@@ -884,7 +907,9 @@ async def suggest_domains(
             sorted(g[ds_id].id for ds_id in g)
             for g in groups
         ]
-        avg_ratio = sum(chosen_ratios) / len(chosen_ratios) if chosen_ratios else 0.0
+        if not chosen_ratios:
+            return members_paired, False, "already_linked"
+        avg_ratio = sum(chosen_ratios) / len(chosen_ratios)
         return members_paired, False, f"text_match:{avg_ratio:.2f}"
 
     def _add_suggestion(name: str, cols: list[DatasetColumn], reason: str) -> None:
@@ -1027,11 +1052,14 @@ async def bulk_create_domains(
 
     Validation order matters:
       1. Members in project
-      2. Inline EG columns in project + 1:1 per dataset (#289) + not hijacked (#301)
-      3. Create EGs and assign columns (ORM relationship setter, mirrors
-         create_group's pattern for #289 passive_deletes safety) + flush
+      2. Inline EG columns in project + 1:1 per dataset (#289)
+      3. Part the joining columns from linked ones that stay in no group (#2129), then per
+         inline EG: not hijacked (#301), create it and assign its columns (ORM relationship
+         setter, mirrors create_group's pattern for #289 passive_deletes safety) + flush.
+         Columns already linked with each other, and nobody else, keep the link they have
       4. NOW validate I2 per domain — sees the fresh EG links
       5. Create domains + members + commit
+    A refusal in 3 or 4 rolls back with the session, as in `move_members`.
     """
     _get_project_or_404(db, project_id, user.id)
 
@@ -1056,18 +1084,13 @@ async def bulk_create_domains(
         )
         cols_by_id = {c.id: c for c in eg_cols_loaded}
 
-        # Per-EG validators (#289 unique per dataset + #301 hijack guard)
+        # #289 unique per dataset (the #301 hijack guard runs in Phase 3, once
+        # the leftover links of ungrouped columns are out of the way)
         for d_data in data.domains:
             for eg_data in d_data.equivalence_groups:
-                eg_cols = [cols_by_id[cid] for cid in eg_data.column_ids if cid in cols_by_id]
-                # The columns being inline-paired here cannot already belong to
-                # another EG — Suggest filters its candidates to unassigned
-                # columns, but we re-check defensively (frontend cache may be
-                # stale by the time the user clicks Accept).
-                assert_columns_not_already_linked(
-                    db, eg_cols, current_eg_id_to_ignore=None,
+                _assert_columns_unique_per_dataset(
+                    [cols_by_id[cid] for cid in eg_data.column_ids if cid in cols_by_id]
                 )
-                _assert_columns_unique_per_dataset(eg_cols)
 
         # Enforce: every inline EG column must also appear in the wrapping
         # domain's members list. Otherwise the caller is creating an EG that
@@ -1102,19 +1125,39 @@ async def bulk_create_domains(
     # group may already hold (α items, sibling grouping), as `create_group` does.
     before = grouping_sets(db, project_id) if has_inline_egs else None
     for d_data in data.domains:
+        part_from_partners_left_behind(
+            db, project_id, [m.member_id for m in d_data.members if m.member_type == "column"],
+        )
         # Create inline EGs first so members reference fresh links
         for eg_data in d_data.equivalence_groups:
+            eg_cols = [cols_by_id[cid] for cid in eg_data.column_ids]
+            own_links = links_held_only_by(db, eg_cols)
+            # #301 — a column linked to one OUTSIDE this pair is not taken from it.
+            # Suggest offers ungrouped columns only, but the page's list may be
+            # stale by the time the user clicks Accept.
+            assert_columns_not_already_linked(
+                db,
+                [c for c in eg_cols if c.equivalence_group_id not in own_links],
+                current_eg_id_to_ignore=None,
+            )
+            if {c.equivalence_group_id for c in eg_cols} == own_links and len(own_links) == 1:
+                continue  # a deleted group's pair, suggested again: it is linked already
             eg = EquivalenceGroup(
                 project_id=project_id,
-                label=eg_data.label,
+                # #2131 — the page sends no label, and the column is NOT NULL: named for
+                # the pair's first column, as every other door names a row.
+                label=((eg_data.label or "").strip()
+                       or eg_cols[0].column_text or eg_cols[0].column_code or "Linked variables")[:255],
             )
             db.add(eg)
             db.flush()
             # Assign via ORM relationship setter (mirrors create_group:271-272
             # for #289 passive_deletes safety — see foot-gun).
-            for cid in eg_data.column_ids:
-                col = cols_by_id[cid]
+            for col in eg_cols:
                 col.equivalence_group = eg
+            db.flush()
+            for link_id in own_links:  # emptied just now
+                db.delete(db.get(EquivalenceGroup, link_id))
             log_action(
                 db,
                 action="created",

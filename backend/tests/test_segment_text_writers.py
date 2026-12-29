@@ -44,6 +44,9 @@ ALLOWLIST: dict[str, str] = {
     "services/withdrawal_redaction.py::apply_withdrawal":
         "withdrawal blanks the person's turns AFTER deleting every excerpt on them, so "
         "no quote is left to carry (#1320 owns this path).",
+    "services/windows_text_repair.py::repair_text_documents":
+        "each invisible character becomes exactly one letter (#2104), so every quote's "
+        "offsets still name the same words.",
     "routers/search.py::search_study":
         "NOT A SEGMENT: `response.text` is the search response's text-results field.",
     # Session C (2026-11-12f) moved the table writer out of `_render_node` into `_write_table`,

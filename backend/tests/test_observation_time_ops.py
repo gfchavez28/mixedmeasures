@@ -5,8 +5,7 @@ layers carried to both), the no-adjacency merge (spans gaps, " / " labels,
 (code, coder) dedup, notes stranded-then-restored), the REUSED unmerge_segment
 (with the load-bearing observation resequence — the interleave fixture fails
 under the text op's shift arithmetic alone), the two-id unsplit_clip (tiling
-validation instead of the _find_split_siblings contiguity heuristic, which is
-unsound for time-ordered clips), the consensus-origin carry filter, and the
+validation; the caller names both halves), the consensus-origin carry filter, and the
 symmetric text-op parent guards.
 """
 import asyncio

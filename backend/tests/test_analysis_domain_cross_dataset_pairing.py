@@ -37,7 +37,7 @@ from app.models.user import User
 from app.models.dataset import Dataset, DatasetColumn
 from app.models.equivalence_group import EquivalenceGroup
 from app.models.analysis_domain import AnalysisDomain, AnalysisDomainMember
-from app.models.metric import MetricDefinition
+from app.models.metric import ComputedResult, MetricDefinition
 from app.routers.analysis_domains import (
     create_domain,
     add_members,
@@ -517,14 +517,18 @@ def test_bulk_create_inline_eg_hijack_rejected(bulk_inline_eg_project, db_sessio
 
     db = db_session
     _, user = bulk_inline_eg_project
-    # Pre-link 20001 to a different EG so the inline EG would silently hijack it
+    # Pre-link 20001 to 20102, a member of a group: the inline EG would silently hijack it.
+    # (#2129: a link whose variables are all in no group is the remains of a deleted group,
+    # and joining a new one leaves it — `test_variable_groups_2129.py`.)
     pre_eg = EG(project_id=2000, label="pre-existing")
-    db.add(pre_eg)
+    holder = AnalysisDomain(project_id=2000, name="Holder")
+    db.add_all([pre_eg, holder])
     db.flush()
-    db.query(DatasetColumn).filter(DatasetColumn.id == 20001).update(
+    db.add(AnalysisDomainMember(domain_id=holder.id, member_type="column", member_id=20102))
+    db.query(DatasetColumn).filter(DatasetColumn.id.in_([20001, 20102])).update(
         {"equivalence_group_id": pre_eg.id}, synchronize_session="fetch",
     )
-    db.flush()
+    db.commit()
 
     batch = AnalysisDomainBulkCreate(domains=[
         AnalysisDomainCreate(
@@ -541,9 +545,12 @@ def test_bulk_create_inline_eg_hijack_rejected(bulk_inline_eg_project, db_sessio
     detail = _detail_of(exc_info.value)
     assert detail["error"] == "column_already_linked"
     # Rollback: domain not committed; pre-existing EG intact, no new EG
+    db_session.rollback()
     assert db_session.query(EG).filter(EG.project_id == 2000).count() == 1
-    assert db_session.query(AnalysisDomain).filter(
-        AnalysisDomain.project_id == 2000).count() == 0
+    assert db_session.query(DatasetColumn).filter(
+        DatasetColumn.equivalence_group_id == pre_eg.id).count() == 2
+    assert [d.name for d in db_session.query(AnalysisDomain).filter(
+        AnalysisDomain.project_id == 2000)] == ["Holder"]
 
 
 def test_bulk_create_inline_eg_insufficient_for_i2(bulk_inline_eg_project, db_session):
@@ -1336,8 +1343,8 @@ def test_delete_domain_cascades_to_row_scores_and_computed_results(two_dataset_p
 def test_crosswalk_scale_score_not_deleted_by_auto_cleanup(two_dataset_project_with_eg, db_session):
     """Regression test locking in foot-gun: crosswalk scale-score metrics
     are `origin="human"`, NOT `origin="auto"`, so `metric_cleanup.cleanup_auto_metrics`
-    must not delete them even when last_accessed_at is older than the retention
-    cutoff.
+    must leave their results alone even when last_accessed_at is older than the
+    retention cutoff. (Since #2081 the clean-up deletes no row, only what one stores.)
 
     If a future refactor widens cleanup_auto_metrics to include origin="human"
     or origin_context="crosswalk_auto", this test fires and flags the bug.
@@ -1364,22 +1371,24 @@ def test_crosswalk_scale_score_not_deleted_by_auto_cleanup(two_dataset_project_w
     metric, _ = create_scale_score_metric(db_session, domain)
     db_session.flush()
     metric_id = metric.id
+    results = db_session.query(ComputedResult).filter_by(metric_definition_id=metric_id)
+    assert results.count() == 1, "vacuous: the score holds nothing the clean-up could take"
 
     # Set last_accessed_at to WAY past the retention cutoff
     metric.last_accessed_at = datetime.now(tz.utc).replace(tzinfo=None) - timedelta(days=_RETENTION_DAYS + 10)
     db_session.flush()
 
     # Run cleanup
-    deleted_count = cleanup_auto_metrics(db_session, 900)
+    emptied_count = cleanup_auto_metrics(db_session, 900)
 
-    # The scale score metric must still exist — origin="human" protects it
-    surviving = db_session.query(MetricDefinition).filter(MetricDefinition.id == metric_id).first()
-    assert surviving is not None, (
-        "Crosswalk scale-score metric was deleted by auto-cleanup. This is a "
+    # The scale score must keep its results — origin="human" protects it
+    assert (emptied_count, results.count()) == (0, 1), (
+        "Crosswalk scale-score metric was emptied by auto-cleanup. This is a "
         "foot-gun regression — the metric must be origin='human' (not "
         "'auto') to avoid cleanup. Check create_scale_score_metric's origin "
         "field and/or metric_cleanup.cleanup_auto_metrics's filter."
     )
+    assert db_session.get(MetricDefinition, metric_id).origin == "human"
 
     # Clear throttle after test
     _last_cleanup.clear()

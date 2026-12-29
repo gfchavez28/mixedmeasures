@@ -29,7 +29,6 @@ that one walk and this function acts on it, so the two cannot disagree.
 |---|---|---|
 | `Segment.text` of their own turns | blanked, `word_count` → 0 | their words; the count must move with the text or density silently keeps counting them |
 | a MERGED or SPLIT turn holding their words (#1320) | blanked WHOLE, counted as `combined_turns_blanked` | decision D7: the other speaker loses nothing — their own original turn is kept hidden (`merged_into_id`) and Unmerge brings it back |
-| `Segment.original_speaker_label` | cleared on their turns, and on a combined turn where it is one of their labels or names | a merge copies the FIRST turn's label (`segment_operations.py:330`), a split the original's |
 | a combined speaker ("Maria & Sam") | renamed from the turns' history ("Withdrawn participant 3 & Sam"), or re-pointed to a row already called that; an unreferenced one naming them is deleted | its name is their name, on no participant link |
 | `Excerpt` on any reached turn or response | DELETED | a quote is a POINTER INTO the text — after blanking its offsets address nothing, and a quote of removed words is exactly what a withdrawal is about |
 | a canvas copy of such a quote | rewritten: embed text blanked, its link cleared, in themes AND snapshots; inbox items deleted (`canvas_embed_scrub`) | an embed is a snapshot of the words, not a pointer |
@@ -37,6 +36,7 @@ that one walk and this function acts on it, so the two cannot disagree.
 | a merge result or split child their words passed through that an Unmerge or Unsplit DELETED (#1473 b) | found from the audit trail (`withdrawal_history.deleted_lineage`, each id read as one LIFETIME — SQLite reuses ids): its entries are redacted as below, and a canvas quote across its join is rewritten as above | the row is gone, so no link reaches it; the edit's entry kept their words and the embed's words sat inside neither original turn |
 | `CodeApplication` on any reached TURN | KEPT | the researcher's analysis, not the participant's personal data — and deleting it would silently change every κ/α figure other coders' work feeds |
 | `Note` on their turns, `Memo` on their records | KEPT and REPORTED | researcher-authored prose that may QUOTE the person; a machine cannot judge that, so it is surfaced for human review rather than guessed at |
+| a `Memo` ABOUT them (`entity_type` `participant`, row 63) | DELETED and counted (`memos_deleted`), with its canvas copies, its inbox items and the jotting it came from (`participant_memos.remove_memos_about`, D421) | it is a description of one person, who has asked to be out — as the reason beside a joint display's case that doesn't fit is (D314). Its words were never in the audit trail |
 | `Note` and `CodeApplication` on their ANSWERS | DELETED and counted (`notes_deleted`, `code_applications_deleted`, #1473) | they hang off the answer, which is deleted — a note's only parent is it — so the confirm lists them as removed, not kept |
 | audit `details` of every entry keyed on their record, speakers, reached turns, rows, responses or quotes — a turn's and an answer's only within its OWN lifetime (#1547 D159: `withdrawal_history.history_starts`; an answer's entry naming another column) | every string nulled, `"redacted": "withdrawal"` added, the entry kept (D9) | the trail keeps that something happened; the Excel Audit Trail exported their words. SQLite reuses ids, so an entry from before the row existed is a previous holder's — redacting it took someone else's history, and its words took another participant's orphan quote |
 | an edit's wording in a source deleted BEFORE the withdrawal | already stripped by that delete (#1546 D157, `services/deleted_source_audit.py`) | nothing links a deleted source to the person any more, so the withdrawal could not find it; the delete can |
@@ -112,8 +112,14 @@ from .canvas_embed_scrub import (
     scrub_misfit_cases,
     unplaced_canvas_quotes,
 )
+from .combined_speakers import (
+    JoinedNames, combined_speaker_name, history_speakers, name_parts, name_within_limit,
+    unused_combined_speakers,
+)
 from .deleted_source_audit import column_named_in
 from . import tombstones as tomb
+from .participant_memos import remove_memos_about
+from .participant_scores import mark_participant_scores_stale
 from ..models.project import Project
 from .staleness import mark_metrics_stale
 from .withdrawal_history import deleted_lineage, history_starts, segment_history, wording_in
@@ -203,6 +209,10 @@ class RedactionOutcome:
     #: #1674 D357 — drift stamps whose figures were cleared (every one in the project's joint
     #: displays, sections and snapshot copies together); the report counted them first.
     canvas_drift_stamps_cleared: int = 0
+    #: Row 63 (D421) — memos about them, deleted; and the canvas copies of those memos cleared
+    #: (sections and snapshots). `memos_for_review` stays the memos on their RECORDS, kept.
+    memos_deleted: int = 0
+    canvas_memo_copies_cleared: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -233,110 +243,87 @@ def _next_withdrawn_label(db: Session, project_id: int) -> str:
     return f"{WITHDRAWN_SPEAKER_PREFIX} {max(used, default=0) + 1}"
 
 
-def combined_speaker_name(names: list[str]) -> str:
-    """The name a merge gives a turn spoken by several people.
-
-    ⚠️ The same rule as `segment_operations._build_combined_speaker`, which builds it
-    inline; `test_withdrawal_census.py` pins the two to one answer, so a change to
-    the merge's naming fails there rather than leaving a recomposed name that no
-    later merge would find.
-    """
-    if len(names) == 2:
-        return f"{names[0]} & {names[1]}"
-    return ", ".join(names[:-1]) + f", & {names[-1]}"
-
-
-def _name_parts(name: str) -> list[str]:
-    """`combined_speaker_name` read backwards — best effort, for a name with no
-    turns left to read its history from."""
-    if ", & " in name:
-        head, last = name.rsplit(", & ", 1)
-        return head.split(", ") + [last]
-    if " & " in name:
-        return name.rsplit(" & ", 1)
-    return [name]
-
-
-def _history_speakers(db: Session, turns: list[Segment]) -> list[int] | None:
-    """The speakers a combined speaker was composed of, from a turn's history.
-
-    A merge result's originals (`merged_into_id`), or the originals of a split
-    across several turns (`split_into_id` → the first child, at most two ids
-    below). Unique, in turn order — `_build_combined_speaker`'s order. None when no
-    turn here records two or more speakers.
-    """
-    for turn in turns:
-        originals: list = []
-        if turn.is_merge_result:
-            originals = (
-                db.query(Segment.speaker_id)
-                .filter(Segment.merged_into_id == turn.id)
-                .order_by(Segment.sequence_order).all()
-            )
-        elif turn.is_split_result:
-            for k in range(3):
-                originals = (
-                    db.query(Segment.speaker_id)
-                    .filter(Segment.split_into_id == turn.id - k)
-                    .order_by(Segment.sequence_order).all()
-                )
-                if originals:
-                    break
-        seen: list[int] = []
-        for (sp_id,) in originals:
-            if sp_id is not None and sp_id not in seen:
-                seen.append(sp_id)
-        if len(seen) >= 2:
-            return seen
-    return None
-
-
 def _recompose_combined_speakers(
-    db: Session, project_id: int, combined: list[Segment], her_speaker_ids: set[int],
+    db: Session, project_id: int, combined: list[Segment], names_before: dict[int, str],
     her_names: set[str], new_label: str | None,
 ) -> list[int]:
-    """Rename every combined speaker on a reached turn; return the old rows' ids.
+    """Rename the combined speakers that name them on a reached turn; return the old rows' ids.
 
-    Recomposed from the turns' HISTORY with the components' current names (their
-    speakers are already renamed), so a nested merge ("Maria & Sam" merged with
-    "Kai") is done inner first: speakers are taken in the order of the earliest
-    turn using them, and a merge result is always newer than its originals. A name
-    already in use is a row a later merge would find by name
-    (`_build_combined_speaker`), so the turns are re-pointed to it and the old row
-    deleted; otherwise the row is renamed where it stands (it keeps its colour).
+    `names_before` is each of their own speakers' name as it was (they are already
+    renamed). Recomposed from the turns' HISTORY with the components' current names,
+    so a nested merge ("Maria & Sam" merged with "Kai") is done inner first: speakers
+    are taken in the order of the earliest turn using them, and a merge result is
+    always newer than its originals. A name already in use is a row a later merge
+    would find by name (`_build_combined_speaker`), so the turns are re-pointed to it
+    and the old row deleted; otherwise the row is renamed where it stands (it keeps
+    its colour).
+
+    🔴 The speaker a reached turn WEARS need not be theirs (#2056): it can be set by
+    hand, and renaming it renames every turn that wears it. So one person's own speaker
+    is never recomposed, and a history is believed only by the rule a rename has
+    (`JoinedNames.speakers_of`). Where that decides nothing, the name can still be an
+    old one of theirs, and leaving it is the worse failure: their blanked turns are
+    given to their own renamed speaker, and nobody else's turn is touched.
     """
+    joined = JoinedNames(db, project_id, names_before)
     by_speaker: dict[int, list[Segment]] = {}
     for turn in sorted(combined, key=lambda s: s.id):
-        if turn.speaker_id is None or turn.speaker_id in her_speaker_ids:
+        if turn.speaker_id is None or turn.speaker_id in names_before:
+            continue
+        if len(name_parts(joined.rows[turn.speaker_id].name or "")) < 2:
             continue
         by_speaker.setdefault(turn.speaker_id, []).append(turn)
+    # Every name is read before one is written: an outer speaker's is made of its inner one's.
+    stands_for = {sp_id: joined.speakers_of(joined.rows[sp_id]) for sp_id in by_speaker}
 
     touched: list[int] = []
-    moved: dict[int, int] = {}  # a row re-pointed to its twin → the twin
+    moved: dict[int, int] = {}  # a row its turns no longer wear → the one they wear now
     for sp_id in sorted(by_speaker, key=lambda s: by_speaker[s][0].id):
-        old = db.get(Speaker, sp_id)
-        if old is None:
-            continue
-        components = _history_speakers(db, by_speaker[sp_id])
-        if components is not None:
+        old = joined.rows[sp_id]
+        parts = name_parts(old.name)
+        names: list[str] | None = None
+        if stands_for[sp_id] is not None:
             # Unique by speaker, as `_build_combined_speaker` is.
             names, seen = [], set()
-            for c in components:
+            for c in stands_for[sp_id]:
                 cid = moved.get(c, c)
                 comp = db.get(Speaker, cid)
                 if comp is not None and cid not in seen:
                     seen.add(cid)
                     names.append(comp.name)
-        else:
-            # No history left to read (a speaker set by hand): substitute the parts.
-            parts = _name_parts(old.name or "")
-            if new_label is None or not any(p in her_names for p in parts):
-                continue
+            if len(names) > 1 and name_within_limit(names) is None:
+                names = None  # a name nobody could read: as where nothing decides (#2180)
+        if names is not None:
+            pass
+        elif any(p in her_names for p in parts):
+            # Set by hand, to a name that is partly theirs: substitute their part.
             names = []
             for p in parts:
                 p = new_label if p in her_names else p
                 if p not in names:
                     names.append(p)
+        else:
+            was_joined = {
+                c for t in by_speaker[sp_id] for c in history_speakers(db, [t]) or ()
+            }
+            others = {
+                sp.name for i, sp in joined.rows.items()
+                if i not in was_joined and i not in names_before
+            }
+            if all(p in others for p in parts):
+                continue  # set by hand to people whose words were not joined here
+            theirs = min(was_joined & names_before.keys(), default=min(names_before))
+            for turn in by_speaker[sp_id]:
+                turn.speaker_id = theirs
+            db.flush()
+            moved[sp_id] = theirs
+            if old.participant_id is None and db.query(Segment.id).filter(
+                Segment.speaker_id == sp_id
+            ).first() is None:
+                touched.append(sp_id)
+                db.delete(old)
+                db.flush()
+            continue
         if len(names) < 2:
             continue
         new_name = combined_speaker_name(names)
@@ -351,7 +338,6 @@ def _recompose_combined_speakers(
         touched.append(sp_id)
         if twin is None:
             old.name = new_name
-            old.original_label = None
             db.flush()
         else:
             db.query(Segment).filter(Segment.speaker_id == sp_id).update(
@@ -374,19 +360,10 @@ def _delete_orphan_named_speakers(
     costs nothing; kept, it is their name in the speaker list and the `.mmproject`.
     """
     gone: list[int] = []
-    for sp in (
-        db.query(Speaker)
-        .filter(Speaker.project_id == project_id, Speaker.participant_id.is_(None))
-        .all()
-    ):
-        parts = _name_parts(sp.name or "")
-        if len(parts) < 2 or not any(p in her_names for p in parts):
-            continue
-        # One indexed probe per candidate — never a scan of the project's turns.
-        if db.query(Segment.id).filter(Segment.speaker_id == sp.id).first() is not None:
-            continue
-        gone.append(sp.id)
-        db.delete(sp)
+    for sp in unused_combined_speakers(db, project_id):
+        if any(p in her_names for p in name_parts(sp.name)):
+            gone.append(sp.id)
+            db.delete(sp)
     if gone:
         db.flush()
     return gone
@@ -548,11 +525,11 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
         db.query(Speaker).filter(Speaker.participant_id == participant.id).all()
     )
     speaker_ids = [s.id for s in speakers]
-    # Every spelling that identifies them — read BEFORE anything is renamed.
+    # Every spelling the project has for them — read BEFORE anything is renamed. A name the
+    # researcher typed an ID over is not one: since #2052 nothing keeps it.
     her_names: set[str] = {
         n for n in (
-            participant.identifier, participant.display_name,
-            *(s.name for s in speakers), *(s.original_label for s in speakers),
+            participant.identifier, participant.display_name, *(s.name for s in speakers),
         ) if n
     }
 
@@ -564,10 +541,6 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
         db.query(Segment).filter(Segment.id.in_(turn_ids)).order_by(Segment.id).all()
         if turn_ids else []
     )
-    her_names |= {
-        t.original_speaker_label for t in turns
-        if t.id in own_ids and t.original_speaker_label
-    }
 
     # What an ORPHAN canvas embed is matched against (D8): their turns' words as
     # they stand, and as they stood before an edit (the edit's own audit entry).
@@ -649,10 +622,6 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
         # words in every density and volume figure while the words themselves are
         # gone (#703's unit is whitespace tokens).
         turn.word_count = 0
-        # Their own turn's label is theirs; a combined turn's is the FIRST
-        # original's (merge) or the original's (split) — theirs only sometimes.
-        if turn.id in own_ids or turn.original_speaker_label in her_names:
-            turn.original_speaker_label = None
         if turn.id in own_ids:
             segments_blanked += 1
         else:
@@ -661,17 +630,17 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
 
     # ── The identity: the speaker row survives, renamed ───────────────────
     speaker_label = None
+    names_before = {sp.id: sp.name for sp in speakers}
     for sp in speakers:
         speaker_label = _next_withdrawn_label(db, project_id)
         sp.name = speaker_label
-        sp.original_label = None
         sp.participant_id = None
         db.flush()  # so the next label sees this one
 
     # #1320 — the combined speakers carry their name with no participant link.
     combined_turns = [t for t in turns if t.id not in own_ids]
     renamed_speakers = _recompose_combined_speakers(
-        db, project_id, combined_turns, set(speaker_ids), her_names, speaker_label,
+        db, project_id, combined_turns, names_before, her_names, speaker_label,
     )
     orphan_speakers = _delete_orphan_named_speakers(db, project_id, her_names)
     db.flush()
@@ -831,6 +800,11 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
     misfit = scrub_misfit_cases(db, project_id, participant.id, act=ACT_WITHDRAWAL, copies=copies)
     # #1674 D357 — every drift stamp's figures: its *was* may print their answer.
     drift = clear_drift_stamps(db, project_id, act=ACT_WITHDRAWAL, copies=copies)
+    # Row 63 (D421) — the memos about them, and every copy of those words.
+    memo_uuids, memos_deleted, memo_copies = remove_memos_about(
+        db, project_id, participant.id, replacement_text=BLANKED_SEGMENT_TEXT, copies=copies)
+    for u in memo_uuids:
+        removed.add(tomb.MEMO, u)
 
     # ── The audit trail: strip the words, keep the entries (D9) ───────────
     #
@@ -887,6 +861,8 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
         canvas_quotes_unplaced=canvas.quotes_unplaced,
         canvas_misfit_cases_removed=misfit.cases_removed,
         canvas_drift_stamps_cleared=drift.stamps_cleared,
+        memos_deleted=memos_deleted,
+        canvas_memo_copies_cleared=memo_copies,
     )
 
     project_uuid = db.query(Project.project_uuid).filter(Project.id == project_id).scalar()
@@ -899,5 +875,8 @@ def apply_withdrawal(db: Session, participant: Participant) -> RedactionOutcome:
     # trap the withdrawal REPORT exists to warn about.
     db.flush()
     db.delete(participant)
+    # D408 — their own record has gone, but a turn merged from two speakers was someone
+    # else's material too.
+    mark_participant_scores_stale(db, participant.project_id)
 
     return outcome

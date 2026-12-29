@@ -1,11 +1,15 @@
-"""How a family of p-values is corrected for multiplicity — ONE switch (#1323).
+"""How a family of p-values is corrected for multiplicity — the one module that decides.
+
+Two defaults, one per kind of list: ``DEFAULT_CORRECTION`` for the code-by-group
+comparison (#1323), ``DEFAULT_LIST_CORRECTION`` for a page that runs a list of ordinary
+tests (#1859: the correlation matrix, the group comparison).
 
 The code-by-group comparison runs one test per code, so on a 40-code codebook a
 handful of codes reach p < .05 by chance alone. Which correction applies is a
 METHOD decision, taken on 2026-10-31 with a literature review beside it (the
 1.5.9 pre-implementation review, D1) — so the choice lives in exactly one
-constant, ``DEFAULT_CORRECTION``, and every consumer reads the method the result
-STATES (``basis.correction`` on the wire) rather than assuming one.
+constant and every consumer reads the method the result STATES
+(``basis.correction`` on the wire) rather than assuming one.
 
 **Why discrete Holm, not plain Holm (D1).** Fisher's and Freeman–Halton's p-values
 take only a few values for small groups: at 6 v 6 the smallest attainable two-sided
@@ -58,7 +62,13 @@ CORRECTION_NONE = "none"
 #: arithmetic defects — see the module docstring).
 CORRECTION_DISCRETE_HOLM = "discrete_holm"
 
-CORRECTIONS = frozenset({CORRECTION_HOLM, CORRECTION_BH, CORRECTION_NONE, CORRECTION_DISCRETE_HOLM})
+#: Bonferroni: every p times the size of the family. Kept for what was SAVED with it
+#: (the correlation matrix's tick box, until 2026-12-16): Holm gives the same guarantee
+#: and never a larger p, so no page offers Bonferroni for a new analysis.
+CORRECTION_BONFERRONI = "bonferroni"
+
+CORRECTIONS = frozenset({CORRECTION_HOLM, CORRECTION_BH, CORRECTION_NONE, CORRECTION_DISCRETE_HOLM,
+                         CORRECTION_BONFERRONI})
 
 #: 🔴 THE contestable choice (#1323, D1, decided 2026-10-31: discrete Holm — plain Holm
 #: was accepted first and could never star a code at the group sizes this app's users
@@ -66,6 +76,40 @@ CORRECTIONS = frozenset({CORRECTION_HOLM, CORRECTION_BH, CORRECTION_NONE, CORREC
 #: CSV and the Canvas — and nothing else needs to change, because each of them reads
 #: ``basis.correction``.
 DEFAULT_CORRECTION = CORRECTION_DISCRETE_HOLM
+
+#: What a page that runs a LIST of ordinary (continuous) tests may be asked for: the
+#: correlation matrix, one test per pair, and the group comparison, one per variable
+#: (D413, 2026-12-16). 🔴 **R's practice is the rule**
+#: (the developer's anchor; `formals()` read on R 4.3.3): a function that runs a SET of
+#: tests corrects with Holm by default (`pairwise.t.test`, `p.adjust`), one that runs a
+#: single test has no such option. *None* is a stated choice, never an absence; discrete
+#: Holm is not here, because it needs each test's attainable p-values.
+LIST_CORRECTIONS = (CORRECTION_HOLM, CORRECTION_NONE, CORRECTION_BONFERRONI)
+DEFAULT_LIST_CORRECTION = CORRECTION_HOLM
+#: The group comparison's share of them. The Bonferroni box shown on that view until 1.8.0
+#: only ever acted on correlations, so no saved comparison means it and none may ask for it.
+COMPARISON_CORRECTIONS = (CORRECTION_HOLM, CORRECTION_NONE)
+
+
+def saved_comparison_correction(config: dict) -> str:
+    """The correction a SAVED group comparison means: ``correction`` when it is one of
+    ``COMPARISON_CORRECTIONS``, else the default. ⚠️ Not ``saved_list_correction``: a
+    stray ``bonferroni`` on a comparison (a chart saved while every tab wrote every key,
+    #1315) is the correlation view's setting."""
+    word = config.get("correction")
+    return word if isinstance(word, str) and word in COMPARISON_CORRECTIONS else DEFAULT_LIST_CORRECTION
+
+
+def saved_list_correction(config: dict) -> str:
+    """The correction a SAVED correlation means. ``correction`` is the word; ``bonferroni: true``
+    is how a chart saved Bonferroni, and still does. Anything else — including a word a
+    later version wrote — is the default, which the output then names.
+
+    Mirrored by `frontend/src/lib/list-correction.ts::readListCorrection`."""
+    word = config.get("correction")
+    if isinstance(word, str) and word in LIST_CORRECTIONS:
+        return word
+    return CORRECTION_BONFERRONI if config.get("bonferroni") else DEFAULT_LIST_CORRECTION
 
 
 def _floor(support: Sequence[float] | None, t: float) -> float:
@@ -94,6 +138,7 @@ def adjust_p_values(
     ``p_(i) * m / rank``, running MINIMUM, capped at 1. Discrete Holm: as Holm, with
     each remaining test contributing ``F_j(p_(i))`` instead of ``p_(i)``;
     ``supports[k]`` is test k's sorted attainable p-values (``None`` = continuous).
+    Bonferroni: ``p * m``, capped at 1.
 
     Raises ``ValueError`` on an unknown method — fail closed, never a silent
     "none" (the stated basis would then claim a correction nobody applied).
@@ -108,6 +153,10 @@ def adjust_p_values(
     if method == CORRECTION_NONE:
         for i in idx:
             out[i] = float(p_values[i])
+        return out
+    if method == CORRECTION_BONFERRONI:
+        for i in idx:
+            out[i] = min(1.0, float(p_values[i]) * m)
         return out
     order = sorted(idx, key=lambda i: p_values[i])
     if method in (CORRECTION_HOLM, CORRECTION_DISCRETE_HOLM):

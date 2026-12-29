@@ -3,7 +3,6 @@
 import base64
 import binascii
 import json
-import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -69,7 +68,9 @@ from ..services.canvas import (
 from ..services.canvas_embed_scrub import (
     CanvasScrubError, clear_record_drift_stamps, holds_canvas_quotes,
 )
-from ..services.canvas_export import ChartTable, DisplayAppendix, DisplayTable, export_canvas_docx
+from ..services.canvas_export import (
+    ChartTable, DisplayAppendix, DisplayTable, canvas_image_path, export_canvas_docx,
+)
 from ..services.audit import log_action
 from ..config import get_media_dir
 from .helpers import _get_project_or_404, sanitize_content_disposition
@@ -931,7 +932,11 @@ def _decode_chart_tables(raw: dict[str, Any]) -> dict[int, ChartTable]:
     #1899 — a ``caption`` is validated the same way (absent = none, a non-string drops the
     entry) and, unlike the note, is printed under the chart's IMAGE as well as its table: it says
     what the image no longer does (a blind Timeline's scope). One over the note's limit is
-    dropped, never cut; a table too large for Word keeps its caption."""
+    dropped, never cut; a table too large for Word keeps its caption.
+
+    Row 62 (3c-2) — an entry with a ``message`` has no table: it is why there is no chart, the
+    sentence the Markdown and HTML exports print in its place. Only a non-empty string within the
+    note's limit; anything else is judged as a table, and dropped as one."""
     out: dict[int, ChartTable] = {}
     total = 0
     for key, value in list(raw.items())[:_MAX_CHART_COUNT]:
@@ -943,6 +948,10 @@ def _decode_chart_tables(raw: dict[str, Any]) -> dict[int, ChartTable]:
             continue
         headers, rows, note = value.get("headers"), value.get("rows"), value.get("note", "")
         caption = value.get("caption", "")
+        message = value.get("message")
+        if isinstance(message, str) and message and len(message) <= _MAX_TABLE_NOTE_CHARS:
+            out[material_id] = ChartTable(headers=[], rows=[], message=message)
+            continue
         if (
             not isinstance(headers, list) or not headers or not isinstance(rows, list)
             or not isinstance(note, str) or not isinstance(caption, str)
@@ -1120,7 +1129,6 @@ async def export_canvas_docx_endpoint(
 
 # ── Canvas Images ─────────────────────────────────────────────────────────────
 
-IMAGE_SAFE_PATTERN = re.compile(r'^[a-zA-Z0-9_-]+\.[a-z]+$')
 MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 MB
 
 IMAGE_MIME_MAP = {
@@ -1190,10 +1198,9 @@ async def serve_canvas_image(
 ):
     _get_project_or_404(db, project_id, user.id)
 
-    if not IMAGE_SAFE_PATTERN.match(image_id):
+    path = canvas_image_path(project_id, image_id)
+    if path is None:
         raise HTTPException(status_code=400, detail="Invalid image ID")
-
-    path = get_media_dir() / str(project_id) / "canvas" / image_id
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Image not found")
 

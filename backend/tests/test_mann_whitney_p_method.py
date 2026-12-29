@@ -61,10 +61,10 @@ class TestTheRule:
         t = _mw(x, y)
         assert t["p_method"] == P_METHOD_NORMAL_APPROXIMATION
         assert t["p"] == pytest.approx(
-            round(float(mannwhitneyu(x, y, method="asymptotic").pvalue), 6))
+            float(mannwhitneyu(x, y, method="asymptotic").pvalue))
         # scipy's exact would have IGNORED the tie — the trap the rule exists for.
         assert t["p"] != pytest.approx(
-            round(float(mannwhitneyu(x, y, method="exact").pvalue), 6))
+            float(mannwhitneyu(x, y, method="exact").pvalue))
 
     def test_a_tie_within_one_group_counts_too(self):
         assert mann_whitney_p_method([1, 1, 2], [3, 4, 5]) == P_METHOD_NORMAL_APPROXIMATION

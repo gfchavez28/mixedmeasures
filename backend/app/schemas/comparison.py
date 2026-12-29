@@ -2,6 +2,12 @@
 
 from pydantic import BaseModel, Field
 
+from .common import RecordsLeftOut
+from ..services.multiplicity import COMPARISON_CORRECTIONS, DEFAULT_LIST_CORRECTION
+
+#: Checked at the door, so an unknown word is a 422 and never a silent "no correction".
+COMPARISON_CORRECTION_PATTERN = f"^({'|'.join(COMPARISON_CORRECTIONS)})$"
+
 
 # ── Request schemas ────────────────────────────────────────────────────────────
 
@@ -15,6 +21,8 @@ class GroupComparisonRequest(BaseModel):
     include_effect_size_ci: bool = True
     exclude_groups: list[str] = Field(default_factory=list)
     nonparametric: bool = False
+    #: How the p-values allow for the number of variables tested (#1859, D413).
+    correction: str = Field(default=DEFAULT_LIST_CORRECTION, pattern=COMPARISON_CORRECTION_PATTERN)
     #: #525b — OPT-IN, unlike every other diagnostic in this payload. The box
     #: summary and the normality check are ~10 numbers per group; a QQ plot is
     #: O(n) points, so it is built only for the panel that draws it.
@@ -138,7 +146,11 @@ class TestResult(BaseModel):
     #: Absent for Mann–Whitney's U, which has none (#1735).
     df: float | None = None
     df2: float | None = None
+    #: The p of this variable's own test. Never corrected, whatever `correction` says.
     p: float
+    #: The p after `correction` over the comparison's family: what a star reads (#1859).
+    #: Equal to `p` with no correction, and for a family of one.
+    p_adjusted: float
     effect_size: float
     effect_size_type: str
     #: #1782 (F-10) — how the effect size was computed where its type alone does not say:
@@ -185,10 +197,13 @@ class ComparisonRow(BaseModel):
 
 class GroupComparisonResponse(BaseModel):
     groups: list[str]
+    #: The grouping's name; two groupings at once as the pair, "School × Teacher_ID" (#2041).
     group_column_label: str
     rows: list[ComparisonRow]
-    bonferroni_warning: bool = False
-    bonferroni_threshold: float | None = None
+    #: The stated basis of `p_adjusted` (#1859): the correction applied, and how many
+    #: variables were TESTED, which is the family. A row whose test did not run is not in it.
+    correction: str
+    family_size: int
     #: Why `rows` is empty — one of `services/undefined_stats.py`'s
     #: `UNAVAILABLE_REASONS`; `None` when rows were produced.
     #:
@@ -204,6 +219,35 @@ class GroupComparisonResponse(BaseModel):
     #: OUT OF DATE (a member's cells moved since they were computed). Read, never
     #: recomputed, here; the client names them beside the recompute action.
     stale_domain_ids: list[int] = []
+    #: Row 62 (3a) — ``None`` unless a grouping variable is read through participants.
+    left_out: RecordsLeftOut | None = None
     #: #1615 — how many of the variables asked for were left out because the viewer
     #: is blind and each is a participant rating score (or computed from one).
     withheld_rating_variables: int = 0
+    #: #2036 — a variable or grouping it READ is in the participant table, which is marked
+    #: out of date (`participant_table_freshness`). True is a claim; False is none.
+    participant_table_out_of_date: bool = False
+
+
+class ComparableGroup(BaseModel):
+    name: str
+    records: int
+
+
+class ComparableDataset(BaseModel):
+    """One dataset's scores, and the groups a variable would put its records in."""
+    dataset_id: int
+    score_ids: list[int]
+    #: `services/comparable_scores.py::REASONS`, or None when its scores can be compared.
+    reason: str | None = None
+    #: The first few, in order; `group_count` says how many there are.
+    groups: list[ComparableGroup] = []
+    group_count: int = 0
+    #: The groups of one record, where they leave fewer than two a t-test can use.
+    single: list[str] = []
+
+
+class ComparableDatasetsResponse(BaseModel):
+    #: The grouping variable is hidden from a blind viewer, and nothing was counted.
+    withheld: bool = False
+    datasets: list[ComparableDataset] = []

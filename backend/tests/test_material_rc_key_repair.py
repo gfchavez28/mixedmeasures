@@ -222,7 +222,9 @@ def _assert_repaired(db, pid, *, snapshot: bool) -> None:
         # Prose, and every other attr on the node, untouched.
         assert doc["content"][0] == PROSE_BEFORE and doc["content"][-1] == PROSE_AFTER
         node = next(n for n in doc["content"] if n.get("attrs", {}).get("title") == "desc_cmp")
-        assert node["attrs"]["figureHash"] == "abc123"
+        # …the figure baseline included — except through the import door (the one without a
+        # snapshot), whose id remap has already removed it (#2068).
+        assert node["attrs"].get("figureHash") == ("abc123" if snapshot else None)
 
 
 def _assert_untouched(db, built) -> None:
@@ -418,7 +420,7 @@ class TestItNeverRaises:
 
         def boom(*_a, **_k):
             raise RuntimeError("planted")
-        monkeypatch.setattr(material_config, "_run_rc_repair", boom)
+        monkeypatch.setattr(material_config, "_run_repair", boom)
         report = normalise_rc_keys(db_session, scope=RcRepairScope.everything())
         assert report.failures == 1 and not report.changed
 

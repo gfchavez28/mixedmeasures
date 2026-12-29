@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/context-menu'
 import { cn, getCodeColor } from '@/lib/utils'
 import { isCodeAppliedByActiveCoder } from '@/lib/coding-progress'
+import { keyboardToOpenScale } from '@/lib/rating-strip-focus'
 import { ROW_MENU } from '@/lib/row-menu-vocabulary'
 import type { Code, TextCodingResponse } from '@/lib/api'
 import type { FloatingCoords } from '@/lib/floating-utils'
@@ -52,7 +53,7 @@ export default function TextCodingContextMenu({
   const recordLabel = comment.row_identifier || comment.participant_name || `R${comment.dataset_row_id}`
 
   return (
-    <ContextMenuContent>
+    <ContextMenuContent onCloseAutoFocus={keyboardToOpenScale}>
       {/* ── Primary coding actions ── (#1904: the shared verbs are `lib/row-menu-vocabulary.ts`'s, in its order) */}
       {onContextCodeApply && (
         <ContextMenuSub>

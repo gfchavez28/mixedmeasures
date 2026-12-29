@@ -34,7 +34,12 @@ from ..schemas.participant import (
     LinkDatasetRowRequest,
     UnlinkDatasetRowRequest,
     WithdrawalReportResponse,
+    ParticipantCodesResponse,
+    ParticipantCodeCountsResponse,
 )
+from ..services.code_analysis import comparison_grouping_columns
+from ..services.participant_codes import ROLE, codes_by_group, person_codes
+from ..services.participant_table_freshness import reads_out_of_date_table
 from ..services.tombstones import reinstate_if_withdrawn, withdrawn_identifier_refusal
 from ..services.withdrawal_report import build_withdrawal_report, copies_elsewhere
 from ..services.withdrawal_redaction import apply_withdrawal
@@ -55,11 +60,15 @@ from ..services.backup import (
 from ..config import get_documents_dir, get_media_dir, get_backup_dir, get_settings
 from ..auth import get_current_user
 from ..services.audit import log_action
+from ..services.combined_speakers import rename_combined_speakers
+from ..services.participant_memos import keep_memos_of_deleted_person
 from ..services.participant_scores import mark_participant_scores_stale
+from ..services.staleness import mark_person_grouped_metrics_stale
 from ..services.participant_dataset import (
     ACTION_LINK_PARTICIPANTS,
     managed_dataset_refusal,
     managed_kind_refusal,
+    relabel_participant,
 )
 
 logger = logging.getLogger(__name__)
@@ -465,6 +474,7 @@ async def create_participant(
     db.add(participant)
     db.flush()
     reinstated = reinstate_if_withdrawn(db, project_id, participant)
+    mark_participant_scores_stale(db, project_id)  # D408 — the table has no record of them yet
 
     log_action(
         db,
@@ -473,8 +483,8 @@ async def create_participant(
         entity_id=participant.id,
         user_id=user.id,
         project_id=project_id,
-        details={"identifier": participant.identifier,
-                 **({"reinstated_withdrawn_identifier": True} if reinstated else {})},
+        # No name: one written here outlives an ID typed over it (#2091). `entity_id` says who.
+        details={"reinstated_withdrawn_identifier": True} if reinstated else None,
     )
     db.commit()
     db.refresh(participant)
@@ -501,6 +511,49 @@ async def get_participant(
         raise HTTPException(status_code=404, detail="Participant not found")
 
     return _participant_to_detail(participant, db, parse_int_list(coder_ids))
+
+
+@router.get(
+    "/api/projects/{project_id}/participants/{participant_id}/codes",
+    response_model=ParticipantCodesResponse,
+)
+def get_participant_codes(  # def, not async: MUST_BE_SYNC
+    project_id: int,
+    participant_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    # The viewer's id, sent only while colleagues' coding is hidden. Bare default, LAST.
+    coder_ids: str | None = None,
+):
+    """The codes on this person's words (row 63, D420)."""
+    _get_project_or_404(db, project_id, user.id)
+    if not db.query(Participant.id).filter(
+        Participant.id == participant_id, Participant.project_id == project_id,
+    ).first():
+        raise HTTPException(status_code=404, detail="Participant not found")
+    return person_codes(db, project_id, participant_id, coder_ids=parse_int_list(coder_ids))
+
+
+@router.get(
+    "/api/projects/{project_id}/participant-code-counts",
+    response_model=ParticipantCodeCountsResponse,
+)
+def get_participant_code_counts(  # def, not async: MUST_BE_SYNC
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    # As above. Bare default, LAST.
+    coder_ids: str | None = None,
+):
+    """How many people each code was applied to: everyone, and each role. Asked once for the
+    whole page, never per person (`services/participant_codes.py`)."""
+    _get_project_or_404(db, project_id, user.id)
+    return {
+        **codes_by_group(db, project_id, coder_ids=parse_int_list(coder_ids)),
+        "participant_table_out_of_date": reads_out_of_date_table(
+            db, project_id,
+            column_ids=[c.id for c in comparison_grouping_columns(db, project_id, ROLE, None)]),
+    }
 
 
 @router.patch(
@@ -558,6 +611,14 @@ async def update_participant(
     # Track if role is being manually changed (clear auto-fill provenance)
     role_changed = "role" in update_data and update_data["role"] != participant.role
 
+    # #2091 — the audit entry says WHICH fields changed, and the role's new value. Never what a
+    # name became: it would stay there after an ID is typed over it. The page sends every field
+    # each time, so what was sent says nothing; what differs does.
+    audit: dict = {"changed": sorted(
+        f for f, value in update_data.items() if value != getattr(participant, f))}
+    if role_changed:
+        audit["role"] = update_data["role"]
+
     for field, value in update_data.items():
         setattr(participant, field, value)
 
@@ -565,7 +626,7 @@ async def update_participant(
         participant.role_auto_filled_from = None
 
     if renamed and reinstate_if_withdrawn(db, participant.project_id, participant):
-        update_data["reinstated_withdrawn_identifier"] = True  # the audit row says so
+        audit["reinstated_withdrawn_identifier"] = True
 
     # Propagate name changes to linked speakers
     if "display_name" in update_data or "identifier" in update_data:
@@ -575,8 +636,19 @@ async def update_participant(
             .filter(Speaker.participant_id == participant.id)
             .all()
         )
+        names_before = {speaker.id: speaker.name for speaker in linked_speakers}
         for speaker in linked_speakers:
             speaker.name = new_speaker_name
+        # #1376 — "Maria & Sam" is a speaker of its own, linked to nobody. The audit entry
+        # says how many moved, never the name that was replaced.
+        combined = rename_combined_speakers(db, participant.project_id, names_before)
+        if combined:
+            audit["combined_speakers_renamed"] = combined
+
+    # #2055 — and their record in the participant table, which used to keep the old ID until
+    # somebody refreshed the table.
+    if renamed and relabel_participant(db, participant):
+        audit["participant_table_relabelled"] = True
 
     log_action(
         db,
@@ -585,7 +657,7 @@ async def update_participant(
         entity_id=participant.id,
         user_id=user.id,
         project_id=participant.project_id,
-        details=update_data,
+        details=audit,
     )
     db.commit()
     db.refresh(participant)
@@ -678,6 +750,7 @@ async def link_dataset_row(
     # trigger, which is why the freshness marker is a pair and the timestamp is
     # the half that can be trusted.
     mark_participant_scores_stale(db, project_id)
+    mark_person_grouped_metrics_stale(db, project_id, [row.dataset_id])
 
     log_action(
         db,
@@ -747,6 +820,7 @@ async def unlink_dataset_row(
     # trigger, which is why the freshness marker is a pair and the timestamp is
     # the half that can be trusted.
     mark_participant_scores_stale(db, project_id)
+    mark_person_grouped_metrics_stale(db, project_id, [row.dataset_id])
 
     log_action(
         db,
@@ -855,6 +929,9 @@ def delete_participant(  # def, not async: the misfit scrub walks the project's 
             detail=f"Could not delete this participant, so nothing was changed. {exc}",
         )
 
+    # Row 63 (D421): this act keeps their data, so it keeps the memos about them too.
+    memos_kept = keep_memos_of_deleted_person(db, participant)
+
     log_action(
         db,
         action="deleted",
@@ -862,9 +939,16 @@ def delete_participant(  # def, not async: the misfit scrub walks the project's 
         entity_id=participant.id,
         user_id=user.id,
         project_id=project_id,
-        details={"identifier": participant_identifier},
+        details={"identifier": participant_identifier,
+                 **({"memos_moved_to_project": memos_kept} if memos_kept else {})},
     )
+    # Their records stay in their surveys, linked to nobody (SET NULL): read before they are.
+    surveyed_in = [d for (d,) in db.query(DatasetRowModel.dataset_id)
+                   .filter(DatasetRowModel.participant_id == participant.id).distinct()]
     db.delete(participant)
+    # D408 — their record stays in the participant table, belonging to nobody, until a refresh.
+    mark_participant_scores_stale(db, project_id)
+    mark_person_grouped_metrics_stale(db, project_id, surveyed_in)
     db.commit()
 
     return {"status": "ok", "deleted_id": participant_id}

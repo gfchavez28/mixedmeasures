@@ -6,8 +6,8 @@ same way, while R ordered `tt_frame` / `aov_frame` by the factor's own levels �
 scale's order for an ordinal grouping. Measured on the scratch probe that found it: app
 t = −6.7389 (High − Low), script t = +6.7389 (Low − High).
 
-Both frames now pass `order =` (the grouping column's values through
-`_effective_group_values`). Every fixture is an ORDINAL grouping declared Low < (Medium <)
+Both frames now pass `order =` (the groups the app makes of the metric,
+`_groups_in_the_app`). Every fixture is an ORDINAL grouping declared Low < (Medium <)
 High, which the app orders High, Low (, Medium) — the script's own factor order is
 asserted to DISAGREE (the discrimination half). The script is sourced in real R
 (`MM_REQUIRE_R=1` in CI); what it PRINTS is compared with the app's saved result.

@@ -15,7 +15,7 @@
  * linked" is too wide).
  */
 import { describe, it, expect } from 'vitest'
-import { analysedDatasetIds, groupingScopeBlock } from './grouping-scope'
+import { analysedDatasetIds, groupingScopeBlock, type PeopleScope } from './grouping-scope'
 
 // Dataset 1 holds Score + Site; dataset 2 holds Band. A variable group spans
 // both (q1a in 1, q1b in 2) — the shape the crosswalk builds.
@@ -48,27 +48,55 @@ describe('analysedDatasetIds', () => {
   })
 })
 
+/** No participant table in the project: the rule as #827 left it. */
+const NOBODY: PeopleScope = { datasetId: null, linkedDatasetIds: new Set([1, 2]) }
+
 describe('groupingScopeBlock', () => {
   it('blocks a grouping column whose dataset the analysis does not touch', () => {
     const analysed = analysedDatasetIds({ columnIds: [11], domainIds: [] }, COLUMNS)
-    expect(groupingScopeBlock(2, analysed)).toBe('other_dataset')
+    expect(groupingScopeBlock(2, analysed, NOBODY)).toBe('other_dataset')
   })
 
   it('allows one in the same dataset', () => {
     const analysed = analysedDatasetIds({ columnIds: [11], domainIds: [] }, COLUMNS)
-    expect(groupingScopeBlock(1, analysed)).toBeNull()
+    expect(groupingScopeBlock(1, analysed, NOBODY)).toBeNull()
   })
 
   it('allows EITHER dataset of a cross-dataset variable group', () => {
     const analysed = analysedDatasetIds({ columnIds: [], domainIds: [90] }, COLUMNS)
-    expect(groupingScopeBlock(1, analysed)).toBeNull()
-    expect(groupingScopeBlock(2, analysed)).toBeNull()
+    expect(groupingScopeBlock(1, analysed, NOBODY)).toBeNull()
+    expect(groupingScopeBlock(2, analysed, NOBODY)).toBeNull()
   })
 
   it('blocks nothing before a variable is chosen', () => {
     // Gating an empty selection would disable the whole list on arrival, which
     // teaches the researcher the feature does not work at all.
     const analysed = analysedDatasetIds({ columnIds: [], domainIds: [] }, COLUMNS)
-    expect(groupingScopeBlock(2, analysed)).toBeNull()
+    expect(groupingScopeBlock(2, analysed, NOBODY)).toBeNull()
+  })
+})
+
+describe('groupingScopeBlock — the participant table (row 62)', () => {
+  const PEOPLE = 9
+  const linked = (...ids: number[]): PeopleScope => ({ datasetId: PEOPLE, linkedDatasetIds: new Set(ids) })
+
+  it('groups a survey whose records are linked to participants', () => {
+    expect(groupingScopeBlock(PEOPLE, new Set([1]), linked(1))).toBeNull()
+  })
+
+  it('is blocked, with its own reason, where none is', () => {
+    expect(groupingScopeBlock(PEOPLE, new Set([1]), linked(2))).toBe('no_linked_records')
+  })
+
+  it('needs ONE analysed dataset with a linked record, not all of them', () => {
+    expect(groupingScopeBlock(PEOPLE, new Set([1, 2]), linked(2))).toBeNull()
+  })
+
+  it('always groups its own records', () => {
+    expect(groupingScopeBlock(PEOPLE, new Set([PEOPLE]), linked())).toBeNull()
+  })
+
+  it('does not open any other dataset to a linked one', () => {
+    expect(groupingScopeBlock(2, new Set([1]), linked(1, 2))).toBe('other_dataset')
   })
 })

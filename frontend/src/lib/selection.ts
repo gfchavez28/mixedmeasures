@@ -152,3 +152,11 @@ export const SELECTED_TABLE_CELL =
   'shadow-[inset_0_0_0_2px_hsl(var(--mm-blue-fill)),inset_0_0_0_3px_hsl(var(--mm-surface))]'
 export const FOCUS_RING_TABLE_CELL =
   'focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_hsl(var(--mm-green-fill)),inset_0_0_0_3px_hsl(var(--mm-surface))]'
+
+/**
+ * A cell the search found (#1627, D440). Not a selection: amber, the grid's "look here" (#834). OPAQUE,
+ * because the record and participant cells are sticky and a tint would show the cells sliding under
+ * them, and `!important`, because a recoded cell carries its gradient as an inline style.
+ */
+export const FOUND_TABLE_CELL =
+  'bg-amber-200! text-amber-950! dark:bg-amber-900! dark:text-amber-50!'

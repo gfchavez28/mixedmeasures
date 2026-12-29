@@ -117,6 +117,23 @@ describe('the dataset import wizard (#985)', () => {
     expect(screen.queryByText(/more values than there are column headings/)).toBeNull()
   })
 
+  it('says once, for all the files, which were read as Windows text (#1233)', async () => {
+    const none = { count: 0, header_width: 3, examples: [] }
+    api.preview
+      .mockResolvedValueOnce({ ...preview(none), words_to_check: ['café'] })
+      .mockResolvedValueOnce({ ...preview(none), words_to_check: [] })
+    const { container } = renderAt('/projects/1/datasets/import', '/projects/:projectId/datasets/import', <DatasetImport />)
+    const files = [csv('first.csv'), csv('second.csv')]
+    fireEvent.change(container.querySelector('#dataset-file-input')!, { target: { files } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('note')).toHaveTextContent('“first.csv” was read as Windows text. Check these words: café')
+    // Outside each file's panel: a closed one would hide it.
+    expect(screen.getByRole('note').compareDocumentPosition(screen.getByRole('button', { name: /^first\.csv/ })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    // The third is the worksheet: an encoding left in its place would be read as one.
+    expect(api.preview.mock.calls).toEqual(files.map(f => [1, f, undefined]))
+  })
+
   it('states each file’s status in words when several are imported', async () => {
     api.preview
       .mockResolvedValueOnce(preview({ count: 0, header_width: 3, examples: [] }))

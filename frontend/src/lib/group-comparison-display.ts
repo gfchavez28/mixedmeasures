@@ -19,8 +19,10 @@
  * never a symbol it may not be. ANOVA's ω² is the deliberate override (statistics.md §3:
  * the UI displays ω², the primary field is η²).
  */
-import type { ComparisonRow, GroupStat, TestResult } from '@/lib/api'
+import type { ComparisonRow, GroupComparisonResponse, GroupStat, TestResult } from '@/lib/api'
 import { formatP } from '@/lib/chart-data'
+import { correctionName } from '@/lib/comparison-basis'
+import { starredP, variablesMethodNote, type ListBasis, type ListCell, type NotePart } from '@/lib/list-correction'
 import { NO_VALUE, formatStat } from '@/lib/stat-format'
 import { pMethodShort } from '@/lib/p-method'
 
@@ -165,6 +167,36 @@ export function testStatisticText(test: TestResult): string {
 export function pCellText(test: TestResult): string {
   const method = pMethodShort(test.p_method)
   return `${formatP(test.p)}${method ? ` (${method})` : ''}`
+}
+
+/**
+ * #1859 — the adjusted p, in a column of its own beside the variable's own p, wherever the
+ * list was corrected (`list-correction.ts::isAdjusted`): .028 with no star beside it reads
+ * as a mistake unless the number the star DID read is there too. A dash for a payload
+ * without one.
+ */
+export function adjustedPCellText(test: TestResult): string {
+  const p = starredP(test)
+  return p == null ? NO_VALUE : formatP(p)
+}
+
+/** The file's heading for that column: it names the method, as the code comparison's does. */
+export function adjustedPHeader(basis: ListBasis): string {
+  return `p adjusted (${correctionName(basis.correction)})`
+}
+
+/**
+ * The sentences under a comparison (`list-correction.ts::variablesMethodNote`), from the
+ * payload. The interval is named by the effect size that carries one, as the server sent it.
+ * A file's table prints no star, so it asks for `column`.
+ */
+export function comparisonListNote(
+  data: Pick<GroupComparisonResponse, 'correction' | 'family_size' | 'rows'>, part?: NotePart, cell?: ListCell,
+): string | null {
+  const withInterval = data.rows
+    .map(r => (r.test ? displayedEffect(r.test) : null))
+    .find(es => es?.ciLower != null && es.ciUpper != null)
+  return variablesMethodNote(data, data.rows.length, withInterval?.symbol ?? null, part, cell)
 }
 
 /** Each group's columns: n and the median under a rank test, else n, mean and SD. */

@@ -11,7 +11,9 @@ from ..models.segment import Segment
 from ..models.code import Code
 from ..models.code_application import CodeApplication
 from ..models.note import Note
-from ..models.memo import Memo
+from ..models.memo import PARTICIPANT_MEMO, Memo
+from ..services.note_passage import NotePassages
+from ..services.participant_memos import subject_names
 from ..models.code_category import CodeCategory
 from ..models.materials import Material
 from ..models.excerpt import Excerpt, segment_has_any_quote_filter
@@ -40,11 +42,23 @@ from ..schemas.search import (
     TextSearchResults,
     CanvasSearchResult,
     CanvasSearchResults,
+    ParticipantSearchResult,
+    ParticipantSearchResults,
+    DatasetSearchResult,
+    DatasetSearchResults,
+    VariableSearchResult,
+    VariableSearchResults,
 )
 from ..models.dataset import Dataset, DatasetColumn, DatasetRow, DatasetValue
 from ..models.canvas import Canvas, CanvasTheme
 from .helpers import _get_project_or_404, TEXT_TYPES
 from ..auth import get_current_user
+from ..services.name_search import (
+    NAME_RESULTS_SHOWN,
+    find_datasets,
+    find_participants,
+    find_variables,
+)
 from ..services.text_search import text_contains
 
 router = APIRouter(tags=["search"])
@@ -64,8 +78,10 @@ async def search_study(
     """
     Search across multiple entity types within a project.
 
-    Searches: segments (text), codes (name, description), conversations (name, subject_id, summary),
-    notes (content), memos (title, content).
+    Searches: segments (text), codes (name, description), conversations (name, subject_id),
+    documents and observations (name), notes (content), memos (title, content), text (survey
+    answers), canvases, and by what they are called: participants, datasets, variables
+    (`services/name_search.py`).
 
     Returns top `limit` results per type, with total counts for "show all" expansion.
     Use `full_type` to get all results for a single type.
@@ -75,7 +91,10 @@ async def search_study(
 
     # Parse requested types
     requested_types = set(t.strip().lower() for t in types.split(","))
-    valid_types = {"segments", "codes", "conversations", "notes", "memos", "documents", "observations", "text", "canvases"}
+    valid_types = {
+        "segments", "codes", "conversations", "notes", "memos", "documents", "observations", "text", "canvases",
+        "participants", "datasets", "variables",
+    }
     requested_types = requested_types & valid_types
 
     # If full_type is specified, only search that type
@@ -392,16 +411,15 @@ async def search_study(
             )
             conv_notes = conv_note_query.limit(limit).all()
 
+            passages = NotePassages(db, conv_notes)
             for n in conv_notes:
                 note_items.append(
                     NoteSearchResult(
                         id=n.id,
                         conversation_name=n.conversation.name if n.conversation else "Unknown",
                         segment_id=n.segment_id,
-                        segment_text_preview=(
-                            n.segment.text[:100] + "..." if n.segment and len(n.segment.text) > 100
-                            else n.segment.text if n.segment else None
-                        ),
+                        shown_segment_id=passages.shown(n),
+                        segment_text_preview=passages.words(n, limit=100),
                         content=n.content,
                         sequence_number=n.sequence_number,
                         source_kind="conversation",
@@ -424,6 +442,7 @@ async def search_study(
         )
         doc_notes = doc_note_query.limit(limit).all()
 
+        passages = NotePassages(db, doc_notes)
         for n in doc_notes:
             note_items.append(
                 NoteSearchResult(
@@ -431,10 +450,8 @@ async def search_study(
                     # #569 deprecation beat — same as the doc-segment block above.
                     conversation_name=n.document.name if n.document else "Unknown",
                     segment_id=n.segment_id,
-                    segment_text_preview=(
-                        n.segment.text[:100] + "..." if n.segment and len(n.segment.text) > 100
-                        else n.segment.text if n.segment else None
-                    ),
+                    shown_segment_id=passages.shown(n),
+                    segment_text_preview=passages.words(n, limit=100),
                     content=n.content,
                     sequence_number=n.sequence_number,
                     source_kind="document",
@@ -458,16 +475,15 @@ async def search_study(
         )
         obs_notes = obs_note_query.limit(limit).all()
 
+        passages = NotePassages(db, obs_notes)
         for n in obs_notes:
             note_items.append(
                 NoteSearchResult(
                     id=n.id,
                     conversation_name=n.observation.name if n.observation else "Unknown",
                     segment_id=n.segment_id,
-                    segment_text_preview=(
-                        n.segment.text[:100] + "..." if n.segment and len(n.segment.text) > 100
-                        else n.segment.text if n.segment else None
-                    ),
+                    shown_segment_id=passages.shown(n),
+                    segment_text_preview=passages.words(n, limit=100),
                     content=n.content,
                     sequence_number=n.sequence_number,
                     source_kind="observation",
@@ -521,10 +537,13 @@ async def search_study(
                 .all()
             )
 
+        people = subject_names(db, memos)
         memo_items = []
         for m in memos:
             entity_name = None
-            if m.entity_type == "code":
+            if m.entity_type == PARTICIPANT_MEMO:
+                entity_name = people.get(m.entity_id)
+            elif m.entity_type == "code":
                 entity_name = code_names.get(m.entity_id)
             elif m.entity_type == "conversation":
                 entity_name = conv_names.get(m.entity_id)
@@ -790,5 +809,47 @@ async def search_study(
             count=total_canvases,
             items=canvas_items[:limit],
         )
+
+    # Row 64: people, datasets and variables, by what they are called.
+    names_limit = min(limit, NAME_RESULTS_SHOWN)
+    if "participants" in requested_types:
+        total, people = find_participants(db, project_id, q, names_limit)
+        response.participants = ParticipantSearchResults(count=total, items=[
+            ParticipantSearchResult(
+                id=p.id, identifier=p.identifier, display_name=p.display_name, role=p.role,
+            )
+            for p in people
+        ])
+
+    if "datasets" in requested_types:
+        total, datasets = find_datasets(db, project_id, q, names_limit)
+        dataset_ids = [d.id for d in datasets]
+        row_counts = dict(
+            db.query(DatasetRow.dataset_id, func.count(DatasetRow.id))
+            .filter(DatasetRow.dataset_id.in_(dataset_ids))
+            .group_by(DatasetRow.dataset_id).all()
+        ) if dataset_ids else {}
+        column_counts = dict(
+            db.query(DatasetColumn.dataset_id, func.count(DatasetColumn.id))
+            .filter(DatasetColumn.dataset_id.in_(dataset_ids))
+            .group_by(DatasetColumn.dataset_id).all()
+        ) if dataset_ids else {}
+        response.datasets = DatasetSearchResults(count=total, items=[
+            DatasetSearchResult(
+                id=d.id, name=d.name,
+                row_count=row_counts.get(d.id, 0), column_count=column_counts.get(d.id, 0),
+            )
+            for d in datasets
+        ])
+
+    if "variables" in requested_types:
+        total, variables = find_variables(db, project_id, q, names_limit)
+        response.variables = VariableSearchResults(count=total, items=[
+            VariableSearchResult(
+                id=c.id, dataset_id=c.dataset_id, dataset_name=dataset_name,
+                column_name=c.column_name, column_text=c.column_text, column_code=c.column_code,
+            )
+            for c, dataset_name in variables
+        ])
 
     return response

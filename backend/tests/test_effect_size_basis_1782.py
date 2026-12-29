@@ -69,4 +69,5 @@ def test_the_client_knows_every_basis_the_server_sends():
 def test_the_basis_reaches_the_wire():
     """#855's class: a key the schema does not declare is dropped in production."""
     t = _results()["independent_t_test"]
+    t["p_adjusted"] = t["p"]          # the comparison adds it, once every row has run (#1859)
     assert TestResult(**t).model_dump()["effect_size_basis"] == EFFECT_SIZE_BASIS_POOLED_SD

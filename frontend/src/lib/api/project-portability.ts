@@ -91,6 +91,9 @@ export interface MergeCoderPreview {
   coder_type: string
   archived: boolean
   file_app_count: number
+  /** #2017 — the "fully coded" marks this person brings; a person can bring marks and no
+   * coding (0 from a file written before). REQUIRED, so every fixture says it. */
+  file_mark_count: number
   local_match: MergeCoderMatch | null
   /** #1034 — REQUIRED: a fixture that omits them does not compile. */
   name_in_use: MergeCoderNameInUse | null
@@ -243,6 +246,17 @@ export interface MergeReport {
    * was added back WITHOUT a participant link — and the report says so.
    */
   records_reinserted_unlinked?: number
+  /** #1629 — "fully coded" marks of the copy this project did not have (#2038: not one it
+   *  joined to the same person's mark here). */
+  coding_marks_added?: number
+  /** #2038 — marks joined to the same person's mark here, which then says more (a later
+   *  date, or more codes). */
+  coding_marks_updated?: number
+  /** #2038 — marks this project's own already said; nothing written, as with a coding. */
+  coding_marks_duplicates_skipped?: number
+  /** #1629 — marks on open-text questions NOT kept, this project's or the copy's: the two
+   * copies hold different answers, and each coder had read only their own. */
+  question_marks_dropped?: number
 }
 
 /** Track J · J3-2c: structured 409 body when a merge is refused for divergence. */

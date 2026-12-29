@@ -18,8 +18,9 @@
  *   (`schemas/scratchpad.py`): an entity name can itself be 255 characters, and an
  *   over-long hint failed the WHOLE save ("Failed to save") for every jot on that
  *   page.
- * - ⚠️ **Forward-only**: notes jotted before this keep the words they were stored
- *   with ("Conversation: X"); nothing rewrites them.
+ * - ⚠️ **Notes jotted before this keep the form they were stored in** ("Conversation: X").
+ * - 🔴 **The server reads these words back (#2183):** after a rename the place says the
+ *   new name (`backend/app/services/kept_names.py`), so a new form is taught to it too.
  */
 import type { BreadcrumbSegment } from '@/layouts/breadcrumbs'
 

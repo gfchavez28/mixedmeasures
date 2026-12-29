@@ -17,6 +17,9 @@ import { categoryShortcutPrefixes } from '@/lib/codeShortcuts'
 import { LoadState } from '@/components/LoadStatus'
 import type { ListLoad } from '@/lib/list-status'
 import { focusedElementOwnsKey, isBareKey } from '@/lib/keyboard-scope'
+import { useCodebookGuard } from '@/lib/codebook-guard'
+import { typedCodeMatch } from '@/lib/typed-code'
+import { TypedCodeHint, type TypedCodeAct } from '@/components/TypedCodeHint'
 
 interface TextCodePanelProps {
   codes: Code[]
@@ -140,12 +143,22 @@ export default function TextCodePanel({
   const codesKnown = codesLoad.status === 'ready'
   const canCreateTyped = codesKnown && !!searchQuery.trim() && !exactMatchExists && !!onCreateCode
 
+  const guardCodebook = useCodebookGuard()
   const handleCreateCode = useCallback(() => {
-    if (canCreateTyped && onCreateCode) {
+    if (!canCreateTyped || !onCreateCode) return
+    guardCodebook('add', () => {
       onCreateCode(searchQuery.trim())
       setSearchQuery('')
-    }
-  }, [canCreateTyped, searchQuery, onCreateCode])
+    })
+  }, [canCreateTyped, searchQuery, onCreateCode, guardCodebook])
+
+  // #2061 — `CodePanel`'s rule: Enter applies the match, and creates only when there is none.
+  const typedMatch = codesKnown ? typedCodeMatch(flatList, searchQuery) : undefined
+  const typedAct: TypedCodeAct = typedMatch
+    ? disabled || selectedCount === 0
+      ? { kind: 'none' }
+      : { kind: appliedCodeIds.includes(typedMatch.id) ? 'applied' : 'apply', name: typedMatch.name }
+    : canCreateTyped ? { kind: 'create', name: searchQuery.trim() } : { kind: 'none' }
 
   // Clamp focusedIndex when list shrinks (e.g., from search filtering)
   useEffect(() => {
@@ -305,11 +318,12 @@ export default function TextCodePanel({
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               onKeyDown={e => {
-                // Tab is claimed ONLY when it creates — while the list is still
-                // loading it must stay ordinary focus movement.
-                if ((e.key === 'Tab' || e.key === 'Enter') && canCreateTyped) {
-                  e.preventDefault()
-                  handleCreateCode()
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing || typedAct.kind === 'none') return
+                e.preventDefault()
+                if (typedAct.kind === 'create') handleCreateCode()
+                else if (typedAct.kind === 'apply' && typedMatch) {
+                  onToggleCode(typedMatch.id)
+                  setSearchQuery('')
                 }
               }}
               className="h-7 pl-7 text-xs"
@@ -328,16 +342,18 @@ export default function TextCodePanel({
               title={
                 !codesKnown ? (codesLoad.status === 'failed' ? 'Codes could not be loaded' : 'Codes are still loading')
                   : !searchQuery.trim() ? 'Type a name to add a code'
-                    : exactMatchExists ? 'Code already exists' : 'Add new code (Tab or Enter)'
+                    : exactMatchExists ? 'Code already exists' : 'Add new code'
               }
             >
               <Plus className={`w-3.5 h-3.5 ${canCreateTyped ? 'text-green-600' : ''}`} />
             </Button>
           )}
         </div>
-        {canCreateTyped && (
-          <p className="text-[11px] text-green-600 mt-1 px-1"><kbd className="px-1 py-0.5 bg-mm-bg border border-mm-border-medium rounded text-[10px] font-mono">Tab</kbd>{' or '}<kbd className="px-1 py-0.5 bg-mm-bg border border-mm-border-medium rounded text-[10px] font-mono">Enter</kbd>{' to create "'}{searchQuery.trim()}{'"'}</p>
-        )}
+        <TypedCodeHint
+          act={typedAct}
+          newName={canCreateTyped ? searchQuery.trim() : null}
+          onCreate={handleCreateCode}
+        />
       </div>
 
       {/* #961 — the loading/failure notice sits OUTSIDE the listbox: a listbox

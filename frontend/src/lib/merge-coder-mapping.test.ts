@@ -3,6 +3,7 @@ import type { MergeCoderPreview, CoderMappingDecision } from './api'
 import {
   defaultDecision, defaultDecisions, decisionToValue, parseDecisionValue, buildCoderMapping,
   resultingCoderCount, newCoderCounts, nameInUseNote, confirmBlocker, matchNote, agreementNote,
+  fileCoderWork,
 } from './merge-coder-mapping'
 
 function coder(over: Partial<MergeCoderPreview> = {}): MergeCoderPreview {
@@ -12,6 +13,7 @@ function coder(over: Partial<MergeCoderPreview> = {}): MergeCoderPreview {
     coder_type: 'human',
     archived: false,
     file_app_count: 10,
+    file_mark_count: 0,
     local_match: null,
     name_in_use: null,
     match_options: [],
@@ -101,6 +103,29 @@ describe('agreementNote (#1273 — decided against who already codes here)', () 
   })
   it('says nothing until the project’s coverage answers', () => {
     expect(agreementNote([yuki], { 3: { action: 'create' } }, undefined)).toBeNull()
+  })
+  it('🔴 #2017 — a person who brings only marks has not coded: no "become available"', () => {
+    // One person codes here; the file brings a lead who only marked sources fully coded.
+    const lead = coder({ original_id: 4, username: 'Lead', file_app_count: 0, file_mark_count: 13 })
+    const note = agreementNote([lead], { 4: { action: 'create' } }, [10])
+    expect(note).toBe('Fewer than two people will have coded this project, so there are no agreement stats yet.')
+    expect(resultingCoderCount([lead], { 4: { action: 'create' } }, [10])).toBe(1)
+    // …while they are still a person the merge adds.
+    expect(newCoderCounts([lead], { 4: { action: 'create' } })).toEqual({ people: 1, models: 0 })
+  })
+  it('#2017 — beside them, a person who did code still makes agreement available', () => {
+    const lead = coder({ original_id: 4, username: 'Lead', file_app_count: 0, file_mark_count: 13 })
+    expect(agreementNote([lead, yuki], { 3: { action: 'create' }, 4: { action: 'create' } }, [10]))
+      .toBe('After this merge 2 people have coded this project — consensus + agreement (IRR) become available.')
+  })
+})
+
+describe('fileCoderWork (#2017 — what a file person brings)', () => {
+  it('says the codings, and the marks beside them when there are any', () => {
+    expect(fileCoderWork(coder({ file_app_count: 1, file_mark_count: 0 }))).toBe('1 coding')
+    expect(fileCoderWork(coder({ file_app_count: 1234, file_mark_count: 0 }))).toBe('1,234 codings')
+    expect(fileCoderWork(coder({ file_app_count: 0, file_mark_count: 13 }))).toBe('0 codings · 13 “fully coded” marks')
+    expect(fileCoderWork(coder({ file_app_count: 7, file_mark_count: 1 }))).toBe('7 codings · 1 “fully coded” mark')
   })
 })
 

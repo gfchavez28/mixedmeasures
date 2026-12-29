@@ -101,15 +101,15 @@ export default function QualChartRouter({
   if (kind === 'saturation') {
     // #1544: the saved question selection is read for the note, never sent.
     const answersSelected = (params.request.text_column_ids ?? []).length > 0
-    return saturation ? <SaturationCurve data={saturation} answersSelected={answersSelected} /> : null
+    return saturation ? <SaturationCurve data={saturation} answersSelected={answersSelected} isAnimationActive={false} /> : null
   }
 
   if (kind === 'comparison_table') {
-    return comparison ? <QualComparisonTable data={comparison} showEffectSize={params.showEffectSize} /> : null
+    return comparison ? <QualComparisonTable data={comparison} showEffectSize={params.showEffectSize} triedLine={params.groupingsTried} /> : null
   }
 
   if (kind === 'comparison_bar') {
-    return comparison ? <QualComparisonBar data={comparison} colorPalette={params.comparisonPalette} patterns={params.comparisonPatterns} /> : null
+    return comparison ? <QualComparisonBar data={comparison} colorPalette={params.comparisonPalette} patterns={params.comparisonPatterns} triedLine={params.groupingsTried} isAnimationActive={false} /> : null
   }
 
   if (!data) return null
@@ -140,7 +140,7 @@ export default function QualChartRouter({
           denominatorMode={params.denominatorMode}
           sortOrder={params.sortOrder}
           customOrder={params.customOrder}
-          groupBy={params.groupBy}
+          grouped={params.grouping != null}
           labelFontSize={formatting.labelFontSize}
           dataFontSize={formatting.dataLabelFontSize}
           dataLabels={formatting.dataLabels}

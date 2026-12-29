@@ -32,6 +32,8 @@ import type { ComparisonRow, TestResult } from '@/lib/api'
 afterEach(cleanup)
 
 const SIG = { show_05: true, show_01: true, show_001: true }
+/** One variable tested, so nothing to adjust for (#1859). */
+const ONE = { correction: 'holm', family_size: 1 }
 
 function test_(overrides: Partial<TestResult> = {}): TestResult {
   return {
@@ -39,7 +41,7 @@ function test_(overrides: Partial<TestResult> = {}): TestResult {
     statistic: 3.8945,
     df: 2,
     df2: 9,
-    p: 0.0602,
+    p: 0.0602, p_adjusted: 0.0602,
     // η² is "large" (≥ .14) …
     effect_size: 0.3017,
     effect_size_type: 'eta_squared',
@@ -79,7 +81,7 @@ const GROUPS_2 = ['a', 'b']
 
 describe('#742 — the word beside the number describes that number', () => {
   it('the strip labels ω² from ω², not from η²', () => {
-    render(<ComparisonTestStrip rows={[row(test_(), GROUPS_3)]} sigLevels={SIG} />)
+    render(<ComparisonTestStrip rows={[row(test_(), GROUPS_3)]} sigLevels={SIG} basis={ONE} />)
     const line = screen.getByText(/ω²/).textContent ?? ''
     expect(line).toContain('ω² = 0.14')
     expect(line).toContain('(medium)')
@@ -88,7 +90,7 @@ describe('#742 — the word beside the number describes that number', () => {
   })
 
   it('the table badges ω² from ω², not from η²', () => {
-    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(test_(), GROUPS_3)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(test_(), GROUPS_3)]} sigLevels={SIG} basis={ONE} />)
     // `effectSizeBadge` ignores the value entirely when a label is supplied, so
     // this badge was purely eta-driven — the worse of the two surfaces.
     const cell = screen.getByTitle(/ω² = 0\.136/)
@@ -99,7 +101,7 @@ describe('#742 — the word beside the number describes that number', () => {
 
   it('falls back to η² and η²’s own label when the server sends no ω²', () => {
     const t = test_({ omega_squared: null, omega_squared_label: null })
-    render(<ComparisonTestStrip rows={[row(t, GROUPS_3)]} sigLevels={SIG} />)
+    render(<ComparisonTestStrip rows={[row(t, GROUPS_3)]} sigLevels={SIG} basis={ONE} />)
     const line = screen.getByText(/η²|ω²/).textContent ?? ''
     // Both halves move together: η²'s number gets η²'s word.
     expect(line).toContain('0.30')
@@ -121,7 +123,7 @@ describe('#746 — the header names the statistic printed under it', () => {
       omega_squared: null,
       omega_squared_label: null,
     })
-    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(t, GROUPS_3)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(t, GROUPS_3)]} sigLevels={SIG} basis={ONE} />)
 
     const headers = screen.getAllByRole('columnheader').map(h => h.textContent?.trim())
     expect(headers).toContain('d')
@@ -132,7 +134,7 @@ describe('#746 — the header names the statistic printed under it', () => {
   })
 
   it('a 2-group ANOVA is headed ω², not d', () => {
-    render(<GroupComparisonTable groups={GROUPS_2} rows={[row(test_(), GROUPS_2)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS_2} rows={[row(test_(), GROUPS_2)]} sigLevels={SIG} basis={ONE} />)
 
     const headers = screen.getAllByRole('columnheader').map(h => h.textContent?.trim())
     expect(headers).toContain('ω²')
@@ -144,7 +146,7 @@ describe('#746 — the header names the statistic printed under it', () => {
 
   it('heads the column for the test `auto` would pick when no row computed one', () => {
     // Every row failing to compute is not a reason to mislabel the column.
-    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(null, GROUPS_3)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS_3} rows={[row(null, GROUPS_3)]} sigLevels={SIG} basis={ONE} />)
     expect(screen.getAllByRole('columnheader').map(h => h.textContent?.trim())).toContain('ω²')
   })
 
@@ -155,7 +157,7 @@ describe('#746 — the header names the statistic printed under it', () => {
     })
     render(
       <GroupComparisonTable
-        groups={GROUPS_2} rows={[row(mw, GROUPS_2)]} sigLevels={SIG} nonparametric
+        groups={GROUPS_2} rows={[row(mw, GROUPS_2)]} sigLevels={SIG} basis={ONE} nonparametric
       />,
     )
     expect(screen.getAllByRole('columnheader').map(h => h.textContent?.trim())).toContain('r')
@@ -172,7 +174,7 @@ describe('#566 — a row that could not be tested says why', () => {
       <GroupComparisonTable
         groups={GROUPS_2}
         rows={[omittedRow('insufficient_n', GROUPS_2)]}
-        sigLevels={SIG}
+        sigLevels={SIG} basis={ONE}
       />,
     )
     expect(screen.getByText(/Too few values to compute this/)).toBeInTheDocument()
@@ -183,7 +185,7 @@ describe('#566 — a row that could not be tested says why', () => {
       <GroupComparisonTable
         groups={GROUPS_2}
         rows={[omittedRow('empty_group', GROUPS_2)]}
-        sigLevels={SIG}
+        sigLevels={SIG} basis={ONE}
       />,
     )
     // Different facts, different next actions — so different sentences.
@@ -196,7 +198,7 @@ describe('#566 — a row that could not be tested says why', () => {
       <GroupComparisonTable
         groups={GROUPS_2}
         rows={[omittedRow('reason_from_a_newer_backend', GROUPS_2)]}
-        sigLevels={SIG}
+        sigLevels={SIG} basis={ONE}
       />,
     )
     // Still renders (no crash), still shows the em dashes, invents no sentence.
@@ -211,7 +213,7 @@ describe('#689 — an empty group has no mean to show', () => {
       group: 'b', n: 0, mean: null, sd: null, median: null,
       ci_lower: null, ci_upper: null, undefined_reason: 'empty_group',
     }
-    render(<GroupComparisonTable groups={GROUPS_2} rows={[r]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={GROUPS_2} rows={[r]} sigLevels={SIG} basis={ONE} />)
     const cells = screen.getAllByRole('cell').map(c => c.textContent?.trim())
     // A mean of 0.00 with n = 0 is a measurement claim about people who are
     // not there — and it sorts and scales like a real value.

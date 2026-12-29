@@ -48,6 +48,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 // #1608 — the profile's read follows blind mode (`useBlindScope`); here it is every coder's.
 vi.mock('@/hooks/useBlindScope', () => ({ useBlindScope: () => ({ coderScope: undefined, scopeReady: true }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -103,6 +104,7 @@ const report = (over: Partial<WithdrawalReport> = {}): WithdrawalReport => ({
   canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] },
   canvas_misfit_cases: 0,  // joint display slice 2 (r3-6)
   canvas_drift_stamps: 0,  // #1674 (D357)
+  memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
   other_projects_with_identifier: { projects: [], total: 0 },
   pre_update_copies: { count: 0, folder: '/home/r/backups' }, ...over,
 })
@@ -145,6 +147,12 @@ function renderPage(people: Participant[]) {
 
 const row = (identifier: string) =>
   screen.getByText(identifier).closest('tr') as HTMLTableRowElement
+/** Row 63 — while somebody is open the table is a column of names. */
+const nameButton = (name: string) =>
+  within(screen.getByRole('list')).getByRole('button', { name })
+/** …and what a withdrawal would remove is folded to one line until it is asked for. */
+const unfoldWithdrawal = async (panel: HTMLElement) =>
+  fireEvent.click(await within(panel).findByRole('button', { name: 'If this person withdraws' }))
 
 describe('#1110 — a document can be about a participant', () => {
   const people = () => [
@@ -177,10 +185,11 @@ describe('#1110 — a document can be about a participant', () => {
     renderPage(people())
     await screen.findByText('P003')
     fireEvent.click(row('P003'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     const docLink = await within(panel).findByRole('link', { name: 'Workplan P003' })
     expect(docLink).toHaveAttribute('href', '/projects/1/documents/11')
     // #1123 — the server's document list now reaches the page.
+    await unfoldWithdrawal(panel)
     expect(await within(panel).findByText('Workplan P003 — a document about them, 2 passages'))
       .toBeInTheDocument()
     expect(within(panel).queryByText(/Nothing else in this project is linked/)).toBeNull()
@@ -291,10 +300,9 @@ describe('#1091 — focus follows the panel', () => {
     fireEvent.keyDown(r, { key: 'Enter' })
     const heading = await screen.findByRole('heading', { level: 2, name: 'P002' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
-    expect(r).toHaveAttribute('aria-controls', 'participant-detail-panel')
 
     fireEvent.click(screen.getByRole('button', { name: 'Close participant details' }))
-    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
     expect(document.activeElement).toBe(row('P002'))
   })
 
@@ -308,24 +316,104 @@ describe('#1091 — focus follows the panel', () => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     handled.preventDefault()
     document.dispatchEvent(handled)
-    expect(screen.getByRole('complementary')).toBeInTheDocument()
+    expect(screen.getByRole('region')).toBeInTheDocument()
 
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
     expect(document.activeElement).toBe(row('P001'))
   })
 
-  it('POSITIVE CONTROL: a click opens it without taking focus, and closing elsewhere moves nothing', async () => {
+  it('row 63 — a click on a row lands there too: the row gave way to the names', async () => {
     renderPage(people())
     await screen.findByText('P001')
-    const search = screen.getByRole('textbox', { name: 'Search participants by name, ID or role' })
     fireEvent.click(row('P001'))
     const heading = await screen.findByRole('heading', { level: 2, name: 'P001' })
-    expect(document.activeElement).not.toBe(heading)
-    search.focus()
-    fireEvent.keyDown(search, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
-    expect(document.activeElement).toBe(search)
+    expect(document.activeElement).toBe(heading)
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(nameButton('P001')).toHaveAttribute('aria-current', 'true')
+    expect(nameButton('P002')).not.toHaveAttribute('aria-current')
+  })
+
+  it('row 63 — among the names a click keeps its focus, a key goes to the page', async () => {
+    renderPage(people())
+    await screen.findByText('P001')
+    fireEvent.click(row('P001'))
+    await screen.findByRole('heading', { level: 2, name: 'P001' })
+    const other = nameButton('P002')
+    other.focus()
+    fireEvent.click(other, { detail: 1 })                      // a pointer
+    await screen.findByRole('heading', { level: 2, name: 'P002' })
+    expect(document.activeElement).toBe(other)
+    fireEvent.click(nameButton('P001'), { detail: 0 })         // Enter or Space
+    const heading = await screen.findByRole('heading', { level: 2, name: 'P001' })
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it('POSITIVE CONTROL: closing from elsewhere moves nothing', async () => {
+    renderPage(people())
+    await screen.findByText('P001')
+    fireEvent.click(row('P001'))
+    await screen.findByRole('heading', { level: 2, name: 'P001' })
+    const add = screen.getByRole('button', { name: 'Add Participant' })
+    add.focus()
+    fireEvent.keyDown(add, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
+    expect(document.activeElement).toBe(add)
+  })
+
+  it('🔴 closing from the search leaves the reader in the search, which has moved to the header (#1166)', async () => {
+    renderPage(people())
+    await screen.findByText('P001')
+    const search = () => screen.getByRole('textbox', { name: 'Search participants by name, ID or role' })
+    fireEvent.click(row('P001'))
+    await screen.findByRole('heading', { level: 2, name: 'P001' })
+    fireEvent.change(search(), { target: { value: 'P0' } })
+    search().focus()
+    fireEvent.keyDown(search(), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
+    expect(document.activeElement).toBe(search())
+    expect(search()).toHaveValue('P0')
+    expect((search() as HTMLInputElement).selectionStart).toBe(2)
+  })
+})
+
+describe('#1166 — the order', () => {
+  // The server sends them by ID; the names shown are not in that order.
+  const people = () => [
+    person(1, { display_name: 'Zadie', role: 'Teacher' }), person(2, { display_name: 'Amir' }),
+    person(3, { display_name: 'Kofi 10' }), person(4, { display_name: 'Kofi 2' }),
+  ]
+  const shown = () => [...document.querySelectorAll('[data-participant-row]')]
+    .map(r => r.textContent!.match(/Zadie|Amir|Kofi \d+/)![0])
+
+  it('is by the name shown from the start, in the table and in the names beside a page', async () => {
+    renderPage(people())
+    await screen.findByText('Amir')
+    expect(shown()).toEqual(['Amir', 'Kofi 2', 'Kofi 10', 'Zadie'])
+    fireEvent.click(document.querySelector('[data-participant-id="2"]')!)
+    await screen.findByRole('heading', { level: 2, name: 'Amir' })
+    expect(shown()).toEqual(['Amir', 'Kofi 2', 'Kofi 10', 'Zadie'])
+  })
+
+  it('a search still ranks: an exact match comes before one the order puts first', async () => {
+    renderPage([person(1, { display_name: 'A 12' }), person(2, { display_name: '12' })])
+    await screen.findByText('A 12')
+    fireEvent.change(screen.getByRole('textbox', { name: /Search participants/ }), { target: { value: '12' } })
+    const names = [...document.querySelectorAll('tr[data-participant-row]')].map(r => r.getAttribute('data-participant-id'))
+    expect(names).toEqual(['2', '1'])
+  })
+
+  it('has one named sort control in either place, and none for one person', async () => {
+    const { unmount } = renderPage(people())
+    await screen.findByText('Amir')
+    expect(screen.getByRole('combobox', { name: 'Sort participants' })).toHaveTextContent('Name A–Z')
+    fireEvent.click(document.querySelector('[data-participant-id="2"]')!)
+    await screen.findByRole('heading', { level: 2, name: 'Amir' })
+    expect(screen.getAllByRole('combobox', { name: 'Sort participants' })).toHaveLength(1)
+    unmount()
+    renderPage([person(9, { display_name: 'Solo' })])
+    await screen.findByText('Solo')
+    expect(screen.queryByRole('combobox', { name: 'Sort participants' })).toBeNull()
   })
 })
 
@@ -337,10 +425,11 @@ describe('#1091 — what else the panel must survive', () => {
     await screen.findByText('P001')
     fireEvent.click(row('P001'))
     await screen.findByRole('heading', { level: 2, name: 'P001' })
-    fireEvent.click(screen.getByRole('button', { name: 'Edit P002' }))
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Name for P002' }), { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name for P002' })).toBeNull())
-    expect(screen.getByRole('complementary')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit P001' }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Name for P001' }), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name for P001' })).toBeNull())
+    expect(screen.getByRole('region')).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit P001' }))
   })
 
   it('switching to another person starts their panel afresh — a half-made link does not carry over', async () => {
@@ -350,7 +439,7 @@ describe('#1091 — what else the panel must survive', () => {
     const picker = await screen.findByRole('combobox', { name: 'Link Ann to a dataset record' })
     fireEvent.change(picker, { target: { value: '6' } })
     await screen.findByRole('textbox', { name: 'Search Census records' })
-    fireEvent.click(row('Bo'))
+    fireEvent.click(nameButton('Bo'))
     await screen.findByRole('heading', { level: 2, name: 'Bo' })
     expect(screen.queryByRole('textbox', { name: 'Search Census records' })).toBeNull()
     expect(await screen.findByRole('combobox', { name: 'Link Bo to a dataset record' })).toBeInTheDocument()
@@ -372,7 +461,7 @@ describe('#1091 — what else the panel must survive', () => {
     await waitFor(() => expect(confirm).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(confirm)
     await waitFor(() => expect(withdraw).toHaveBeenCalled())
-    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('region')).toBeNull())
   })
 
   /**
@@ -423,27 +512,27 @@ describe('#1124 — the panel’s controls say what they act on', () => {
     })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     await within(panel).findByRole('heading', { level: 2, name: 'Jane Doe' })
     expect(within(panel).getByRole('combobox', { name: 'Link Jane Doe to a dataset record' })).toBeInTheDocument()
     expect(within(panel).getByRole('button', { name: 'Unlink R001 in Survey' })).toBeInTheDocument()
     expect(within(panel).getByRole('button', { name: "Change P001's color" })).toBeInTheDocument()
     // Sections sit under the panel's h2.
     expect(within(panel).getAllByRole('heading', { level: 3 }).map(h => h.textContent))
-      .toEqual(expect.arrayContaining(['Speakers', 'Linked Datasets']))
+      .toEqual(expect.arrayContaining(['Appears in', 'Records']))
   })
 
   it('Escape inside the record search leaves the picker, not the panel', async () => {
     renderPage([person(1, { display_name: 'Jane Doe' })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary')
+    const panel = await screen.findByRole('region')
     const picker = await within(panel).findByRole('combobox', { name: 'Link Jane Doe to a dataset record' })
     fireEvent.change(picker, { target: { value: '6' } })
     const search = await within(panel).findByRole('textbox', { name: 'Search Census records' })
     fireEvent.keyDown(search, { key: 'Escape' })
     await waitFor(() => expect(within(panel).queryByRole('textbox', { name: 'Search Census records' })).toBeNull())
-    expect(screen.getByRole('complementary')).toBeInTheDocument()
+    expect(screen.getByRole('region')).toBeInTheDocument()
   })
 })
 
@@ -466,7 +555,7 @@ describe('#1130 — linking a record from the panel', () => {
     renderPage([person(1, { display_name: 'Jane Doe', ...over })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     const picker = await within(panel).findByRole('combobox', { name: 'Link Jane Doe to a dataset record' })
     fireEvent.change(picker, { target: { value: '6' } })
     await within(panel).findByRole('textbox', { name: 'Search Census records' })
@@ -480,7 +569,7 @@ describe('#1130 — linking a record from the panel', () => {
     expect(within(panel).getByRole('button', { name: 'R002 South' })).toBeEnabled()
   })
 
-  it('a keyboard link lands on the Linked Datasets heading AT ONCE, not after the refetch', async () => {
+  it('a keyboard link lands on the Records heading AT ONCE, not after the refetch', async () => {
     linkDatasetRow.mockResolvedValue({})
     const panel = await openCensusPicker()
     // The refetch is slow (a large project): the picker is gone the moment the
@@ -491,7 +580,7 @@ describe('#1130 — linking a record from the panel', () => {
     record.focus()
     fireEvent.click(record)
     await waitFor(() => expect(linkDatasetRow).toHaveBeenCalledWith(1, 1, 6, 22))
-    const heading = within(panel).getByRole('heading', { level: 3, name: 'Linked Datasets' })
+    const heading = within(panel).getByRole('heading', { level: 3, name: 'Records' })
     await waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 250 })
   })
 
@@ -507,7 +596,7 @@ describe('#1130 — linking a record from the panel', () => {
       record.focus()
       fireEvent.click(record)
       await waitFor(() => expect(linkDatasetRow).toHaveBeenCalled())
-      const heading = within(panel).getByRole('heading', { level: 3, name: 'Linked Datasets' })
+      const heading = within(panel).getByRole('heading', { level: 3, name: 'Records' })
       await waitFor(() => expect(document.activeElement).toBe(heading))
     } finally {
       raf.mockRestore()
@@ -577,7 +666,7 @@ describe('#1130 — linking a record from the panel', () => {
     }))
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     const unlink = await within(panel).findByRole('button', { name: 'Unlink R001 in Survey' })
     await waitFor(() => expect(withdrawalReport).toHaveBeenCalledTimes(1))
     unlink.focus()
@@ -585,7 +674,7 @@ describe('#1130 — linking a record from the panel', () => {
     await waitFor(() => expect(unlinkDatasetRow).toHaveBeenCalledWith(1, 1, 9))
     await waitFor(() => expect(withdrawalReport).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(within(panel).queryByRole('button', { name: 'Unlink R001 in Survey' })).toBeNull())
-    const heading = within(panel).getByRole('heading', { level: 3, name: 'Linked Datasets' })
+    const heading = within(panel).getByRole('heading', { level: 3, name: 'Records' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
   })
 
@@ -594,7 +683,7 @@ describe('#1130 — linking a record from the panel', () => {
     renderPage([person(1, { display_name: 'Jane Doe', dataset_rows: rowIn('Survey') })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     const unlink = await within(panel).findByRole('button', { name: 'Unlink R001 in Survey' })
     unlink.focus()
     fireEvent.click(unlink)
@@ -629,7 +718,7 @@ describe('#1157 — a link the tool keeps is not offered for unlinking', () => {
     })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     await within(panel).findByRole('button', { name: 'Unlink R001 in Survey' })
     expect(within(panel).queryByRole('button', { name: /Unlink P001 in Participants/ })).toBeNull()
     expect(within(panel).getByText(LINK_REFUSAL)).toBeInTheDocument()
@@ -642,7 +731,7 @@ describe('#1157 — a link the tool keeps is not offered for unlinking', () => {
     renderPage([person(1, { display_name: 'Jane Doe' })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     const picker = await within(panel).findByRole('combobox', { name: 'Link Jane Doe to a dataset record' })
     const offered = Array.from(picker.querySelectorAll('option')).map(o => o.textContent)
     // Positive control: the ordinary ones ARE offered, so an empty picker cannot pass.
@@ -656,8 +745,9 @@ describe('#1136 — the withdrawal section says what the software does', () => {
     renderPage([person(1, { display_name: 'Jane Doe', linked_documents: docAbout('Workplan') })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     await within(panel).findByText(/trace back to this participant/)
+    await unfoldWithdrawal(panel)
     expect(within(panel).queryByText(/no erase function|removed by hand/)).toBeNull()
     expect(within(panel).getByText(/cannot find their name in other people’s turns/)).toBeInTheDocument()
   })
@@ -673,7 +763,8 @@ describe('#1136 — the withdrawal section says what the software does', () => {
     }))
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
+    await unfoldWithdrawal(panel)
     expect(await within(panel).findByText(
       /^1 quote on a canvas comes from .* It stays — read it yourself: the snapshot “Draft 1” of “Main”\.$/,
     )).toBeInTheDocument()
@@ -683,8 +774,10 @@ describe('#1136 — the withdrawal section says what the software does', () => {
     renderPage([person(1, { display_name: 'Jane Doe' })])
     await screen.findByText('Jane Doe')
     fireEvent.click(row('Jane Doe'))
-    const panel = await screen.findByRole('complementary', { name: 'Participant details' })
+    const panel = await screen.findByRole('region', { name: 'Participant details' })
     await within(panel).findByText(/trace back to this participant|Nothing else in this project/)
+    await unfoldWithdrawal(panel)
+    expect(within(panel).getByText(/cannot find their name in other people’s turns/)).toBeInTheDocument()
     expect(within(panel).queryByText(/quotes? on a canvas comes? from/)).toBeNull()
   })
 })
@@ -696,10 +789,14 @@ describe('#1088 — the layout (technique only: jsdom computes no layout)', () =
     expect(src).toMatch(/<ScrollableTable[^>]*>\s*<table/)
   })
 
-  it('the panel sits beside the table only when the CONTAINER has room, and is never capped by a window guess', () => {
+  it('row 63 — their page sits beside the names only when the CONTAINER has room, and is never capped by a window guess', () => {
     expect(src).toContain('@container/participants')
-    expect(src).toMatch(/DETAIL_LAYOUT\s*=\s*\n?\s*'flex flex-col gap-4 @min-\[960px\]\/participants:flex-row/)
-    expect(src).toMatch(/@min-\[960px\]\/participants:sticky/)
+    expect(src).toMatch(/OPEN_LAYOUT\s*=\s*\n?\s*'@min-\[760px\]\/participants:grid /)
+    // Below it the names give way, and the way back to them is the other half of the same width.
+    expect(src).toMatch(/NAMES_COLUMN\s*=\s*\n?\s*'hidden @min-\[760px\]\/participants:block/)
+    expect(src).toMatch(/@min-\[760px\]\/participants:hidden">\s*<ArrowLeft[^>]*\/>\s*All participants/)
+    // #1156 — a positioned box holds its `sr-only` text; without it the window itself scrolled.
+    expect(src).toMatch(/PERSON_PAGE\s*=\s*\n?\s*'relative /)
     expect(src).not.toContain('100vh-200px')
     expect(src).not.toMatch(/className="w-96 flex-shrink-0 sticky/)
   })

@@ -31,9 +31,9 @@ describe('#1615 — the blind flag on the Source Data CSV', () => {
 describe('#1615 — the words', () => {
   it('a withheld survey strand names its reason, the server key mirrored', () => {
     expect(SERVER_VOCABULARY.VARIABLE_RATING_WITHHELD).toBe('rating_withheld_blind')
-    expect(RATING_WITHHELD_TEXT).toMatch(/^Left out while blind: it comes from participant scores, which combine every coder's ratings/)
+    expect(RATING_WITHHELD_TEXT).toMatch(/^Left out while blind: it is worked out from coding that includes your colleagues', so/)
     expect(attributionWithheldText('Score band')).toBe(
-      "Score band is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings.")
+      "Score band is left out of the quotes' attribution while blind: it is worked out from coding that includes your colleagues'.")
   })
 })
 

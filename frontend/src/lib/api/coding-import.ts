@@ -58,6 +58,8 @@ export interface CodingImportPreview {
   coders: CodingImportCoderCandidate[]
   problems: CodingImportProblem[]
   reason_counts: Record<string, number>
+  /** #1233: words to check, when the file was read as Windows text. Empty otherwise. */
+  words_to_check?: string[]
 }
 
 export interface CodingImportDecision {

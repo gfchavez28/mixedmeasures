@@ -96,9 +96,9 @@ class CodingProgressResponse(BaseModel):
 
 
 class RatingQueueEntryResponse(BaseModel):
-    """One outstanding rating act on the sweep surface (#35 variant B).
+    """One rating act on the Ratings page, waiting or made (#35 variant B, #1949).
 
-    ⚠️ `scale` is REQUIRED, not optional. An entry only reaches the queue
+    ⚠️ `scale` is REQUIRED, not optional. An entry only reaches the page
     because its code declares an instrument, and a nullable field here would
     invite a client branch for a state the query cannot produce — the shape
     that lets a "not rated" render over a rating nobody can see.
@@ -123,35 +123,73 @@ class RatingQueueEntryResponse(BaseModel):
     end_time: float | None = None
     record_identifier: str | None = None
 
-    #: Segments this ONE rating covers. >1 only for a coded segment GROUP,
+    #: Segments this ONE rating reaches. >1 only for a coded segment GROUP,
     #: which is rated as one unit because it is coded as one.
     n_targets: int
 
+    #: Whether any segment of the entry holds this coder's rating (D431).
+    #: ⚠️ Not the same as `rating` being set: two different numbers in a group
+    #: are a rating, and no ONE rating.
+    rated: bool
+    rating: float | None
+    #: D432 — the coder's different numbers on one group, ascending; empty
+    #: unless there are two or more.
+    group_ratings: list[float]
+    #: D432 — what a merged copy of the coder's OWN coding said, ascending.
+    #: Never a colleague's rating.
+    other_copy_ratings: list[float]
+
 
 class RatingQueueCodeCountResponse(BaseModel):
-    """One code's outstanding rating count, named."""
+    """One code's counts, named: waiting for a rating, and holding one."""
 
     code_id: int
     code_name: str
     outstanding: int
+    rated: int
+
+
+class RatingQueueViewCountsResponse(BaseModel):
+    """How many entries each view holds; the first two add up to the third."""
+
+    unrated: int
+    rated: int
+    all: int
+
+
+class NotRatableCodeCountResponse(BaseModel):
+    """Ratings that are stored and not listed, by code (D433): the code is
+    inactive or has no scale, and a number without its scale cannot be read."""
+
+    code_id: int
+    code_name: str
+    ratings: int
+    is_active: bool
+    has_scale: bool
 
 
 class RatingQueueResponse(BaseModel):
-    """The queue window plus what it is a window ONTO.
+    """One view of the Ratings page plus what it is a window ONTO.
 
     ⚠️ There is no offset (see `services/rating_queue.py`): entries leave the
-    list as they are rated, so paging into it by index skips work. `total` is
-    what a progress indicator reads; `truncated` says more remain than were
-    returned.
+    unrated view as they are rated, so paging into it by index skips work. The
+    two lists page from the last entry seen: `next_after` goes back as `after`.
+    `total` is what a progress indicator reads; `truncated` says more follow.
     """
 
     entries: list[RatingQueueEntryResponse]
     total: int
     truncated: bool
+    next_after: str | None
     #: Per-code coverage, because thin ratings on ONE code are what make that
     #: code's agreement figure misleading and a single global percentage hides
-    #: it. ⚠️ Each entry carries its NAME: the counts span the whole queue
-    #: while `entries` is one batch, so a client naming these from `entries`
-    #: labels a chip with a bare id exactly when the queue is long enough for
-    #: the filter to be worth having.
+    #: it. A code with nothing waiting is listed too. ⚠️ Each entry carries its
+    #: NAME: the counts span every code while `entries` is one batch, so a
+    #: client naming these from `entries` labels a code with a bare id exactly
+    #: when the list is long enough for the filter to be worth having.
     per_code: list[RatingQueueCodeCountResponse]
+    #: Each view's size under the chosen code and the search.
+    counts: RatingQueueViewCountsResponse
+    #: Of those, the entries that need a second look (D432).
+    second_looks: RatingQueueViewCountsResponse
+    not_ratable: list[NotRatableCodeCountResponse]

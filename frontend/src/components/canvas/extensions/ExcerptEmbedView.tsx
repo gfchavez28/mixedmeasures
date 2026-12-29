@@ -12,20 +12,22 @@ export default function ExcerptEmbedView({ node, updateAttributes, deleteNode, s
   const { displayText, sourceContext, conversationId, observationId, materialTag, tagNote } = node.attrs
   // #893 — see ChartEmbedView for why `editable: false` does not stop these.
   const isEditable = editor?.isEditable ?? true
-  // The embed is a static SNAPSHOT (like displayText/sourceContext), so the
-  // source link is the only live part. A clip embed carries observationId.
+  // The words and the source line are a stored copy, which the server keeps up to
+  // date (#2128, #2133). A clip embed carries observationId.
   const sourceHref = conversationId
     ? `/projects/${projectId}/conversations/${conversationId}`
     : observationId
       ? `/projects/${projectId}/observations/${observationId}`
       : null
+  // See ChartEmbedView (#2271 b).
+  const embedName = `Excerpt: ${displayText ? String(displayText).slice(0, 60) : 'empty'}`
 
   return (
     <NodeViewWrapper
       className={`group/material relative my-3 ${selected ? 'ring-2 ring-mm-blue/30' : ''}`}
       data-type="excerpt-embed"
       role="figure"
-      aria-label={`Excerpt: ${displayText ? String(displayText).slice(0, 60) : 'empty'}${materialTag ? ` (${materialTag})` : ''}`}
+      aria-label={`${embedName}${materialTag ? ` (${materialTag})` : ''}`}
     >
       <ContextMenu>
         <ContextMenuTrigger asChild>
@@ -37,13 +39,14 @@ export default function ExcerptEmbedView({ node, updateAttributes, deleteNode, s
                   type="button"
                   onClick={deleteNode}
                   className="opacity-0 group-hover/material:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded text-mm-text-faint hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30"
-                  aria-label="Remove from canvas"
+                  aria-label={`Remove from canvas, ${embedName}`}
                   title="Remove from canvas"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
               <MaterialsTagInline
+                embedName={embedName}
                 tag={materialTag ?? null}
                 tagNote={tagNote ?? null}
                 onTagChange={tag => updateAttributes({ materialTag: tag })}

@@ -33,6 +33,8 @@ describe('invalidateDerivedCounts (#450, #1337)', () => {
     // The Ratings page; Text Coding's Analysis tab (CrossAnalysisPanel)
     ['rating-queue', 7, null], ['text-filtered-freq', 7, '6'], ['text-crosstab', 7, '6'],
     ['text-density', 7, '6'], ['text-length', 7, '6'],
+    // The participant page (row 63)
+    ['participant-codes', 7, 3, 'every-coder'], ['participant-code-counts', 7, 'every-coder'],
   ]
   /** Controls: another project; dataset readers; a workbench's OWN active list. */
   const NOT_MOVED: unknown[][] = [

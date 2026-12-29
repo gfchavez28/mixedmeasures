@@ -25,16 +25,17 @@ savers (`AnalysisView::buildCurrentChartConfig` + `handleAddToMaterials`,
 neither `ID_KEYS`, `ORDER_KEY`, `TAGGED_KEYS` nor `PLAIN_KEYS`. A new setting
 has to be classified before it ships.
 
-**#1315 — which keys belong to the Relationships & Comparisons tab, and the
-repair that writes that truth into every stored copy** (`normalise_rc_keys`,
-at the end of this module).
+**Two repairs of what older savers stored**, at the end of this module, over ONE walk
+of every stored copy of a chart's settings (`_run_repair`): #1315's, which keys belong
+to the Relationships & Comparisons tab (`normalise_rc_keys`), and #1823's, the chart
+type a Descriptives chart was drawn as (`stamp_drawn_chart_types`).
 """
 from __future__ import annotations
 
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Collection, Mapping
+from typing import Callable, Collection, Mapping
 
 from sqlalchemy import and_, not_, or_
 from sqlalchemy.orm import Session
@@ -92,6 +93,9 @@ ID_KEYS: dict[str, IdKey] = {
     "participant_ids": IdKey(PARTICIPANT, True),
     "coder_ids": IdKey(CODER, True),
     "content_code_id": IdKey(CODE, False),
+    # #1357 LIVE-07 (D166): the comparison's and the bar chart's groups, named by column. A
+    # chart saved before it carries the subtype NAME in `group_by` (a plain key, below).
+    "group_by_column_id": IdKey(COLUMN, False),
 }
 
 #: 🔴 The order of the chart's own axis — and its kind is the WRITER's, which a
@@ -124,6 +128,12 @@ PLAIN_KEYS: frozenset[str] = frozenset({
     "show_reg_line", "show_jitter",
     # The *Patterns* option beside the comparison palette (2026-12-08): a word, no id.
     "rc_patterns",
+    # #1859: how a list of tests is corrected, on either R&C view, when not by the default: a word.
+    "correction",
+    # #1607 session E (D416): the groupings a visit tried before the chart was saved, by NAME, as
+    # text — a record of then, so a rename or delete changes nothing and an import remaps nothing.
+    # Written by both savers (the Qualitative page's through `lib/groupings-tried.ts`).
+    "groupings_tried",
     # qualitative
     "tab", "source", "code_mode", "exclude_facilitator", "layer_scope", "value_mode",
     "denominator_mode", "sort_order", "orientation", "rel_view", "cooccurrence_level",
@@ -179,7 +189,7 @@ def parse_tagged(value) -> tuple[str, int] | None:
 
 #: Written on BOTH R&C views. `rc_view` is the canvas's R&C marker
 #: (`inline-chart-params.ts::quantChartKind`).
-RC_SHARED_KEYS: tuple[str, ...] = ("rc_view", "sig_levels")
+RC_SHARED_KEYS: tuple[str, ...] = ("rc_view", "sig_levels", "correction")
 #: Written only on the R&C CORRELATIONS view.
 RC_CORRELATION_KEYS: tuple[str, ...] = (
     "corr_type", "bonferroni", "cell_format", "corr_colors",
@@ -188,7 +198,7 @@ RC_CORRELATION_KEYS: tuple[str, ...] = (
 #: Written only on the R&C COMPARISONS view.
 RC_COMPARISON_KEYS: tuple[str, ...] = (
     "compare_by", "compare_by_2", "test_type", "nonparametric", "post_hoc_expanded",
-    "rc_chart_type", "exclude_groups", "rc_palette", "rc_patterns",
+    "rc_chart_type", "exclude_groups", "rc_palette", "rc_patterns", "groupings_tried",
 )
 RC_KEYS: frozenset[str] = frozenset(RC_SHARED_KEYS + RC_CORRELATION_KEYS + RC_COMPARISON_KEYS)
 
@@ -267,9 +277,44 @@ def normalised_rc_config(config: dict, tab: str) -> dict | None:
     return {**config, "rc_view": tab}
 
 
+# ── #1823: the chart type a Descriptives chart was drawn as ──────────────────
+#
+# 🔴 Until cb53c23d (2026-12-21) the saver wrote the config's `chart_type` from the URL,
+# which names no type for the DEFAULT one, so a chart saved with it stored none. The
+# material's own `material_type` was right all along (`chartTypeParam || chartType`, the
+# drawn type, since the first saver in 611207a5) — but a canvas embed holds a copy of the
+# CONFIG, so the Canvas and its exports guessed (`detectChartType`), often a heatmap table
+# where the page drew bars.
+
+#: `lib/chart-data.ts::ChartType` — what the Descriptives tab can draw, and so what a
+#: Descriptives row's `material_type` may hold. Held to the client's union by
+#: `tests/test_material_chart_type_repair_1823.py`.
+DESCRIPTIVES_CHART_TYPES: frozenset[str] = frozenset({
+    "heatmap", "horizontal_bar", "stacked_bar", "vertical_bar", "dumbbell", "table",
+    "line", "frequency_table", "cross_tab", "histogram",
+})
+
+
+def config_with_drawn_type(config: dict, material_type: str) -> dict | None:
+    """A Descriptives config that names no chart type, given the one its row was saved
+    as — or None when there is nothing to add. (The types ARE the tab: a comparison's or a
+    correlation's row holds none of them, and a row whose two columns disagree never gets
+    here.)
+
+    ⚠️ Only an ABSENT key is filled. A config that names a type keeps it, right or wrong:
+    a chart whose chosen type the page had stopped drawing stored that wrong type in BOTH
+    places (#1823's other half), so nothing stored can correct it. A `material_type` this
+    build cannot draw is left alone too — the Canvas's guess draws something.
+    """
+    if "chart_type" in config or material_type not in DESCRIPTIVES_CHART_TYPES:
+        return None
+    return {**config, "chart_type": material_type}
+
+
 @dataclass(frozen=True)
 class RcRepairScope:
-    """Which stored copies `normalise_rc_keys` may READ and which it may WRITE.
+    """Which stored copies a repair here (`normalise_rc_keys`, `stamp_drawn_chart_types`)
+    may READ and which it may WRITE.
 
     `project_ids` bounds what is read (None: every project); `material_ids` /
     `theme_ids` bound what is written (None: every row read). An embed is judged by
@@ -305,8 +350,8 @@ class RcRepairScope:
 
 
 @dataclass
-class RcKeyRepair:
-    """What one `normalise_rc_keys` run changed — and what it would not touch."""
+class StoredChartRepair:
+    """What one repair run changed — and what it would not touch."""
     materials: int = 0
     embeds: int = 0
     themes: int = 0
@@ -358,6 +403,34 @@ def rc_keys_need_repair(db: Session) -> bool:
     return False
 
 
+def chart_types_need_repair(db: Session) -> bool:
+    """🔴 #1823's startup gate, the same shape as `rc_keys_need_repair`: ONE query over
+    `materials`, its rows then judged as the repair judges them, so a row left alone on
+    purpose never holds the gate open. (`"rc_chart_type":` does not match the pattern:
+    it asks for the quote straight before the key.)"""
+    rows = (
+        db.query(Material.material_type, Material.config)
+        .filter(
+            Material.source_tab == DESCRIPTIVES_TAB,
+            Material.material_type.in_(sorted(DESCRIPTIVES_CHART_TYPES)),
+            not_(Material.config.like(_like_key("chart_type"), escape="\\")),
+        )
+        .all()
+    )
+    for material_type, raw in rows:
+        config = _parse_config(raw)
+        if config is None or is_qualitative(config):
+            continue
+        if config_with_drawn_type(config, material_type) is not None:
+            return True
+    return False
+
+
+#: A repair's rule for ONE material row, applied to every copy of its settings: the
+#: corrected config, or None when that copy is already right.
+ConfigFix = Callable[[dict], "dict | None"]
+
+
 def _parse_config(raw) -> dict | None:
     """A config as stored (a JSON string) or as a node carries it (a dict)."""
     if isinstance(raw, dict):
@@ -371,15 +444,17 @@ def _parse_config(raw) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _normalise_embeds(doc, tab_for_material, report: RcKeyRepair) -> bool:
-    """Normalise every chart embed in one Tiptap document, in place. True if any changed.
+def _repair_embeds(doc, fix_for_material, report: StoredChartRepair) -> bool:
+    """Repair every chart embed in one Tiptap document, in place. True if any changed.
 
-    The embed is judged by ITS material's row (`tab_for_material`); an ORPHAN —
+    The embed is judged by ITS material's row (`fix_for_material`); an ORPHAN —
     whose material is gone, or lives in another project — has no row to judge it
     by and is left exactly as it is. Its `config` keeps its shape (a JSON string,
     as `CanvasView` writes it, or a dict), and nothing else on the node is touched —
     the #808 figure baseline included, so an embed that drew the wrong figure says
-    "The figures have changed…" once it draws the right one.
+    "The figures have changed…" once it draws the right one. ⚠️ #1823's embeds drew the
+    right NUMBERS in the wrong form, and the baseline holds numbers, so theirs says
+    nothing: the release's upgrade note does.
     """
     changed = False
 
@@ -391,14 +466,14 @@ def _normalise_embeds(doc, tab_for_material, report: RcKeyRepair) -> bool:
         material_id = attrs.get("materialId")
         if not isinstance(material_id, int) or isinstance(material_id, bool):
             return
-        tab = tab_for_material(material_id)
-        if tab is None:
+        fix = fix_for_material(material_id)
+        if fix is None:
             return
         raw = attrs.get("config")
         config = _parse_config(raw)
         if config is None or is_qualitative(config):
             return
-        fixed = normalised_rc_config(config, tab)
+        fixed = fix(config)
         if fixed is None:
             return
         attrs["config"] = json.dumps(fixed) if isinstance(raw, str) else fixed
@@ -409,16 +484,16 @@ def _normalise_embeds(doc, tab_for_material, report: RcKeyRepair) -> bool:
     return changed
 
 
-def _normalise_content(content, tab_for_material, report: RcKeyRepair):
+def _repair_content(content, fix_for_material, report: StoredChartRepair):
     """A theme's `content` (a JSON string, or a dict inside a snapshot) with its
-    chart embeds normalised — or None when nothing in it changed."""
+    chart embeds repaired — or None when nothing in it changed."""
     doc = json.loads(content) if isinstance(content, str) else content
-    if not isinstance(doc, dict) or not _normalise_embeds(doc, tab_for_material, report):
+    if not isinstance(doc, dict) or not _repair_embeds(doc, fix_for_material, report):
         return None
     return json.dumps(doc) if isinstance(content, str) else doc
 
 
-def normalise_rc_keys(db: Session, *, scope: RcRepairScope) -> RcKeyRepair:
+def normalise_rc_keys(db: Session, *, scope: RcRepairScope) -> StoredChartRepair:
     """🔴 #1315 — write the truth about the R&C keys into every stored copy of a
     chart's settings: the material ROW (`materials.config`), every canvas chart
     embed's own copy (`canvas_themes.content`, the node's `config` attr), and every
@@ -441,36 +516,68 @@ def normalise_rc_keys(db: Session, *, scope: RcRepairScope) -> RcKeyRepair:
     `RcRepairScope.everything()`, behind `rc_keys_need_repair`) and
     `project_portability.import_project` (`RcRepairScope.imported`).
     """
-    report = RcKeyRepair()
+    return _repair_every_copy(
+        db, scope, "R&C key repair (#1315)",
+        lambda tab, _material_type: lambda config: normalised_rc_config(config, tab),
+    )
+
+
+def stamp_drawn_chart_types(db: Session, *, scope: RcRepairScope) -> StoredChartRepair:
+    """🔴 #1823 — give a Descriptives chart saved without a chart type the one the page
+    drew, in every stored copy of its settings: the same three stores as
+    `normalise_rc_keys`, over the same walk, with the same guarantees (idempotent, never
+    raises, writes ORM attributes only). The type is the ROW's `material_type`
+    (`config_with_drawn_type`); an orphan embed has no row and keeps guessing.
+
+    Callers: `data_repairs.repair_saved_chart_types` (startup + after a restore, behind
+    `chart_types_need_repair`) and `project_portability.import_project`.
+    """
+    return _repair_every_copy(
+        db, scope, "Chart type repair (#1823)",
+        lambda _tab, material_type: lambda config: config_with_drawn_type(config, material_type),
+    )
+
+
+def _repair_every_copy(
+    db: Session, scope: RcRepairScope, label: str, fix_for_row: Callable[[str, str], ConfigFix],
+) -> StoredChartRepair:
+    """Run one repair and say what it did. Never raises (`normalise_rc_keys`)."""
+    report = StoredChartRepair()
     try:
-        _run_rc_repair(db, scope, report)
+        _run_repair(db, scope, report, label, fix_for_row)
     except Exception:
         report.failures += 1
-        logger.exception("R&C key repair (#1315) stopped early; what it had changed stands")
+        logger.exception("%s stopped early; what it had changed stands", label)
     if report.disagreements:
         logger.warning(
-            "R&C key repair (#1315): left %d material(s) untouched — their source_tab and "
+            "%s: left %d material(s) untouched — their source_tab and "
             "material_type name different tabs (ids %s%s)",
-            len(report.disagreements), report.disagreements[:20],
+            label, len(report.disagreements), report.disagreements[:20],
             "…" if len(report.disagreements) > 20 else "",
         )
     if report.changed:
         logger.info(
-            "R&C key repair (#1315): %d material(s), %d embed(s) in %d theme(s), %d snapshot(s)",
-            report.materials, report.embeds, report.themes, report.snapshots,
+            "%s: %d material(s), %d embed(s) in %d theme(s), %d snapshot(s)",
+            label, report.materials, report.embeds, report.themes, report.snapshots,
         )
     return report
 
 
-def _run_rc_repair(db: Session, scope: RcRepairScope, report: RcKeyRepair) -> None:
-    # 1. Every material row in scope: its verdict (read), and its config (written).
+def _run_repair(
+    db: Session, scope: RcRepairScope, report: StoredChartRepair, label: str,
+    fix_for_row: Callable[[str, str], ConfigFix],
+) -> None:
+    """The ONE walk over every stored copy. `fix_for_row(tab, material_type)` is asked once
+    per material row whose two columns agree, and its answer judges that row's config and
+    every embed of it."""
+    # 1. Every material row in scope: its fix (read), and its config (written).
     q = (
         db.query(Material, MaterialCollection.project_id)
         .join(MaterialCollection, Material.collection_id == MaterialCollection.id)
     )
     if scope.project_ids is not None:
         q = q.filter(MaterialCollection.project_id.in_(scope.project_ids))
-    verdict: dict[int, tuple[int, str]] = {}
+    verdict: dict[int, tuple[int, ConfigFix]] = {}
     for material, project_id in q.all():
         try:
             writable = scope.material_ids is None or material.id in scope.material_ids
@@ -484,28 +591,29 @@ def _run_rc_repair(db: Session, scope: RcRepairScope, report: RcKeyRepair) -> No
             config = _parse_config(material.config)
             if config is None:
                 if writable:
-                    logger.warning("R&C key repair (#1315): material %s has an unreadable config; skipped", material.id)
+                    logger.warning("%s: material %s has an unreadable config; skipped", label, material.id)
                     report.failures += 1
                 continue
             if is_qualitative(config):
                 continue
-            verdict[material.id] = (project_id, tab)
+            fix = fix_for_row(tab, material.material_type)
+            verdict[material.id] = (project_id, fix)
             if not writable:
                 continue
-            fixed = normalised_rc_config(config, tab)
+            fixed = fix(config)
             if fixed is not None:
                 material.config = json.dumps(fixed)
                 report.materials += 1
         except Exception:
             report.failures += 1
-            logger.exception("R&C key repair (#1315): material %s skipped", material.id)
+            logger.exception("%s: material %s skipped", label, material.id)
 
     def judge(project_id: int):
-        def tab_for_material(material_id: int) -> str | None:
+        def fix_for_material(material_id: int) -> ConfigFix | None:
             found = verdict.get(material_id)
             # Another project's material is not this embed's row — an orphan here.
             return found[1] if found is not None and found[0] == project_id else None
-        return tab_for_material
+        return fix_for_material
 
     # 2. Every theme holding a chart embed: its copies.
     tq = (
@@ -519,13 +627,13 @@ def _run_rc_repair(db: Session, scope: RcRepairScope, report: RcKeyRepair) -> No
         tq = tq.filter(CanvasTheme.id.in_(scope.theme_ids))
     for theme, project_id in tq.all():
         try:
-            new_content = _normalise_content(theme.content, judge(project_id), report)
+            new_content = _repair_content(theme.content, judge(project_id), report)
             if new_content is not None:
                 theme.content = new_content
                 report.themes += 1
         except Exception:
             report.failures += 1
-            logger.exception("R&C key repair (#1315): canvas theme %s skipped", theme.id)
+            logger.exception("%s: canvas theme %s skipped", label, theme.id)
 
     # 3. Every snapshot holding a chart embed: the theme content it would restore.
     if not scope.snapshots:
@@ -547,7 +655,7 @@ def _run_rc_repair(db: Session, scope: RcRepairScope, report: RcKeyRepair) -> No
             for item in themes:
                 if not isinstance(item, dict) or not item.get("content"):
                     continue
-                new_content = _normalise_content(item["content"], judge(project_id), report)
+                new_content = _repair_content(item["content"], judge(project_id), report)
                 if new_content is not None:
                     item["content"] = new_content
                     changed = True
@@ -556,4 +664,4 @@ def _run_rc_repair(db: Session, scope: RcRepairScope, report: RcKeyRepair) -> No
                 report.snapshots += 1
         except Exception:
             report.failures += 1
-            logger.exception("R&C key repair (#1315): canvas snapshot %s skipped", snapshot.id)
+            logger.exception("%s: canvas snapshot %s skipped", label, snapshot.id)

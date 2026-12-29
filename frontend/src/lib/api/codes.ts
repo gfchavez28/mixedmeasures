@@ -53,6 +53,9 @@ export const codesApi = {
     api.post<Code>(`/projects/${projectId}/codes`, data).then(res => res.data),
   update: (projectId: number, id: number, data: Partial<Code>) =>
     api.patch<Code>(`/projects/${projectId}/codes/${id}`, data).then(res => res.data),
+  /** Only a code nothing uses: the server answers 409 and says what does (#2061). */
+  delete: (projectId: number, id: number) =>
+    api.delete(`/projects/${projectId}/codes/${id}`).then(res => res.data),
   /**
    * #35 — declare, replace, or clear this code's rating scale.
    *

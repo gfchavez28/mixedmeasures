@@ -42,8 +42,8 @@ const COMPARISON = { ...SAVED, tab: 'relationships', rel_view: 'comparisons', co
 const BAR = { ...SAVED, tab: 'descriptives', chart_type: 'bar', group_by: 'Score group' }
 const SATURATION = { ...SAVED, tab: 'descriptives', chart_type: 'saturation', group_by: 'Score group' }
 
-const REFUSAL = '“Score <b>group</b>” cannot form groups while blind: it comes from participant scores, '
-  + "which combine every coder's ratings, so its groups would show your colleagues' judgements."
+const REFUSAL = '“Score <b>group</b>” cannot form groups while blind: it is worked out from coding that '
+  + "includes your colleagues', so its groups would show their judgements."
 const refused = Object.assign(new Error('409'), { status: 409, response: { data: { detail: REFUSAL } } })
 
 beforeEach(() => {
@@ -89,7 +89,8 @@ describe('a qualitative chart export asks the ratings question of the viewer (#1
     expect(t.md).not.toMatch(/(?<!\\)<b>/)             // (CommonMark reads `\<` as a literal `<`)
     expect(t.html).toContain('cannot form groups while blind')
     expect(t.html).toContain('&lt;b&gt;group&lt;/b&gt;')
-    expect(t.table ?? null).toBeNull()                 // no table: Word prints its own fallback
+    expect(t.table ?? null).toBeNull()                 // no table: Word prints the sentence (#1637),
+    expect(t.message).toContain('<b>group</b>')        // as words: a Word run is never markup
   })
 
   it('another failure is still a failure (no sentence invented)', async () => {
@@ -103,5 +104,6 @@ describe('a qualitative chart export asks the ratings question of the viewer (#1
     const t = (await fetchChartTables(themeWithChart(COMPARISON), 1, lens(true, null))).get(1)!
     expect(codeAnalysisApi.demographicComparison).not.toHaveBeenCalled()
     expect(t.md).toContain('the coder could not be identified while blind mode is on')
+    expect(t.message).toContain('the coder could not be identified while blind mode is on')
   })
 })

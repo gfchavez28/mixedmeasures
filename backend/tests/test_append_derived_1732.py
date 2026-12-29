@@ -69,7 +69,7 @@ def _append(db, ds, user, header, mapping, rows, *, skip_duplicates=False):
             ],
             "skip_duplicates": skip_duplicates,
         }),
-        encoding="utf-8", user=user, db=db,
+        user=user, db=db,
     ))
     db.expire_all()
     return resp

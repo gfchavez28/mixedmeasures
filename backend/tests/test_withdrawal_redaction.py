@@ -43,10 +43,8 @@ def focus_group(db_session):
     other = Participant(id=2, project_id=1, identifier="P08", display_name="Sam")
     db.add_all([withdrawer, other]); db.flush()
 
-    sp_w = Speaker(id=1, project_id=1, name="Maria", original_label="SPEAKER_01",
-                   participant_id=1)
-    sp_o = Speaker(id=2, project_id=1, name="Sam", original_label="SPEAKER_02",
-                   participant_id=2)
+    sp_w = Speaker(id=1, project_id=1, name="Maria", participant_id=1)
+    sp_o = Speaker(id=2, project_id=1, name="Sam", participant_id=2)
     db.add_all([sp_w, sp_o]); db.flush()
 
     db.add_all([
@@ -155,7 +153,6 @@ class TestTheIdentity:
         sp = db.get(Speaker, 1)
         assert sp is not None
         assert sp.name.startswith(WITHDRAWN_SPEAKER_PREFIX)
-        assert sp.original_label is None, "the import label identifies too"
         assert sp.participant_id is None
 
     def test_two_withdrawals_stay_two_speakers(self, focus_group):

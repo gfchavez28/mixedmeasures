@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 from .dataset_import import CsvRecords, OverlongRecords
 from .timestamp import parse_timestamp
+from .uploaded_text import TextFile, read_uploaded_text
 
 # 🔴 **A transcript reads through `CsvRecords`, the dataset doors' reader (#1127).**
 # It was a `csv.DictReader(io.StringIO(text))` of its own, and that reader had five
@@ -32,6 +33,8 @@ class CSVPreviewResult:
     # #1127: rows with more values than headings — usually an unquoted comma in the
     # text, which cuts the turn there. The dataset doors' payload shape (#985).
     overlong_records: dict = field(default_factory=dict)
+    # #1233: words for the researcher to check, when the file was read as Windows text.
+    words_to_check: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -106,15 +109,15 @@ def _row(positions: dict[str, int], cells: list[str]) -> dict[str, str]:
     return {h: (cells[i] if i < len(cells) else "") for h, i in positions.items()}
 
 
-def _records(file_content: bytes, encoding: str) -> CsvRecords:
+def _records(file_content: bytes) -> CsvRecords:
     """The transcript's records — raises `CsvReadError` (a `csv.Error` AND a
-    `ValueError`) naming the line, for a file the reader refuses."""
-    return CsvRecords(file_content.decode(encoding))
+    `ValueError`) naming the line, for a file the reader refuses, and
+    `UnreadableTextError` for one whose letters could not be read (#1233)."""
+    return CsvRecords(read_uploaded_text(file_content, TextFile.CSV).text)
 
 
 def preview_csv(
     file_content: bytes,
-    encoding: str = 'utf-8',
     sample_size: int = 10
 ) -> CSVPreviewResult:
     """
@@ -122,13 +125,13 @@ def preview_csv(
 
     Args:
         file_content: Raw file bytes
-        encoding: File encoding
         sample_size: Number of rows to preview
 
     Returns:
         Preview result with headers, sample, and detected columns
     """
-    records = _records(file_content, encoding)
+    read = read_uploaded_text(file_content, TextFile.CSV)
+    records = CsvRecords(read.text)
     headers = records.header
     positions = _heading_positions(headers)
     detected_columns = detect_columns(headers)
@@ -166,6 +169,7 @@ def preview_csv(
         detected_columns=detected_columns,
         unique_values_by_column=unique_values_sorted,
         overlong_records=records.overlong.as_payload(),
+        words_to_check=read.words_to_check,
     )
 
 
@@ -173,7 +177,6 @@ def parse_csv_streaming(
     file_content: bytes,
     column_mapping: dict,
     speaker_mapping: dict,
-    encoding: str = 'utf-8'
 ) -> Generator[ImportedSegment, None, None]:
     """
     Parse CSV file and yield segments.
@@ -182,12 +185,11 @@ def parse_csv_streaming(
         file_content: Raw file bytes
         column_mapping: Maps 'speaker', 'text', 'start_time', 'end_time' to column names
         speaker_mapping: Maps original speaker labels to normalized names
-        encoding: File encoding
 
     Yields:
         ImportedSegment objects
     """
-    yield from _segments(_records(file_content, encoding), column_mapping, speaker_mapping)
+    yield from _segments(_records(file_content), column_mapping, speaker_mapping)
 
 
 def _segments(
@@ -311,7 +313,6 @@ def import_csv_to_segments(
     file_content: bytes,
     column_mapping: dict,
     speaker_mapping: dict,
-    encoding: str = 'utf-8',
     normalize_times: bool = True
 ) -> tuple[list[ImportedSegment], list[str]]:
     """
@@ -321,14 +322,13 @@ def import_csv_to_segments(
         file_content: Raw file bytes
         column_mapping: Maps column types to header names
         speaker_mapping: Maps original speaker labels to normalized names
-        encoding: File encoding
         normalize_times: Whether to normalize timestamps to start at 0
 
     Returns:
         Tuple of (list of ImportedSegment, list of warning strings).
         Warnings include backward-timestamp detection (#356).
     """
-    records = _records(file_content, encoding)
+    records = _records(file_content)
     segments = list(_segments(records, column_mapping, speaker_mapping))
 
     if normalize_times and segments:

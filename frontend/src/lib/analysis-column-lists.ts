@@ -42,7 +42,11 @@ function asColumn(d: AnalysisDemographicItem): AnalysisColumnItem {
 /** Each dataset with every column the payload names for it, demographic ones included. */
 export function datasetsWithDemographics(data: AnalysisColumnsResponse | undefined): AnalysisDatasetGroup[] {
   if (!data) return []
-  const out = data.datasets.map(ds => ({ id: ds.id, name: ds.name, columns: [...ds.columns] }))
+  // `participant_linked` rides along (#1357 LIVE-07); a dataset made up below from its demographic
+  // items alone has none to carry, which its readers treat as not linked.
+  const out: AnalysisDatasetGroup[] = data.datasets.map(ds => ({
+    id: ds.id, name: ds.name, columns: [...ds.columns], participant_linked: ds.participant_linked,
+  }))
   const byId = new Map(out.map(ds => [ds.id, ds]))
   const listed = new Set(data.datasets.flatMap(ds => ds.columns.map(c => c.id)))
   // Tolerant of a payload that leaves the member out (a fixture, an older server).

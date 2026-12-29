@@ -21,10 +21,12 @@ import { SINGLE_VALUE_SD_NOTE } from '@/lib/untested-groups'
 afterEach(cleanup)
 
 const SIG = { show_05: true, show_01: true, show_001: true }
+/** One variable tested, so nothing to adjust for (#1859). */
+const ONE = { correction: 'holm', family_size: 1 }
 
 function anova(): TestResult {
   return {
-    test_type: 'one_way_anova', statistic: 104.4298, df: 1, df2: 9, p: 0.000003,
+    test_type: 'one_way_anova', statistic: 104.4298, df: 1, df2: 9, p: 0.000003, p_adjusted: 0.000003,
     effect_size: 0.92, effect_size_type: 'eta_squared', effect_size_label: 'large',
     omega_squared: 0.91, omega_squared_label: 'large', post_hoc: null,
     effect_size_ci_lower: null, effect_size_ci_upper: null,
@@ -33,7 +35,7 @@ function anova(): TestResult {
 
 function mw(method: string | undefined): TestResult {
   return {
-    test_type: 'mann_whitney_u', statistic: 22, df: 18, df2: null, p: 0.035463,
+    test_type: 'mann_whitney_u', statistic: 22, df: 18, df2: null, p: 0.035463, p_adjusted: 0.035463,
     effect_size: 0.56, effect_size_type: 'rank_biserial_r', effect_size_label: 'large',
     omega_squared: null, omega_squared_label: null, post_hoc: null,
     effect_size_ci_lower: null, effect_size_ci_upper: null,
@@ -68,13 +70,13 @@ function mwRow(method: string | undefined): ComparisonRow {
 
 describe('#1329 — a one-value group is shown and said to be left out', () => {
   it('the table says which group its tests left out', () => {
-    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C'])]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C'])]} sigLevels={SIG} basis={ONE} />)
     expect(screen.getByTestId('untested-groups-notes')).toHaveTextContent(
       'C has only one value, so it is shown without an SD and left out of the tests.')
   })
 
   it('the empty SD cell says why, never "SD = null"', () => {
-    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C'])]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C'])]} sigLevels={SIG} basis={ONE} />)
     const table = screen.getByRole('table', { name: 'Group comparison statistics' })
     expect(within(table).getByTitle(SINGLE_VALUE_SD_NOTE)).toHaveTextContent('—')
     expect(within(table).queryByTitle('SD = null')).toBeNull()
@@ -84,29 +86,29 @@ describe('#1329 — a one-value group is shown and said to be left out', () => {
 
   it('several rows name their variable', () => {
     const second = { ...abcRow(['C']), label: 'Other', source_id: 9 }
-    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C']), second]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(['C']), second]} sigLevels={SIG} basis={ONE} />)
     const notes = screen.getByTestId('untested-groups-notes')
     expect(notes).toHaveTextContent('Score: C has only one value')
     expect(notes).toHaveTextContent('Other: C has only one value')
   })
 
   it('an older payload, or a row that leaves nobody out, says nothing', () => {
-    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(undefined)]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow(undefined)]} sigLevels={SIG} basis={ONE} />)
     expect(screen.queryByTestId('untested-groups-notes')).toBeNull()
     cleanup()
-    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow([])]} sigLevels={SIG} />)
+    render(<GroupComparisonTable groups={['A', 'B', 'C']} rows={[abcRow([])]} sigLevels={SIG} basis={ONE} />)
     expect(screen.queryByTestId('untested-groups-notes')).toBeNull()
   })
 
   it('the chart strip says it too', () => {
-    render(<ComparisonTestStrip rows={[abcRow(['C'])]} sigLevels={SIG} />)
+    render(<ComparisonTestStrip rows={[abcRow(['C'])]} sigLevels={SIG} basis={ONE} />)
     expect(screen.getByText(/C has only one value/)).toBeInTheDocument()
   })
 })
 
 describe('#1326 STAT-12 — a Mann–Whitney p says how it was computed', () => {
   it('the cell names its method in text a screen reader reaches, and the footer says it', () => {
-    render(<GroupComparisonTable groups={['x', 'y']} rows={[mwRow('exact')]} sigLevels={SIG} nonparametric />)
+    render(<GroupComparisonTable groups={['x', 'y']} rows={[mwRow('exact')]} sigLevels={SIG} basis={ONE} nonparametric />)
     const table = screen.getByRole('table', { name: 'Group comparison statistics' })
     const pCell = within(table).getByText(/\(exact p\)/).closest('td')!
     expect(pCell).toHaveAttribute('title', expect.stringContaining('(exact p)'))
@@ -114,12 +116,12 @@ describe('#1326 STAT-12 — a Mann–Whitney p says how it was computed', () => 
   })
 
   it('the strip carries the method beside the p', () => {
-    render(<ComparisonTestStrip rows={[mwRow('normal_approximation')]} sigLevels={SIG} />)
+    render(<ComparisonTestStrip rows={[mwRow('normal_approximation')]} sigLevels={SIG} basis={ONE} />)
     expect(screen.getByText(/normal approximation, continuity-corrected/)).toBeInTheDocument()
   })
 
   it('a payload with no method says none', () => {
-    render(<GroupComparisonTable groups={['x', 'y']} rows={[mwRow(undefined)]} sigLevels={SIG} nonparametric />)
+    render(<GroupComparisonTable groups={['x', 'y']} rows={[mwRow(undefined)]} sigLevels={SIG} basis={ONE} nonparametric />)
     expect(screen.queryByText(/exact p/)).toBeNull()
     expect(screen.getByText('Mann-Whitney U test')).toBeInTheDocument()
   })

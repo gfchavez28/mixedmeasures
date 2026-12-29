@@ -229,7 +229,8 @@ describe('the Codebook page\'s code panel (#1946 (a))', () => {
       universal_codes: c.is_universal ? [node(c)] : [], tree: [],
       uncategorized_codes: c.is_universal ? [] : [node(c)],
     } as unknown as CodebookTreeResponse
-    wrap(<CodebookPeekPanel projectId={1} selection={`code:${c.id}`} treeData={tree} onSelect={() => {}} onClose={() => {}} />)
+    wrap(<CodebookPeekPanel projectId={1} selection={`code:${c.id}`} treeData={tree} onSelect={() => {}} onClose={() => {}}
+          onCompareScores={() => {}} compareHidden={false} onEditCode={() => {}} descriptionDrafts={new Map()} />)
   }
 
   it('shows the scale — range, step, anchors — with an Edit door that opens the dialog', async () => {

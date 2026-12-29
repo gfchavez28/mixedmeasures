@@ -100,6 +100,8 @@ class MergeCoderPreview(BaseModel):
     coder_type: str
     archived: bool
     file_app_count: int
+    # #2017 — the "fully coded" marks this person brings (0 from a file written before).
+    file_mark_count: int
     local_match: MergeCoderMatch | None = None
     name_in_use: MergeCoderNameInUse | None = None
     match_options: list[MergeCoderOption] = []
@@ -250,6 +252,15 @@ class MergeReport(BaseModel):
     # linked to ANOTHER record of the same dataset: re-inserted LINKED TO NOBODY (one
     # record per person per dataset), so the researcher decides which is theirs.
     records_reinserted_unlinked: int = 0
+    # #1629 — "fully coded" marks, each counted once by what it did here (#2038,
+    # `coding_marks.ImportedMarks`): new here; joined to the same person's mark here, which
+    # then says more; or already said by it. And the marks on open-text questions NOT kept
+    # (this project's and the copy's), because the two copies hold different answers and each
+    # coder had only read their own.
+    coding_marks_added: int = 0
+    coding_marks_updated: int = 0
+    coding_marks_duplicates_skipped: int = 0
+    question_marks_dropped: int = 0
 
 
 class ProjectImportResult(BaseModel):

@@ -151,6 +151,8 @@ class ParticipantRoute:
     #: Segment targets: not merged/split away (#500). Dataset cells have no
     #: soft-delete, so they are always visible.
     target_visible: bool = True
+    #: Dataset-cell targets: the open-text question the cell answers. None for a segment.
+    dataset_column_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -359,12 +361,13 @@ def resolve_participants(
     )
     for chunk in _chunks(value_ids):
         rows = (
-            db.query(DatasetValue.id, DatasetRow.participant_id, DatasetRow.dataset_id)
+            db.query(DatasetValue.id, DatasetRow.participant_id, DatasetRow.dataset_id,
+                     DatasetValue.column_id)
             .join(DatasetRow, DatasetValue.row_id == DatasetRow.id)
             .filter(DatasetValue.id.in_(chunk))
             .all()
         )
-        for value_id, participant_id, dataset_id in rows:
+        for value_id, participant_id, dataset_id, column_id in rows:
             if dataset_id not in project_datasets:
                 continue  # another project's cell is ABSENT, never unresolved
             dataset_values[value_id] = ParticipantRoute(
@@ -376,6 +379,7 @@ def resolve_participants(
                 # A DatasetValue has no soft-delete: nothing hides one but
                 # deleting it, which removes the coding too.
                 target_visible=True,
+                dataset_column_id=column_id,
             )
 
     return ParticipantResolution(segments=segments, dataset_values=dataset_values)

@@ -4,15 +4,23 @@
  * cannot follow a viewer: while blind the server leaves those columns out of the Data
  * view and the Participants page's profile (and out of the files — the server says it
  * there, `participant_scores.RATING_COLUMNS_WITHHELD_NOTE`).
+ *
+ * 🔴 Row 62 — true of BOTH kinds of column the tool works out: a rating score, and whether a
+ * code was applied. The second may hold one chosen colleague's coding, so a sentence here says
+ * the column INCLUDES colleagues' work, never that it combines everyone's ratings.
  */
 export function withheldRatingColumnsNotice(count: number): string | null {
   if (!count) return null
-  const what = count === 1 ? '1 rating column is' : `${count} rating columns are`
-  return `${what} hidden while blind. ${WITHHELD_RATING_COLUMNS_REASON}`
+  return count === 1
+    ? `1 column worked out from coding is hidden while blind. ${SHOWS_ONE}`
+    : `${count} columns worked out from coding are hidden while blind. ${SHOWS_MANY}`
 }
 
-const WITHHELD_RATING_COLUMNS_REASON =
-  "A participant score combines every coder's ratings, so it would show your colleagues' judgements."
+const SHOWS_ONE = "It includes your colleagues' work, so it would show their judgements."
+const SHOWS_MANY = "They include your colleagues' work, so they would show their judgements."
+
+/** What such a variable is, inside a sentence about one by name. */
+export const INCLUDES_COLLEAGUES = "worked out from coding that includes your colleagues'"
 
 /**
  * #1701 (D381) — the same notice where the count is not one number: Text Coding's By Text
@@ -26,7 +34,7 @@ export function withheldRatingColumnsNoticeAcross(counts: readonly number[]): st
   if (withheld.length === counts.length && withheld.every(n => n === withheld[0])) {
     return withheldRatingColumnsNotice(withheld[0])
   }
-  return `Rating columns are hidden while blind. ${WITHHELD_RATING_COLUMNS_REASON}`
+  return `Columns worked out from coding are hidden while blind. ${SHOWS_MANY}`
 }
 
 /**
@@ -49,16 +57,16 @@ export function variablesInDataset(shown: number, withheld: number | undefined):
 export function withheldGroupScoresNotice(count: number): string | null {
   if (!count) return null
   const what = count === 1 ? "1 variable group's score is" : `${count} variable groups' scores are`
-  return `${what} hidden while blind. A group holding a participant score combines every coder's ratings, so it would show your colleagues' judgements.`
+  return `${what} hidden while blind. Each group holds a variable ${INCLUDES_COLLEAGUES}, so its score would show their judgements.`
 }
 
 /** #1615 — the Variables view's *Observed values* for a score (or a variable built from one). */
 export const WITHHELD_VALUES_NOTICE =
-  "Observed values are hidden while blind. A participant score combines every coder's ratings, so its values would show your colleagues' judgements."
+  `Observed values are hidden while blind. This variable is ${INCLUDES_COLLEAGUES}, so its values would show their judgements.`
 
 /** #1615 — the computed-variable dialog's preview over a score. */
 export const WITHHELD_PREVIEW_NOTICE =
-  "The preview is hidden while blind: this expression reads a participant score, which combines every coder's ratings."
+  `The preview is hidden while blind: this expression reads a variable ${INCLUDES_COLLEAGUES}.`
 
 /**
  * #1615 — what the Quantitative page says when its SELECTION names a rating score the viewer
@@ -68,8 +76,9 @@ export const WITHHELD_PREVIEW_NOTICE =
  */
 export function withheldSelectionNotice(count: number): string | null {
   if (!count) return null
-  const what = count === 1 ? '1 selected variable is a rating score' : `${count} selected variables are rating scores`
-  return `${what}, left out while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.`
+  return count === 1
+    ? `1 selected variable is worked out from coding, and left out while blind. ${SHOWS_ONE}`
+    : `${count} selected variables are worked out from coding, and left out while blind. ${SHOWS_MANY}`
 }
 
 /**
@@ -79,7 +88,7 @@ export function withheldSelectionNotice(count: number): string | null {
  * report's note (`buildJointDisplayReport`), so the Report view and every export carry it.
  */
 export function withheldAttributionNote(columnName: string): string {
-  return `${columnName} is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings.`
+  return `${columnName} is left out of the quotes' attribution while blind: it is ${INCLUDES_COLLEAGUES}.`
 }
 
 /** D286 — the column's name to say, read from the pins' answer; null when nothing was left out. */

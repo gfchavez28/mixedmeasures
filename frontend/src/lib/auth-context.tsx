@@ -85,13 +85,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     window.addEventListener('mousemove', onActivity)
-    window.addEventListener('keydown', onActivity)
+    // CAPTURE, not bubble (#2016): a key pressed inside a popover, a dialog or a menu stops
+    // there (`lib/keyboard-scope.ts::keepKeyInOverlay`), and someone typing a long memo in a
+    // dialog is not inactive. The capture phase reaches window before anything can stop it.
+    window.addEventListener('keydown', onActivity, true)
     window.addEventListener('click', onActivity)
     const interval = setInterval(checkInactivity, ACTIVITY_THROTTLE_MS)
 
     return () => {
       window.removeEventListener('mousemove', onActivity)
-      window.removeEventListener('keydown', onActivity)
+      window.removeEventListener('keydown', onActivity, true)
       window.removeEventListener('click', onActivity)
       clearInterval(interval)
     }

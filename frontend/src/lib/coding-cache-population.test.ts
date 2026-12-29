@@ -47,6 +47,7 @@ const CLASSIFICATION: Record<string, Row> = {
   'text-column-readonly': D, 'canvas-qual-chart': D, 'canvas-qual-saturation': D,
   'canvas-qual-comparison': D, 'rating-queue': D, 'text-filtered-freq': D,
   'text-crosstab': D, 'text-density': D, 'text-length': D,
+  'participant-codes': D, 'participant-code-counts': D,
   'joint-display': D, 'joint-display-passages': D, 'joint-display-cases': D, 'joint-display-listing': D,
   'metrics': D, 'canvas-chart': D,
   // ── local: a workbench's own active list ──
@@ -65,13 +66,21 @@ const CLASSIFICATION: Record<string, Row> = {
   'text-columns': { kind: 'gap', entry: `coded_rows in the column picker — ${GAP_ELSEWHERE}` },
   // ── not: a coding does not move it ──
   'coders': not('the roster — RESET by what adds coders (#964)'),
+  'coding-marks': not('what a coder SAID they finished (#1629); a code edit moves it, which its hook watches'),
+  // Row 62: a coding does move one field (whether a question holds any), and nothing outlives
+  // the window to go stale: both are read as it opens and dropped as it closes (`gcTime: 0`).
+  'code-variables': not('fetched fresh inside its dialog'),
+  'code-variables-preview': not('fetched fresh inside its dialog; worked out from the marks, never the codings'),
+  // Row 65: EVERY act moves it, so no list of acts could mark it. The page reads it again each time it
+  // opens (`refetchOnMount: 'always'`), and nothing is coded while it is on screen.
+  'audit-trail': not('read again on every arrival'),
   'backup-safety-copies': not('backup files'), 'backup-list': not('backup files'), 'backup-status': not('backup files'),
   'all-notes': not('notes'), 'notes': not('notes'), 'document-notes': not('notes'), 'observation-notes': not('notes'), 'text-notes': not('notes'),
   'memos': not('memos'), 'entity-memos': not('memos'), 'scratchpad': not('quick jots'),
   'excerpts': not('quotes and their text, no codes'), 'quote-board-config': not('card order'),
   'analysis-columns': not('dataset columns'), 'analysis-cross-tab': not('dataset values (qual-client.md §3: a separate class)'),
   'analysis-domains': not('dataset domains'), 'correlation-matrix': not('dataset values'), 'scatter-matrix': not('dataset values'),
-  'group-comparison': not('dataset values'), 'dq-patterns': not('dataset values'), 'dq-summary': not('dataset values'),
+  'group-comparison': not('dataset values'), 'comparable-datasets': not('dataset values, and never kept (gcTime 0)'), 'dq-patterns': not('dataset values'), 'dq-summary': not('dataset values'),
   'canvas-comparison': not('dataset values'), 'canvas-cross-tab': not('dataset values'),
   'statistical-tests': not('saved dataset tests'), 'domain-scores': not('dataset domain scores'), 'domain-suggestions': not('dataset domains'),
   'dataset': not('dataset structure'), 'datasets': not('dataset list (its managed_stale is marked after a RATING by invalidateAfterRating, #1425)'),
@@ -80,6 +89,9 @@ const CLASSIFICATION: Record<string, Row> = {
   // with a coding too — an input class of the score; marked after a RATING (#1425), the
   // coding half is #1414's 60 s class.
   'dataset-data': not('cell values'), 'project-columns': not('dataset structure'),
+  // 🔴 #1627 (D441) — made once and held: NOTHING may make it again behind the researcher.
+  'record-list': not('the order of the Data grid, which stands until it is asked for again'),
+  'record-list-filter': not('dataset values, counted fresh each time the filter is opened (gcTime 0)'),
   'column-frequencies': not('value frequencies'), 'recode-definitions': not('recodes'), 'rekey-plan': not('recodes'),
   'reverse-columns': not('recodes'), 'column-removal-plan': not('dataset structure'), 'dataset-removal-plan': not('dataset structure'),
   'equivalence-groups': not('crosswalk'), 'link-by-column-preview': not('participant linking'), 'linkable-rows': not('participant linking'),

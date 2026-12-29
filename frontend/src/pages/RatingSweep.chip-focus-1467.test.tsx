@@ -1,23 +1,22 @@
 /**
- * #1467 — choosing a code on the Ratings page keeps the chip the coder pressed (D132).
+ * Who has the keyboard on the Ratings page while its question changes (#1467 D132, D133, #1949 D430).
  *
- * Name-sweep run 15 (2026-10-29) measured it with the queue request held 3 s:
- * pressing *Supervisor support 6* by keyboard left `document.activeElement` on
- * `<body>`, and the filter row read *"All codes 0"* until the answer arrived. The
- * chip row was built from the NEW filter's query, which had no answer yet, so it
- * held only *All codes* — and the pressed chip unmounted.
+ * Two rules meet. A code chosen hands the keyboard to the scale, where digits rate. A search must NOT: it
+ * brings up another segment while it is being typed, and *3 years* would rate that one 3. (The file's name
+ * is from when the codes were chips: name-sweep run 15 measured focus falling to `<body>` and the row reading
+ * *All codes 0* while a code's answer was awaited.)
  *
- * The chip row now reads the last ANSWERED queue. `per_code` is UNFILTERED
- * (#979), so that answer counts what the chips count; only the chips read it —
- * the walk still waits for the new filter. Each case holds the filtered request
- * open, because an answer that lands at once hides the window entirely.
+ * The cases that matter hold a request open, because an answer that lands at once hides the window.
  */
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
-import type { RatingQueueEntry, RatingQueueResponse } from '@/lib/api/coding'
+import {
+  chooseCode, codeMenu, onScale, openCodeMenu, pressKey, progress, RatingServer, searchBox, shown, stubMenuDom, tab, tabs,
+  waiting, type Asked,
+} from '@/test-support/rating-server'
 
 const getRatingQueue = vi.fn()
 const setMagnitude = vi.fn()
@@ -26,6 +25,7 @@ vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return {
     ...actual,
+    codesApi: { ...actual.codesApi, list: () => Promise.resolve({ codes: [] }) },
     codingApi: {
       ...actual.codingApi,
       getRatingQueue: (...a: unknown[]) => getRatingQueue(...a),
@@ -33,44 +33,15 @@ vi.mock('@/lib/api', async () => {
     },
   }
 })
-
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 3 } }) }))
 let projectId = 1
-vi.mock('@/layouts/ProjectLayout', () => ({
-  useProjectLayout: () => ({ projectId, setBreadcrumbLabel: vi.fn() }),
-}))
+vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId, setBreadcrumbLabel: vi.fn() }) }))
 
 import RatingSweep from './RatingSweep'
 
-const BIPOLAR = {
-  min: -1, max: 1, step: 0.5,
-  anchors: [{ value: -1, label: 'strongly negative' }, { value: 1, label: 'strongly positive' }],
-}
-const NAMES: Record<number, string> = { 7: 'District support', 9: 'Supervisor support' }
-
-const entry = (segmentId: number, codeId: number): RatingQueueEntry => ({
-  code_id: codeId, code_name: NAMES[codeId], code_color: null, scale: BIPOLAR,
-  target_kind: 'segment', segment_id: segmentId, dataset_value_id: null,
-  source_type: 'conversation', source_id: 3, source_label: 'Interview one',
-  text: `Passage ${segmentId}.`,
-  start_time: null, end_time: null, record_identifier: null, n_targets: 1,
-})
-
-/** The server's unrated applications (a test may add one, as another screen would). */
-let unrated: RatingQueueEntry[] = []
-
-function answer(codeId: number | undefined): RatingQueueResponse {
-  const scoped = codeId == null ? unrated : unrated.filter(e => e.code_id === codeId)
-  const per = new Map<number, number>()
-  for (const e of unrated) per.set(e.code_id, (per.get(e.code_id) ?? 0) + 1)
-  return {
-    entries: scoped, total: scoped.length, truncated: false,
-    // Unfiltered whatever the filter (#979).
-    per_code: [...per].map(([code_id, outstanding]) => ({ code_id, code_name: NAMES[code_id], outstanding })),
-  }
-}
-
-/** The requests held open, as `project:code` (`all` = no code), until the test lets one answer. */
-let held = new Set<string>()
+let server: RatingServer
+/** The questions held open until the test lets one be answered. */
+let held: (project: number, asked: Asked) => boolean
 let release: (() => void) | null = null
 
 function renderSweep() {
@@ -84,142 +55,201 @@ function renderSweep() {
   return { rerender: () => view.rerender(tree()) }
 }
 
-const chip = (name: RegExp) => screen.getByRole('button', { name })
-const chipNames = () =>
-  Array.from(screen.getByRole('group', { name: 'Work through one code' }).querySelectorAll('button'))
-    .map(b => b.textContent)
-
-/** Press a chip the way a keyboard does: focus it, then activate it. */
-function pressByKeyboard(button: HTMLElement) {
-  button.focus()
-  expect(document.activeElement).toBe(button)
-  fireEvent.click(button)
+/** Types as a person does: in the box, a character at a time. */
+function type(text: string) {
+  const box = searchBox()
+  act(() => box.focus())
+  for (let i = 1; i <= text.length; i++) fireEvent.change(box, { target: { value: text.slice(0, i) } })
 }
+const later = (ms: number) => act(async () => { await new Promise(r => setTimeout(r, ms)) })
 
+beforeAll(stubMenuDom)
 beforeEach(() => {
   projectId = 1
-  unrated = [entry(1, 7), entry(2, 7), entry(3, 9), entry(4, 9), entry(5, 9)]
-  // Supervisor support's queue, and project 2's first answer, wait for the test.
-  held = new Set(['1:9', '2:all'])
   release = null
-  setMagnitude.mockReset().mockResolvedValue({})
-  getRatingQueue.mockReset().mockImplementation(
-    (pid: number, opts?: { codeId?: number }) => {
-      const key = `${pid}:${opts?.codeId ?? 'all'}`
-      if (!held.has(key)) return Promise.resolve(answer(opts?.codeId))
-      return new Promise<RatingQueueResponse>(resolve => { release = () => resolve(answer(opts?.codeId)) })
-    },
-  )
+  held = () => false
+  server = new RatingServer()
+  server.entries = [waiting(1), waiting(2), waiting(3, 9), waiting(4, 9), waiting(5, 9)]
+  setMagnitude.mockReset().mockImplementation((s: number, c: number, v: number | null) => {
+    server.rate(s, c, v)
+    return Promise.resolve({})
+  })
+  getRatingQueue.mockReset().mockImplementation((project: number, asked: Asked) => (held(project, asked)
+    ? new Promise(resolve => { release = () => resolve(server.answer(asked)) })
+    : Promise.resolve(server.answer(asked))))
 })
 afterEach(cleanup)
 
-describe('#1467 — the chip pressed stays while its queue loads', () => {
-  it('focus stays on the pressed chip, and the row keeps its counts — never "All codes 0"', async () => {
+describe('#1467 — the row stays as it was while a code’s answer is awaited', () => {
+  beforeEach(() => { held = (_p, asked) => asked.codeId === 9 })
+
+  it('the keyboard stays on the menu’s button, and the numbers stay — never "All codes 0"', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    expect(chipNames()).toEqual(['All codes 5', 'District support 2', 'Supervisor support 3'])
-
-    const pressed = chip(/^Supervisor support/)
-    pressByKeyboard(pressed)
-
-    // The filtered request is out and unanswered.
-    await waitFor(() => expect(getRatingQueue).toHaveBeenCalledWith(1, expect.objectContaining({ codeId: 9 })))
-    expect(screen.getByText('Loading the queue…')).toBeInTheDocument()
-
-    // HEAD: the row held only "All codes 0" and focus was on <body>.
-    expect(pressed).toBeInTheDocument()
-    expect(document.activeElement).toBe(pressed)
-    expect(document.activeElement).not.toBe(document.body)
-    expect(pressed).toHaveAttribute('aria-pressed', 'true')
-    expect(chipNames()).toEqual(['All codes 5', 'District support 2', 'Supervisor support 3'])
+    await screen.findByText('Segment 1.')
+    chooseCode('Pacing adherence')
+    await waitFor(() => expect(release).not.toBeNull())
+    await later(30)
+    expect(screen.getByText('Loading your ratings…')).toBeInTheDocument()
+    expect(document.activeElement).toBe(codeMenu())
+    expect(codeMenu()).toHaveTextContent('Pacing adherence')
+    // The last answer spans every code, so it answers for this one too.
+    expect(tabs()).toEqual(['Unrated 3', 'Rated 0', 'All 3'])
+    expect(progress()).toBe('3 waiting')
+    expect(openCodeMenu()).toEqual(['All codes 5', 'District support 2', 'Pacing adherence 3'])
   })
 
-  it('only the chips read the last answer: the walk waits for the new filter', async () => {
+  it('only the counts read the last answer: the walk waits for the new one', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    pressByKeyboard(chip(/^Supervisor support/))
+    await screen.findByText('Segment 1.')
+    chooseCode('Pacing adherence')
     await waitFor(() => expect(release).not.toBeNull())
-    // No passage of the old (All codes) batch is offered under the new filter.
-    expect(screen.queryByText('Passage 1.')).not.toBeInTheDocument()
+    expect(shown()).toBeUndefined()
     expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
-    expect(screen.getByText('Loading…', { selector: 'header p' })).toBeInTheDocument()
   })
 
-  it('when the queue answers, the strip takes focus as before', async () => {
+  it('when it is answered, the scale takes the keyboard', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    pressByKeyboard(chip(/^Supervisor support/))
+    await screen.findByText('Segment 1.')
+    chooseCode('Pacing adherence')
     await waitFor(() => expect(release).not.toBeNull())
+    await later(30)
     await act(async () => { release!() })
-    await screen.findByText('Passage 3.')
-    await waitFor(() => expect(document.activeElement?.closest('[role="radiogroup"]')).not.toBeNull())
-    expect(chipNames()).toEqual(['All codes 5', 'District support 2', 'Supervisor support 3'])
+    await screen.findByText('Segment 3.')
+    await waitFor(() => expect(onScale()).toBe(true))
   })
 
-  it('a rating this pass made is still taken off the held counts — the row reads what it read a moment ago', async () => {
+  it('a rating this pass made stays counted while the next answer is awaited', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    // Rate the passage on screen (District support): the strip has focus.
-    fireEvent.keyDown(document.activeElement as Element, { key: '1', bubbles: true })
-    await waitFor(() => expect(setMagnitude).toHaveBeenCalledTimes(1))
-    await screen.findByText('Passage 2.')
-    expect(chipNames()).toEqual(['All codes 4', 'District support 1', 'Supervisor support 3'])
-
-    pressByKeyboard(chip(/^Supervisor support/))
+    await screen.findByText('Segment 1.')
+    pressKey('1')
+    await screen.findByText('Segment 2.')
+    chooseCode('Pacing adherence')
     await waitFor(() => expect(release).not.toBeNull())
-    // The held answer listed the rated entry, so the rating is subtracted against it.
-    expect(chipNames()).toEqual(['All codes 4', 'District support 1', 'Supervisor support 3'])
+    expect(openCodeMenu()).toEqual(['All codes 4', 'District support 1', 'Pacing adherence 3'])
   })
+})
 
-  it('the row holds the LATEST answer, not the first one', async () => {
+describe('D133 — the scale takes the keyboard after a change that hands it over', () => {
+  it('🔴 an answer at hand whose walk starts on the SAME segment still moves it to the scale, and keeps it there', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    expect(chipNames()).toEqual(['All codes 5', 'District support 2', 'Supervisor support 3'])
-    // Another screen applies a scaled code: the next answer counts one more.
-    unrated = [...unrated, entry(6, 9)]
-    pressByKeyboard(chip(/^District support/))
-    await waitFor(() => expect(chipNames()).toEqual(['All codes 6', 'District support 2', 'Supervisor support 4']))
-
-    pressByKeyboard(chip(/^Supervisor support/))
-    await waitFor(() => expect(release).not.toBeNull())
-    expect(document.activeElement).toBe(chip(/^Supervisor support/))
-    expect(chipNames()).toEqual(['All codes 6', 'District support 2', 'Supervisor support 4'])
+    await screen.findByText('Segment 1.')
+    chooseCode('District support')
+    await waitFor(() => expect(onScale()).toBe(true))
+    expect(shown()).toBe('Segment 1.')
+    // Back to All codes, answered already, again on Segment 1. The menu gives the keyboard back to its own
+    // button a moment after it closes, so the two compete.
+    chooseCode('All codes')
+    await waitFor(() => expect(onScale()).toBe(true))
+    await later(50)
+    expect(onScale()).toBe(true)
+    expect(getRatingQueue).toHaveBeenCalledTimes(2)                 // All codes was not asked for again
   })
 
-  it('D133 — a CACHED filter whose walk starts on the same passage still moves focus to the strip', async () => {
-    // The 2026-10-29d `/ux-audit` case: no loading window (the answer is cached
-    // and fresh), and the new walk's first passage is the one already showing.
+  it('a view CLICKED hands it over; arrowing through the views does not', async () => {
     renderSweep()
-    await screen.findByText('Passage 1.')
-    // District support answers at once; its walk starts on Passage 1 too.
-    pressByKeyboard(chip(/^District support/))
-    await waitFor(() => expect(document.activeElement?.closest('[role="radiogroup"]')).not.toBeNull())
-    expect(screen.getByText('Passage 1.')).toBeInTheDocument()
-
-    // Back to All codes — CACHED and fresh, so the walk is re-taken in the same
-    // render, again on Passage 1. HEAD: focus stayed on the chip.
-    const all = chip(/^All codes/)
-    pressByKeyboard(all)
-    await waitFor(() => expect(document.activeElement?.closest('[role="radiogroup"]')).not.toBeNull())
-    expect(document.activeElement).not.toBe(all)
-    expect(screen.getByText('Passage 1.')).toBeInTheDocument()
-    expect(getRatingQueue.mock.calls.filter(c => c[1]?.codeId == null)).toHaveLength(1) // no re-read: the cached path
+    await screen.findByText('Segment 1.')
+    fireEvent.pointerDown(tab('All'))
+    act(() => tab('All').focus())
+    fireEvent.click(tab('All'))
+    await screen.findByRole('heading', { name: 'Interview one' })
+    // The arrow goes round to Unrated, whose scale must not take the keyboard from the views.
+    fireEvent.keyDown(tab('All'), { key: 'ArrowRight' })
+    await waitFor(() => expect(shown()).toBe('Segment 1.'))
+    await later(30)
+    expect(document.activeElement).toBe(tab('Unrated'))
+    fireEvent.keyDown(tab('Unrated'), { key: 'ArrowLeft' })
+    await waitFor(() => expect(shown()).toBeUndefined())
+    fireEvent.pointerDown(tab('Unrated'))
+    fireEvent.click(tab('Unrated'))
+    await waitFor(() => expect(onScale()).toBe(true))
   })
 
-  it('pressing the chip already selected moves nothing (positive control: no new walk)', async () => {
-    renderSweep()
-    await screen.findByText('Passage 1.')
-    const all = chip(/^All codes/)
-    pressByKeyboard(all) // already selected — returns early (#1480 D20)
-    expect(document.activeElement).toBe(all)
-  })
-
-  it('another project\'s chips are never this one\'s', async () => {
+  it('another project’s codes are never this one’s', async () => {
+    held = project => project === 2
     const view = renderSweep()
-    await screen.findByText('Passage 1.')
-    projectId = 2 // its first answer is held open
+    await screen.findByText('Segment 1.')
+    projectId = 2
     view.rerender()
-    await waitFor(() => expect(getRatingQueue).toHaveBeenCalledWith(2, expect.anything()))
-    expect(screen.queryByRole('group', { name: 'Work through one code' })).not.toBeInTheDocument()
+    await waitFor(() => expect(getRatingQueue).toHaveBeenCalledWith(2, expect.anything(), expect.anything()))
+    expect(codeMenu()).toBeNull()
+  })
+})
+
+describe('🔴 D430 — digits typed in the search never rate', () => {
+  beforeEach(() => {
+    server.entries = [
+      waiting(1), { ...waiting(2), text: '3 years of support.' }, { ...waiting(4), text: '3 years, then nothing.' },
+    ]
+  })
+
+  it('the segment a search brings up does not take the keyboard from the box', async () => {
+    renderSweep()
+    await screen.findByText('Segment 1.')
+    type('3')
+    await waitFor(() => expect(shown()).toBe('3 years of support.'))
+    await later(30)
+    expect(document.activeElement).toBe(searchBox())
+    // What the next keys reach is the box.
+    pressKey('1')
+    pressKey('0')
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('…nor when the box was only clicked into while an earlier answer was awaited', async () => {
+    held = (_p, asked) => asked.view === 'unrated' && asked.search === undefined && release === null
+    renderSweep()
+    await waitFor(() => expect(release).not.toBeNull())
+    act(() => searchBox().focus())
+    await act(async () => { release!() })
+    await screen.findByText('Segment 1.')
+    expect(document.activeElement).toBe(searchBox())
+  })
+
+  it('a code chosen, then the box clicked into before its answer: the box keeps the keyboard', async () => {
+    server.entries = [...server.entries, waiting(9, 9)]
+    held = (_p, asked) => asked.codeId === 9
+    renderSweep()
+    await screen.findByText('Segment 1.')
+    chooseCode('Pacing adherence')
+    await waitFor(() => expect(release).not.toBeNull())
+    await later(30)
+    act(() => searchBox().focus())
+    await act(async () => { release!() })
+    await screen.findByText('Segment 9.')
+    expect(document.activeElement).toBe(searchBox())
+  })
+
+  it('Enter goes to the scale: at once when the segment on screen is the answer', async () => {
+    renderSweep()
+    await screen.findByText('Segment 1.')
+    type('3 years')
+    await waitFor(() => expect(shown()).toBe('3 years of support.'))
+    fireEvent.keyDown(searchBox(), { key: 'Enter' })
+    expect(onScale()).toBe(true)
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  it('Enter goes to the scale: with the answer, when it is pressed before it', async () => {
+    held = (_p, asked) => asked.search === '3 years'
+    renderSweep()
+    await screen.findByText('Segment 1.')
+    type('3 years')
+    fireEvent.keyDown(searchBox(), { key: 'Enter' })               // inside the pause: asked now
+    await waitFor(() => expect(release).not.toBeNull())
+    expect(document.activeElement).toBe(searchBox())
+    await act(async () => { release!() })
+    await waitFor(() => expect(shown()).toBe('3 years of support.'))
+    expect(onScale()).toBe(true)
+  })
+
+  it('after a rating the scale of the next one has the keyboard, with a search still in the box', async () => {
+    renderSweep()
+    await screen.findByText('Segment 1.')
+    type('3 years')
+    await waitFor(() => expect(shown()).toBe('3 years of support.'))
+    fireEvent.keyDown(searchBox(), { key: 'Enter' })
+    pressKey('1')
+    await waitFor(() => expect(shown()).toBe('3 years, then nothing.'))
+    expect(onScale()).toBe(true)
   })
 })

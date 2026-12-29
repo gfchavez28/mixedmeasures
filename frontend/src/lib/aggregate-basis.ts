@@ -163,6 +163,12 @@ export function pooledNLabel(n: number, records?: number | null): string {
     : values
 }
 
+/** A chart's *Chart N* as it prints: the number, or with its records where it pools several
+ *  answers of each. */
+export function chartNText(n: number, records?: number | null): string {
+  return typeof records === 'number' && records !== n ? pooledNLabel(n, records) : String(n)
+}
+
 /** The tooltip for that cell. */
 export function pooledNCaveat(
   n: number, memberCount?: number | null, records?: number | null,

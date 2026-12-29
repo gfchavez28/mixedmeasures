@@ -96,7 +96,8 @@ describe('#1363 — the exported scalar table', () => {
     } as never)
     const t = await fetchChartTables(themeWithChart({ column_ids: [1, 2], metric_type: 'mean', chart_type: 'dumbbell', grouping_column_id: 9 }), 3, LENS)
     const rows = mdRows(t.get(1)!.md)
-    // HEAD: ['Q2', '1', '9', '4'] — C's 9 printed under B, and the N column under C
-    expect(rows[1]).toEqual(['Q2', '1', '', '9', '4'])
+    // HEAD: ['Q2', '1', '9', '4'] — C's 9 printed under B, and the N column under C.
+    // N is everyone the row draws, A's 4 and C's 4: it was the first group's alone (#2032).
+    expect(rows[1]).toEqual(['Q2', '1', '', '9', '8'])
   })
 })

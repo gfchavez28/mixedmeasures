@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import type { GroupComparisonResponse } from '@/lib/api'
@@ -18,6 +18,7 @@ import type { GroupComparisonResponse } from '@/lib/api'
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 2, username: 'Alice' } }) }))
 
 import AnalysisSidebar from './AnalysisSidebar'
+import { splitTextList } from '@/lib/url-text-list'
 
 afterEach(cleanup)
 
@@ -33,7 +34,7 @@ function comparison(groups: string[]): GroupComparisonResponse {
       group_stats: groups.map(group => ({ group, n: 6 })),
       test: null, test_omitted_reason: null, untested_groups: [],
     }],
-    bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+    correction: 'holm', family_size: 1, unavailable_reason: null,
   } as unknown as GroupComparisonResponse
 }
 
@@ -42,7 +43,7 @@ const base = {
   activeMaterialId: null, selectedColumnIds: new Set<number>([5]), selectedDomainIds: new Set<number>(),
   domainsFull: [], metricsList: [], selectedMetrics: [], hasAnySelection: true,
   rcView: 'comparisons', rcChartType: 'comparison_table', corrType: 'pearson', sigLevelsRaw: '05',
-  bonferroniOn: false, showScatter: false, showRegLine: true, showJitter: false,
+  correction: 'holm', showScatter: false, showRegLine: true, showJitter: false,
   corrCellFormat: 'r_stars', corrColors: 'diverging_blue_red', compareBy: 7, compareBy2: null,
   testType: 'auto', nonparametric: false, excludeGroups: [] as string[], rcPalette: 'default',
   comparisonData: undefined as GroupComparisonResponse | undefined,
@@ -86,5 +87,19 @@ describe('#1944 — Exclude Groups lists its groups in the table’s order', () 
   it('control: text labels keep their alphabetical order', () => {
     mount({ comparisonData: comparison(['Lincoln', 'Brookside', 'Garfield']) })
     expect(listed()).toEqual(['Brookside', 'Garfield', 'Lincoln'])
+  })
+})
+
+describe('#2023 — a group whose name holds a comma', () => {
+  it('ticking it writes one name, and the box then shows as ticked', () => {
+    const setUrlParam = vi.fn()
+    mount({ comparisonData: comparison(['Lee, A', 'Moss', 'Okoro']), setUrlParam })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Lee, A' }))
+    const [key, written] = setUrlParam.mock.calls[0]
+    expect(key).toBe('excludeGroups')
+    cleanup()
+    mount({ comparisonData: comparison(['Moss', 'Okoro']), excludeGroups: splitTextList(written) })
+    expect(screen.getByRole('checkbox', { name: 'Lee, A' })).toBeChecked()
+    expect(within(screen.getByRole('group', { name: 'Exclude Groups' })).getAllByRole('checkbox')).toHaveLength(3)
   })
 })

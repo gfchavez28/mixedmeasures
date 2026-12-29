@@ -55,7 +55,8 @@ describe('the Data view renders a grid for an empty dataset', () => {
   it('says what is missing INSIDE the table when only records are absent', () => {
     // With at least one variable the grid renders, headers and all, and the
     // message goes where the records will appear.
-    expect(src).toMatch(/rows\.length === 0 && \(/)
+    // #1627 — of the DATASET's count: a search that found nothing has a line of its own.
+    expect(src).toMatch(/totalRows === 0 && !narrowed && \(/)
     expect(raw).toContain('No records yet')
     expect(src, 'a colSpan that covers the fixed columns and the data ones')
       .toMatch(/colSpan=\{2 \+ columns\.length \+ domainScoreCols\.length\}/)

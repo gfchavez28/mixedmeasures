@@ -23,15 +23,19 @@ from ..models.code_application import CodeApplication
 from ..models.audit import AuditEntry
 from ..models.speaker import Speaker
 from ..models.note import Note
-from ..models.memo import Memo
+from ..models.memo import PARTICIPANT_MEMO, Memo
+from ..services.participant_memos import subject_names
 from ..models.dataset import Dataset, DatasetColumn, DatasetRow, DatasetValue, ColumnType
 from ..models.metric import MetricDefinition
+from ..models.recode import RecodeDefinition, RecodeType
 from ..models.excerpt import Excerpt, segment_has_any_quote_filter
 from ..models.analysis_domain import AnalysisDomain, AnalysisDomainMember
 from ..models.equivalence_group import EquivalenceGroup
 from ..services.grouping import MISSING_GROUP_LABEL
+from ..services.comparisons import TEST_OMITTED_CSV_TEXT
+from ..services.people_grouping import left_out_note
 from ..services.dataset_import import default_column_code, is_importer_numbering  # #1779
-from ..services.recode import compute_value
+from ..services.recode import answers_under_rule, filled_in
 from ..services.missing_values import (
     column_missing_rules,
     describe_missing_rules,
@@ -39,6 +43,7 @@ from ..services.missing_values import (
 )
 from ..services.metrics import (
     CI_METHOD_WILSON_PER_CATEGORY_EFFECTIVE_N,
+    groups_of_a_result,
     resolve_input_source_labels,
 )
 from ..services.coding_layers import (
@@ -52,11 +57,14 @@ from ..services.coding_layers import (
 )
 from ..auth import get_current_user
 from ..services.audit import BLIND_MODE_REVEAL_ACTION
+from ..services.audit_trail import TrailReader
 from ..services.code_analysis import COOCCURRENCE_RULE
+from ..services.note_passage import NotePassages
 from .helpers import (
     _get_project_or_404,
     coder_scope_filename_suffix,
     coder_scope_names,
+    in_pieces,
     parse_int_list,
     sanitize_content_disposition,
     visible_segment_filter,
@@ -565,6 +573,7 @@ def export_study_excel(
             Memo.project_id == project_id,
             Memo.is_archived == False
         ).order_by(Memo.created_at).all()
+        people = subject_names(db, memos)
 
         for row_num, memo in enumerate(memos, 2):
             # Resolve entity name
@@ -587,6 +596,8 @@ def export_study_excel(
                 link_name = code_id_to_name.get(memo.entity_id, f"Code {memo.entity_id}")
             elif memo.entity_type == "code_category":
                 link_name = f"Category {memo.entity_id}"
+            elif memo.entity_type == PARTICIPANT_MEMO:
+                link_name = people.get(memo.entity_id, f"Participant {memo.entity_id}")
             else:
                 link_name = f"{memo.entity_type.replace('_', ' ').capitalize()} {memo.entity_id}"
 
@@ -643,6 +654,7 @@ def export_study_excel(
             .all()
         )
 
+        passages = NotePassages(db, notes)
         for row_num, note in enumerate(notes, 2):
             if note.conversation_id is not None:
                 source_kind = "conversation"
@@ -664,8 +676,7 @@ def export_study_excel(
             segment_text = ""
             if note.segment:
                 segment_num = note.segment.sequence_order
-                # Truncate segment text to 200 chars
-                segment_text = note.segment.text[:200] + "..." if len(note.segment.text) > 200 else note.segment.text
+                segment_text = passages.words(note, limit=200)
 
             ws_notes.cell(row=row_num, column=1, value=f"N-{note.sequence_number}")
             excel_set_safe(ws_notes.cell(row=row_num, column=2), note.content)
@@ -846,13 +857,15 @@ def export_study_excel(
             db.query(User.id, User.username).filter(User.id.in_(audit_user_ids)).all()
         ) if audit_user_ids else {}
 
+        reader = TrailReader(db, project_id)
         for row_num, entry in enumerate(audit_entries, 2):
             # #513: localized; keeps second precision for the audit trail
             ws_audit.cell(row=row_num, column=1, value=local_wall_time(entry.timestamp, "%Y-%m-%d %H:%M:%S"))
             excel_set_safe(ws_audit.cell(row=row_num, column=2), entry.action)
             excel_set_safe(ws_audit.cell(row=row_num, column=3), entry.entity_type)
             ws_audit.cell(row=row_num, column=4, value=entry.entity_id)
-            excel_set_safe(ws_audit.cell(row=row_num, column=5), entry.details or "")
+            # #2093: never the words of an edit, nor a title that was changed since.
+            excel_set_safe(ws_audit.cell(row=row_num, column=5), reader.details(entry))
             excel_set_safe(ws_audit.cell(row=row_num, column=6), audit_coder_names.get(entry.user_id, ""))
 
         left_out = audit_total - len(audit_entries)
@@ -939,7 +952,7 @@ def export_study_excel(
     )
 
     return StreamingResponse(
-        output,
+        in_pieces(output),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
@@ -962,6 +975,16 @@ def _one_line(text: str | None) -> str:
     on ONE line, trimmed — so uniqueness is judged on what is written, not on raw
     text a control character makes look different."""
     return xml_safe_text(text or "", line_break=" ").strip()
+
+
+def _stores_numbers(rule: RecodeDefinition) -> bool:
+    """Whether this rule, in effect, keeps its answers in ``value_numeric``.
+
+    🔴 A category rule never does (#2089): written from there, its column was empty and
+    headed *numeric*. Asked of ``recode_type``, never ``output_type``: the two may
+    disagree, and the first decides what is stored (#581).
+    """
+    return rule.recode_type != RecodeType.CATEGORY_GROUP
 
 
 def _brought_code(column: DatasetColumn) -> str | None:
@@ -1133,9 +1156,10 @@ def export_datasets_excel(
 
         def _rule_heading(text: str) -> str:
             # A rule's column follows its variable's heading — `<heading> [numeric]`
-            # for the primary, `<heading> [<rule name>]` for another. A variable
-            # already holding those exact words keeps them and the rule's takes a
-            # counter (the dictionary's rule rows name the VARIABLE's heading).
+            # for the primary that stores numbers, `<heading> [<rule name>]` for any
+            # other. A variable already holding those exact words keeps them and the
+            # rule's takes a counter (the dictionary's rule rows name the VARIABLE's
+            # heading).
             candidate, n = text, 2
             while candidate.casefold() in taken:
                 candidate, n = f"{text} ({n})", n + 1
@@ -1160,7 +1184,8 @@ def export_datasets_excel(
             # dictionary's appended "Rule column heading".
             rule_heading_by_def: dict[int, str] = {}
             if primary_def:
-                rule_heading_by_def[primary_def.id] = _rule_heading(f"{heading} [numeric]")
+                named = "numeric" if _stores_numbers(primary_def) else _one_line(primary_def.name)
+                rule_heading_by_def[primary_def.id] = _rule_heading(f"{heading} [{named}]")
                 col_defs.append((rule_heading_by_def[primary_def.id], True, column, primary_def))
 
             # Non-primary recode columns
@@ -1205,7 +1230,7 @@ def export_datasets_excel(
                     mapping_str = ""
                     if rd.mapping:
                         try:
-                            m = json.loads(rd.mapping)
+                            m = filled_in(json.loads(rd.mapping))  # #2172: an empty box says nothing
                             mapping_str = "; ".join(f"{k} -> {v}" for k, v in m.items())
                         except (json.JSONDecodeError, TypeError):
                             mapping_str = rd.mapping
@@ -1239,6 +1264,13 @@ def export_datasets_excel(
                 cell.fill = header_fill
                 cell.font = header_font
             cell.alignment = Alignment(horizontal="center")
+
+        # What each rule's column says for each answer, asked once per rule and not per cell. A rule in
+        # effect that stores numbers has them in the cells.
+        said_by_rule = {
+            rd.id: answers_under_rule(db, rd) for _, _, _, rd in col_defs
+            if rd is not None and not (rd.is_primary and _stores_numbers(rd))
+        }
 
         # Load responses with answers and participant
         responses = db.query(DatasetRow).filter(
@@ -1300,27 +1332,21 @@ def export_datasets_excel(
                     ):
                         raw_text = ""
                     excel_set_safe(ws.cell(row=row_idx, column=col_idx), raw_text)
-                elif recode_def.is_primary:
+                elif recode_def.is_primary and _stores_numbers(recode_def):
                     # Primary recode: use stored value_numeric
                     val = answer.value_numeric
                     ws.cell(row=row_idx, column=col_idx, value=val if val is not None else "")
                 else:
-                    # Non-primary recode: compute on the fly (#592: the
-                    # column's missing declaration governs the null-set,
-                    # same as the stored primary values).
-                    if answer.value_text:
-                        computed = compute_value(
-                            answer.value_text, recode_def,
-                            missing_rules=missing_rules_by_col.get(column.id),
-                        )
-                        # A category_group recode returns its group LABEL, typed
-                        # by the researcher — the safe assign (#1485).
-                        excel_set_safe(
-                            ws.cell(row=row_idx, column=col_idx),
-                            computed if computed is not None else "",
-                        )
-                    else:
-                        ws.cell(row=row_idx, column=col_idx, value="")
+                    # Any other rule: what it says of this answer (#592: the
+                    # column's missing declaration governs the null-set, same as
+                    # the stored primary values). 🔴 #2172: an answer a category
+                    # rule does not name keeps its own words; it was blank, in 115
+                    # of 120 schools after one spelling was corrected. The safe
+                    # assign: a group's label is typed by the researcher (#1485).
+                    excel_set_safe(
+                        ws.cell(row=row_idx, column=col_idx),
+                        said_by_rule[recode_def.id].get(answer.value_text, ""),
+                    )
                 col_idx += 1
 
     # ==================== Data Dictionary sheet ====================
@@ -1743,7 +1769,8 @@ def export_datasets_excel(
             worksheets.append(ws_grouped)
 
             group_headers = ["#", "Name", "Type", "Input Source", "Domain",
-                             "Group By", "Group Value", "Value", "Valid N", "Total N", "Stale"]
+                             "Group By", "Group Value", "Value", "Valid N", "Total N", "Stale",
+                             "Note"]
             for col_idx, header in enumerate(group_headers, 1):
                 cell = ws_grouped.cell(row=1, column=col_idx, value=header)
                 cell.fill = header_fill
@@ -1767,9 +1794,21 @@ def export_datasets_excel(
                     grp_parts.append(grp_col_name_map.get(metric.grouping_column_id_2, f"Col {metric.grouping_column_id_2}"))
                 grp_label = " × ".join(grp_parts) if grp_parts else ""
 
-                for result in metric.results:
+                # Row 62 (3c): a record with no group read through participants is LEFT OUT, never a
+                # group of its own (for a code, its person's material is not finished). The note
+                # says how many; where nobody is left, one row with no number carries it.
+                groups = groups_of_a_result(db, metric, metric.results)
+                note = (TEST_OMITTED_CSV_TEXT.get(groups.unavailable_reason)
+                        or left_out_note(groups.left_out))
+                listed = list(metric.results)
+                if groups.left_out is not None:
+                    listed = [r for r in listed if r.group_value is not None] or [None]
+                if groups.unavailable_reason in TEST_OMITTED_CSV_TEXT:
+                    listed = [None]
+
+                for position, result in enumerate(listed):
                     try:
-                        rd = json.loads(result.result_data) if isinstance(result.result_data, str) else result.result_data
+                        rd = json.loads(result.result_data) if result is not None else {}
                     except (json.JSONDecodeError, TypeError):
                         rd = {}
 
@@ -1787,20 +1826,23 @@ def export_datasets_excel(
                     excel_set_safe(ws_grouped.cell(row=group_row, column=4), source_label)
                     excel_set_safe(ws_grouped.cell(row=group_row, column=5), domain_name)
                     excel_set_safe(ws_grouped.cell(row=group_row, column=6), grp_label)
-                    # group_value is the partition key, often a user-typed
-                    # column-value label (e.g., a treatment-arm name). A NULL
-                    # group_value is the None listwise-deletion bucket (rows
-                    # whose grouping value was missing) — label it explicitly
-                    # rather than emitting a blank-looking group (#506).
-                    excel_set_safe(
-                        ws_grouped.cell(row=group_row, column=7),
-                        MISSING_GROUP_LABEL if result.group_value is None else result.group_value,
-                    )
-                    if value is not None:
-                        ws_grouped.cell(row=group_row, column=8, value=round(value, EXPORT_VALUE_PRECISION))
-                    ws_grouped.cell(row=group_row, column=9, value=result.valid_n)
-                    ws_grouped.cell(row=group_row, column=10, value=result.total_n)
+                    if result is not None:
+                        # group_value is the partition key, often a user-typed
+                        # column-value label (e.g., a treatment-arm name). A NULL
+                        # group_value is the None listwise-deletion bucket (rows
+                        # whose grouping value was missing) — label it explicitly
+                        # rather than emitting a blank-looking group (#506).
+                        excel_set_safe(
+                            ws_grouped.cell(row=group_row, column=7),
+                            MISSING_GROUP_LABEL if result.group_value is None else result.group_value,
+                        )
+                        if value is not None:
+                            ws_grouped.cell(row=group_row, column=8, value=round(value, EXPORT_VALUE_PRECISION))
+                        ws_grouped.cell(row=group_row, column=9, value=result.valid_n)
+                        ws_grouped.cell(row=group_row, column=10, value=result.total_n)
                     ws_grouped.cell(row=group_row, column=11, value="Yes" if metric.stale else "No")
+                    if note and position == 0:
+                        excel_set_safe(ws_grouped.cell(row=group_row, column=12), note)
 
                     if metric.stale:
                         for c in range(1, len(group_headers) + 1):
@@ -1834,7 +1876,7 @@ def export_datasets_excel(
     filename = f"{sanitize_content_disposition(project.name)}_datasets_{datetime.now().strftime('%Y%m%d')}{suffix}.xlsx"
 
     return StreamingResponse(
-        output,
+        in_pieces(output),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )

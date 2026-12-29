@@ -15,7 +15,9 @@ import { useChartColors } from '@/lib/theme-context'
 import type { SourceFrequenciesResponse } from '@/lib/api'
 import type { QualValueMode, QualDenominatorMode, QualSortOrder } from '@/lib/qual-analysis-types'
 import type { DataLabelPosition } from '@/lib/chart-data'
-import { compareValueLabels } from '@/lib/chart-data'
+import { isGroupedPayload } from '@/lib/qual-grouping'
+import { qualBarGroupsSaid, qualGroupNames } from '@/lib/qual-chart-groups'
+import { NoGroupsToDraw } from '@/components/charts/ChartGroupLines'
 import type { ChartDataRow } from '@/lib/chart-types'
 import { shapeQualBarData, computeCellValue, codedShareAxis, orderedDrawnCodes, QUAL_GROUP_COLORS } from './qual-chart-data'
 import { UniversalChartNote } from './UniversalChartNote'
@@ -32,7 +34,10 @@ interface QualBarChartProps {
   sortOrder: QualSortOrder
   /** #675 — the code-axis order behind `sortOrder: 'custom'`. */
   customOrder: number[]
-  groupBy?: string | null
+  /** The page asked for groups (an attribute or a column, #1357 LIVE-07). Drawn grouped only when
+   *  the payload says it was grouped too (`isGroupedPayload`) — a previous key's ungrouped answer
+   *  is never drawn as groups. */
+  grouped?: boolean
   labelFontSize?: number
   dataFontSize?: number
   dataLabels?: DataLabelPosition
@@ -82,7 +87,7 @@ export default function QualBarChart({
   denominatorMode,
   sortOrder,
   customOrder,
-  groupBy,
+  grouped = false,
   labelFontSize = 12,
   dataFontSize = 12,
   dataLabels = 'outside',
@@ -99,17 +104,9 @@ export default function QualBarChart({
 
   // ── Grouped mode data ──
   const groupedResult = useMemo(() => {
-    if (!groupBy || !data.group_by) return null
+    if (!grouped || !isGroupedPayload(data)) return null
 
-    const groupNameSet = new Set<string>()
-    for (const src of data.sources) {
-      if (src.groups) {
-        for (const gn of Object.keys(src.groups)) groupNameSet.add(gn)
-      }
-    }
-    // #496 / AC-4: numeric-aware label order — a plain .sort() puts "10"
-    // before "8" (the #406 class).
-    const groupNames = Array.from(groupNameSet).sort(compareValueLabels)
+    const groupNames = qualGroupNames(data)
     if (groupNames.length === 0) return null
 
     // #1757 AL-5: *Sort* orders the codes here too — through the shared code-axis rule.
@@ -147,7 +144,7 @@ export default function QualBarChart({
     })
 
     return { chartData, groupNames }
-  }, [data, groupBy, valueMode, denominatorMode, sortOrder, customOrder, isPercent])
+  }, [data, grouped, valueMode, denominatorMode, sortOrder, customOrder, isPercent])
 
   // ── Simple mode data ──
   const simpleChartData = useMemo(() => {
@@ -193,6 +190,11 @@ export default function QualBarChart({
     const longest = Math.max(...chartData.map(d => (d.label as string).length))
     return Math.min(220, Math.max(100, longest * 7))
   }, [chartData])
+
+  // #2169: asked for groups and nothing is in one (a code before anybody is fully coded). Everyone's
+  // bars under a grouped chart's settings are another figure (#2030).
+  const { unavailable } = qualBarGroupsSaid(data, grouped)
+  if (unavailable) return <NoGroupsToDraw copy={unavailable} />
 
   if (chartData.length === 0) {
     return (

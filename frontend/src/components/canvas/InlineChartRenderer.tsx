@@ -11,49 +11,27 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
-import { metricsApi, codeAnalysisApi, comparisonsApi } from '@/lib/api'
+import { metricsApi, codeAnalysisApi, comparisonsApi, domainsApi } from '@/lib/api'
 import type { MetricDefinitionResponse, AnalysisCrossTabResponse, CooccurrenceMatrixResponse } from '@/lib/api'
 import {
+  buildColumnDomainColorMap,
   detectChartType,
-  shapeScalarBarFigure,
-  shapeFrequencyBarFigure,
-  computeGroupedScalarChartN,
-  shapeHeatmapRows,
-  shapeStackedBars,
-  divergingFigure,
   detectDivergingCenter,
   responseLabelsOf,
-  metricsHaveMixedScales,
-  shapeLineChart,
-  computeBarChartN,
-  computeHeatmapChartN,
-  computeFreqBarChartN,
-  computeStackedBarChartN,
-  computeLineChartN,
   mergeFormatting,
   DEFAULT_FORMATTING,
   type ChartType,
   type ChartFormatting,
   shapeHistogramBars,
   describeHistogramBasis,
-  shapeDumbbellRows,
-  computeDumbbellChartN,
-  shapeSummaryStats,
-  parseCategoryOrder,
-  effectiveCategoryOrder,
-  selectionHasOrderedScale,
-  type CategoryOrder,
+  statedChartN,
 } from '@/lib/chart-data'
-import HorizontalBarChart from '@/components/charts/HorizontalBarChart'
-import GroupedScalarBarChart from '@/components/charts/GroupedScalarBarChart'
-import HeatmapTable from '@/components/charts/HeatmapTable'
-import FrequencyBarChart from '@/components/charts/FrequencyBarChart'
-import StackedHorizontalBarChart from '@/components/charts/StackedHorizontalBarChart'
-import VerticalBarChart from '@/components/charts/VerticalBarChart'
-import LineChartComponent from '@/components/charts/LineChart'
-import DumbbellChart from '@/components/charts/DumbbellChart'
-import SummaryStatsTable from '@/components/charts/SummaryStatsTable'
-import DetailedFrequencyTable from '@/components/charts/DetailedFrequencyTable'
+import { chartNText } from '@/lib/aggregate-basis'
+import {
+  isDescriptivesChartType, orderMetrics, shortMetricLabels, statesChartN, varyingNNote,
+} from '@/lib/chart-options'
+import DescriptivesChart from '@/components/analysis/DescriptivesChart'
+import { ChartGroupedBy, ChartGroupNotes } from '@/components/charts/ChartGroupLines'
 import AnalysisCrossTabTable from '@/components/charts/AnalysisCrossTabTable'
 import {
   extractComputeParams,
@@ -67,8 +45,12 @@ import {
   extractComparisonParams,
   quantChartKind,
   extractCrossTabParams,
-  extractGroupDisplayOptions,
+  savedChartType,
+  savedDescriptivesChart,
+  needsVariableList,
+  drawnCategoryOrder,
   qualChartRefusal,
+  type SavedDescriptivesChart,
 } from './inline-chart-params'
 import ComparisonChartRouter from './ComparisonChartRouter'
 import {
@@ -82,7 +64,9 @@ import {
 } from './figure-baseline'
 import QualChartRouter from './QualChartRouter'
 import { isQualitativeMaterialConfig } from '@/lib/material-kind'
-import { describeUnavailable } from '@/lib/comparison-unavailable'
+import { chartGroupNotes, chartWithheldLine, groupedByLine, groupsUnavailableLine } from '@/lib/chart-groups'
+import { noGroupsLine, qualBarGroupsSaid } from '@/lib/qual-chart-groups'
+import { unavailableLine } from '@/lib/comparison-unavailable'
 import { useAnalysisScope } from '@/hooks/useAnalysisScope'
 import { coderIdsField, ratingsViewerField } from '@/lib/analysis-scope'
 import { COOCCURRENCE_EMBED_ONE_CODE } from '@/lib/qual-comparison'
@@ -323,7 +307,8 @@ export default function InlineChartRenderer({
         : null
     }
     const ms = computeResult?.metrics ?? []
-    return ms.length > 0 ? fingerprintMetrics(ms) : null
+    // Numbers left out of a blind viewer's answer are not numbers that changed.
+    return ms.length > 0 && !ms.some(m => m.withheld_while_blind) ? fingerprintMetrics(ms) : null
   }, [isComparisonMaterial, isQual, isComparison, kind, comparisonData, qualComparison, cooccurrenceData, qualSaturation, qualData, qualParams, computeResult])
 
   useEffect(() => { onFigure(figure) }, [figure, onFigure])
@@ -336,19 +321,23 @@ export default function InlineChartRenderer({
   // quant chart whose column was deleted showed "Untitled / Chart unavailable".
   // The real title is rendered by ChartEmbedView directly above this component
   // (the only mount site), so the fallbacks below carry no name at all.
-  const rawChartTitle = (content.chart_title as string) ?? (content.title as string) ?? ''
+  //
+  // 🔴 #2189: a comparison has no title, subtitle or footnote of its own — the page that saves it shows
+  // none — so the ones an earlier version stored are the words of the Descriptives chart open before it.
+  const words: Record<string, unknown> = isComparisonMaterial ? {} : content
+  const rawChartTitle = (words.chart_title as string) ?? (words.title as string) ?? ''
   // The embed already prints the material's name as its heading. When the
   // researcher's chart title is the same string, printing it again is just a
   // duplicated line; when it differs, both carry information and both stay.
   const chartTitle = rawChartTitle && rawChartTitle === embedTitle ? '' : rawChartTitle
-  const chartSubtitle = (content.chart_subtitle as string) ?? (content.subtitle as string) ?? ''
+  const chartSubtitle = (words.chart_subtitle as string) ?? (words.subtitle as string) ?? ''
   // The analysis view renders a footnote under every chart (`ChartExportWrapper`)
   // and researchers use it for the methods note. It was never carried onto the
   // canvas, so that note silently vanished on the surface meant for writing up.
-  const chartFootnote = (content.footnote as string) ?? ''
+  const chartFootnote = (words.footnote as string) ?? ''
 
   // Resolve chart type: prefer explicit from config, then detect from metrics
-  const configChartType = (content.chart_type as ChartType) ?? null
+  const configChartType = savedChartType(content)
   const metrics = useMemo(() => computeResult?.metrics ?? [], [computeResult])
   const detectedChartType = useMemo(
     () => (metrics.length > 0 ? detectChartType(metrics) : null),
@@ -356,32 +345,38 @@ export default function InlineChartRenderer({
   )
   const chartType = configChartType ?? detectedChartType
 
-  // #1813 (c) — *Category order* as the page DRAWS it, not only as the material saved it: a
-  // chart saved with *Most common first* on a nominal variable stands down to Natural once a
-  // variable it reads has an order of its own (retyped to ordinal, say), by the page's own rule
-  // (`selectionHasOrderedScale` + `effectiveCategoryOrder`). The variable types are asked only
-  // when that choice was saved — the same key and staleTime as `ChartEmbedView`'s read, so it is
-  // one fetch per canvas — and while they are unknown the chart waits; if they cannot be read it
-  // draws Natural, the order that never scrambles a scale.
-  const savedCategoryOrder = parseCategoryOrder(content.scaleOrder)
-  const asksVariableTypes = hasSelection && savedCategoryOrder === 'count_desc'
-  const { data: analysisColumns, isError: variableTypesFailed } = useQuery({
+  // How the chart was saved to be drawn (#1967), read once for this embed and its exported table.
+  const saved = useMemo(() => savedDescriptivesChart(content), [content])
+  // The project's variables, asked only where drawing needs them: their types (*Most common first*,
+  // #1813 c) or their short names. The same key and staleTime as `ChartEmbedView`'s read, so it is
+  // one fetch per canvas. While they are unknown the chart waits; if they cannot be read it draws
+  // the Natural order and the full labels.
+  const asksVariables = hasSelection && needsVariableList(saved)
+  const { data: analysisColumns, isError: variablesFailed } = useQuery({
     queryKey: ['analysis-columns', projectId],
     queryFn: () => metricsApi.analysisColumns(projectId),
-    enabled: asksVariableTypes,
+    enabled: asksVariables,
     staleTime: 60_000,
   })
-  const variableTypesPending = asksVariableTypes && !analysisColumns && !variableTypesFailed
-  const categoryOrder = useMemo<CategoryOrder>(() => {
-    if (savedCategoryOrder !== 'count_desc') return savedCategoryOrder
-    const ordered = analysisColumns
-      ? selectionHasOrderedScale(
-        analysisColumns.datasets.flatMap(d => d.columns),
-        new Set(params.columnIds), new Set(params.domainIds),
-      )
-      : true
-    return effectiveCategoryOrder(savedCategoryOrder, { selectionHasOrderedScale: ordered, chartType })
-  }, [savedCategoryOrder, analysisColumns, params.columnIds, params.domainIds, chartType])
+  const variablesPending = asksVariables && !analysisColumns && !variablesFailed
+  const variables = useMemo(
+    () => analysisColumns?.datasets.flatMap(d => d.columns) ?? null,
+    [analysisColumns],
+  )
+  // A variable group's own colour, which the page gives its variables' bars and points where no
+  // Group by colours them. The chart waits for it too, so an export taken as the canvas opens
+  // cannot photograph the palette's colours; a failed read draws with those.
+  const asksColors = hasSelection && params.metricType !== 'frequency_distribution'
+    && params.groupingColumnId == null && params.groupingMode !== 'dataset'
+    && (chartType === 'horizontal_bar' || chartType === 'vertical_bar' || chartType === 'line')
+  const { data: domainsData, isError: colorsFailed } = useQuery({
+    queryKey: ['analysis-domains', projectId],
+    queryFn: () => domainsApi.list(projectId),
+    enabled: asksColors,
+    staleTime: 300_000,
+  })
+  const colorsPending = asksColors && !domainsData && !colorsFailed
+  const colorMap = useMemo(() => buildColumnDomainColorMap(domainsData?.domains ?? []), [domainsData])
 
   const formatting = useMemo(() => extractFormatting(content), [content])
   // #1919: a group comparison draws in ITS palette and *Patterns* (`rc_palette` / `rc_patterns`),
@@ -419,7 +414,12 @@ export default function InlineChartRenderer({
    * rasterizes for the HTML / PDF / docx exports — so everything inside this
    * frame, and nothing outside it, is what lands in an exported document.
    */
-  const frame = (children: ReactNode, chartN?: number | null) => (
+  const frame = (
+    children: ReactNode,
+    chartN?: number | string | null,
+    groups?: { by: string | null; notes: string[] },
+    varyingNote?: string,
+  ) => (
     <div className="max-w-[640px]" data-chart-capture-root>
       {titleBlock}
       {chartN != null && (
@@ -427,10 +427,19 @@ export default function InlineChartRenderer({
           N = {chartN}
         </div>
       )}
+      {groups?.by && (
+        <div className="mb-2"><ChartGroupedBy line={groups.by} fontSize={formatting.labelFontSize} /></div>
+      )}
       {children}
+      <ChartGroupNotes notes={groups?.notes} />
       {chartFootnote && (
         <div className="mt-3 text-mm-text-muted" style={{ fontSize: 11, fontStyle: 'italic' }}>
           {chartFootnote}
+        </div>
+      )}
+      {varyingNote && (
+        <div className="mt-1 text-mm-text-faint" style={{ fontSize: 11, fontStyle: 'italic' }}>
+          {varyingNote}
         </div>
       )}
     </div>
@@ -539,6 +548,9 @@ export default function InlineChartRenderer({
     if (qualLoading) return spinner
     if (qualError || !qualData) return notice(qualChartRefusal(qualFailure) ?? 'Chart unavailable')   // #1615
 
+    // #2169: the page's own words for its grouped bars, and its N.
+    const groups = qualBarGroupsSaid(qualData, kind === 'bar' && qualParams.grouping != null)
+    if (groups.unavailable) return notice(noGroupsLine(groups.unavailable))
     return frame(
       <QualChartRouter
         projectId={projectId}
@@ -547,7 +559,8 @@ export default function InlineChartRenderer({
         data={qualData}
       />,
       // Mirrors the analysis view's `descriptivesN`, from the same field.
-      qualParams.showChartN ? qualData.totals?.coded_segments ?? null : null,
+      qualParams.showChartN ? groups.n ?? qualData.totals?.coded_segments ?? null : null,
+      { by: groups.by, notes: groups.notes },
     )
   }
 
@@ -574,8 +587,9 @@ export default function InlineChartRenderer({
     if (comparisonData.rows.length === 0) {
       // The same reason vocabulary the analysis view reads (#823c/#827) — the
       // canvas must not invent its own sentence for an empty comparison either.
-      const copy = describeUnavailable(comparisonData.unavailable_reason)
-      return notice(copy?.title ?? 'No comparison data available.')
+      return notice(
+        unavailableLine(comparisonData.unavailable_reason, comparisonData.left_out) ?? 'No comparison data available.',
+      )
     }
     return frame(
       <ComparisonChartRouter
@@ -585,6 +599,8 @@ export default function InlineChartRenderer({
         nonparametric={comparisonParams.nonparametric}
         postHocExpanded={comparisonParams.postHocExpanded}
         formatting={comparisonChartFormatting}
+        excluded={comparisonParams.excludedGroups}
+        tried={comparisonParams.groupingsTried}
       />,
     )
   }
@@ -592,17 +608,27 @@ export default function InlineChartRenderer({
   // ── Quantitative branch ─────────────────────────────────────────────────
 
   if (!hasSelection) return notice('No data configured')
-  if (isLoading || variableTypesPending) return spinner
+  if (isLoading || variablesPending || colorsPending) return spinner
   if (isError || metrics.length === 0) return notice('Chart unavailable')
+  // #2030: no group to draw, and why — never everyone's number under a grouped chart's name.
+  const noGroups = chartWithheldLine(metrics) ?? groupsUnavailableLine(metrics, chartType)
+  if (noGroups) return notice(noGroups)
 
+  // *Chart N* above the chart and its asterisk's note, as the page prints them (#2033).
+  const statesN = saved.showChartN && statesChartN(chartType)
+  const n = statedChartN(metrics, { chartType, hiddenGroupValues: saved.options.hiddenGroupValues })
   return frame(
     <ChartRouter
       chartType={chartType}
       metrics={metrics}
       metricType={params.metricType}
       formatting={formatting}
-      content={content}
-      categoryOrder={categoryOrder}
+      saved={{
+        ...saved,
+        options: { ...saved.options, categoryOrder: drawnCategoryOrder(saved.options.categoryOrder, variables, params, chartType) },
+      }}
+      labelMap={saved.labelMode === 'short' ? shortMetricLabels(metrics, variables ?? []) : undefined}
+      colorMap={colorMap}
       excludeValues={params.excludeValues}
       crossTab={crossTabData ?? null}
       crossTabLoading={crossTabLoading}
@@ -610,6 +636,10 @@ export default function InlineChartRenderer({
       crossTabDisplay={crossTabParams.display}
       crossTabScaleOrder={crossTabParams.scaleOrder}
     />,
+    statesN ? `${chartNText(n.chartN, n.records)}${n.hasVaryingN ? ' *' : ''}` : null,
+    // Row 62 (3c): what the groups are of and who is in none, inside the captured picture.
+    { by: groupedByLine(metrics, chartType), notes: chartGroupNotes(metrics, chartType) },
+    statesN && n.hasVaryingN ? varyingNNote(metrics, chartType, saved.options.showVariableN) : undefined,
   )
 }
 
@@ -620,7 +650,10 @@ interface ChartRouterProps {
   metrics: MetricDefinitionResponse[]
   metricType: string
   formatting: ChartFormatting
-  content: Record<string, unknown>
+  /** Every setting saved with the chart; its `categoryOrder` is already the drawn one (#1737 / #1813 c). */
+  saved: SavedDescriptivesChart
+  labelMap: Map<number, string> | undefined
+  colorMap: Map<number, string>
   /** #823(g) — the cross-tab's own payload; null until it resolves. */
   crossTab: AnalysisCrossTabResponse | null
   crossTabLoading: boolean
@@ -634,291 +667,84 @@ interface ChartRouterProps {
    */
   crossTabDisplay: string
   crossTabScaleOrder: string
-  /** #1737 / #1813 (c) — *Category order* as drawn: the saved one, stood down where the page would. */
-  categoryOrder: CategoryOrder
-  /** #1925 — the saved exclusions (`extractChartParams`), which a diverging chart's automatic centre reads. */
+  /** #1925 — the saved exclusions, which a diverging chart's automatic centre reads. */
   excludeValues: string[] | null
 }
 
+/**
+ * 🔴 The chart is `DescriptivesChart`, the component the Quantitative page mounts. This file had its own
+ * switch over the chart types, and each time the page gained a choice it kept drawing without it (#1406,
+ * #1479, #1925, #1442, #1967). Here: only what an embed says that the page does not.
+ */
 function ChartRouter({
-  chartType, metrics, metricType, formatting, content, categoryOrder, excludeValues,
+  chartType, metrics, metricType, formatting, saved, labelMap, colorMap, excludeValues,
   crossTab, crossTabLoading, crossTabConfigured, crossTabDisplay, crossTabScaleOrder,
 }: ChartRouterProps) {
-  const display = (content.display as 'percentage' | 'count') ?? 'percentage'
-  const scaling = (content.scaling as 'relative' | 'absolute') ?? 'relative'
-  const hiddenResponseOptions = (content.hiddenResponseOptions as string[]) ?? []
+  const centered = 'text-sm text-mm-text-faint py-4 text-center'
+  if (!chartType) return <div className={centered} role="status">{metricType} chart</div>
 
-  if (!chartType) {
+  if (chartType === 'cross_tab') {
+    // A cross-tab needs BOTH axes. The analysis view can prompt for the
+    // missing one; an embed cannot, so it says which half is absent rather
+    // than rendering an empty table.
+    if (!crossTabConfigured) {
+      return <div className={centered} role="status">This cross-tab has no comparison column saved.</div>
+    }
+    if (crossTabLoading || !crossTab) {
+      return (
+        <div className="flex items-center justify-center py-8 text-mm-text-faint text-sm gap-2" role="status">
+          <RefreshCw className="w-4 h-4 animate-spin" aria-hidden />
+          Loading chart...
+        </div>
+      )
+    }
     return (
-      <div className="text-sm text-mm-text-faint py-4 text-center" role="status">
-        {metricType} chart
+      <AnalysisCrossTabTable
+        data={crossTab}
+        display={crossTabDisplay}
+        scaleOrder={crossTabScaleOrder}
+        formatting={formatting}
+      />
+    )
+  }
+
+  if (!isDescriptivesChartType(chartType)) {
+    // ⚠️ Names no type. The old fallback printed `{chartType} chart` — a raw
+    // token like "frequency_table chart" — which reads as a rendering bug
+    // rather than a limit, and tells the researcher nothing about what to do.
+    // Wording matches the qualitative branch's equivalent notice.
+    return (
+      <div className={centered} role="status">
+        This chart type can&rsquo;t be drawn on the canvas yet.
+        <br />
+        Open it in Analysis to view it.
       </div>
     )
   }
 
-  // #1406 — the groups this embed shows; the export reads the same function.
-  // 🔴 #1479 — and EVERY arm takes them: the horizontal frequency, heatmap,
-  // stacked and line arms drew a hidden group (and so did the PNG captured from
-  // them) while the exported table under it left the group out. Read once,
-  // here; no arm re-reads `content.hidden_group_values`.
-  const groupOpts = extractGroupDisplayOptions(content)
-  const shapeOpts = {
-    hiddenLabels: hiddenResponseOptions.length > 0 ? hiddenResponseOptions : undefined,
-    categoryOrder: categoryOrder !== 'natural' ? categoryOrder : undefined,
-    ...groupOpts,
-  }
-
-  switch (chartType) {
-    case 'horizontal_bar': {
-      if (metricType === 'frequency_distribution') {
-        const nInfo = computeFreqBarChartN(metrics)
-        return (
-          <FrequencyBarChart
-            metrics={metrics}
-            display={display}
-            formatting={formatting}
-            hiddenLabels={shapeOpts.hiddenLabels}
-            categoryOrder={categoryOrder}
-            hiddenGroupValues={groupOpts.hiddenGroupValues}
-            chartN={nInfo.chartN}
-          />
-        )
-      }
-      // 🔴 #1406 — the SAME decision the Analysis view asks. `shapeScalarBars`
-      // alone read `results[0]`, which on a grouped payload is the
-      // missing-group bucket, drawn under the variable's name.
-      const figure = shapeScalarBarFigure(metrics, groupOpts)
-      if (figure.kind === 'grouped') {
-        const nInfo = computeGroupedScalarChartN(figure.sections)
-        return (
-          <GroupedScalarBarChart
-            sections={figure.sections}
-            groupValues={figure.groupValues}
-            chartN={nInfo.chartN}
-            formatting={formatting}
-            metricType={metricType}
-          />
-        )
-      }
-      const nInfo = computeBarChartN(figure.bars)
-      return (
-        <HorizontalBarChart
-          data={figure.bars}
-          formatting={formatting}
-          metricType={metricType}
-          chartN={nInfo.chartN}
-          isAnimationActive={false}
-        />
-      )
-    }
-
-    case 'heatmap': {
-      const heatmapData = shapeHeatmapRows(metrics, shapeOpts)
-      const nInfo = computeHeatmapChartN(heatmapData)
-      return (
-        <HeatmapTable
-          data={heatmapData}
-          display={display}
-          scaling={scaling}
-          formatting={formatting}
-          chartN={nInfo.chartN}
-        />
-      )
-    }
-
-    case 'vertical_bar': {
-      if (metricType === 'frequency_distribution' && metrics.length > 0) {
-        const freq = shapeFrequencyBarFigure(metrics, shapeOpts)
-        const nInfo = computeFreqBarChartN(metrics)
-        if (freq.kind === 'grouped') {
-          return (
-            <VerticalBarChart
-              groupedFrequencyData={freq.section}
-              groupValues={freq.groupValues}
-              display={display}
-              formatting={formatting}
-              chartN={nInfo.chartN}
-            />
-          )
-        }
-        return (
-          <VerticalBarChart
-            frequencyData={freq.bars}
-            display={display}
-            formatting={formatting}
-            chartN={nInfo.chartN}
-          />
-        )
-      }
-      const figure = shapeScalarBarFigure(metrics, groupOpts)
-      if (figure.kind === 'grouped') {
-        return (
-          <VerticalBarChart
-            groupedScalarData={figure.sections}
-            groupValues={figure.groupValues}
-            formatting={formatting}
-            metricType={metricType}
-          />
-        )
-      }
-      return (
-        <VerticalBarChart
-          scalarData={figure.bars}
-          formatting={formatting}
-          metricType={metricType}
-        />
-      )
-    }
-
-    case 'stacked_bar': {
-      const stackedData = shapeStackedBars(metrics, formatting.colorPalette, shapeOpts)
-      const nInfo = computeStackedBarChartN(stackedData)
-      // #1925 — a chart saved diverging draws diverging here too, around the saved centre or the
-      // automatic one, by the Analysis page's own decision (`divergingFigure`); before, this arm
-      // read neither key and drew an ordinary 100 % stacked bar, and so did every image exported
-      // from it. The numbers drawn do not change (each answer's share), so the figure baseline
-      // needs no new generation.
-      // Read as the page reads them when it reopens the chart (`AnalysisView`: truthy).
-      const diverging = Boolean(content.diverging)
-      const divergingData = divergingFigure(stackedData, {
-        diverging,
-        center: typeof content.diverging_center === 'string' && content.diverging_center ? content.diverging_center : null,
-        auto: detectDivergingCenter(responseLabelsOf(metrics, excludeValues ?? [])),
-        hasMixedScales: metricsHaveMixedScales(metrics),
-      })
-      return (
-        <StackedHorizontalBarChart
-          data={stackedData}
-          mode={diverging ? '100%' : (display === 'count' ? 'count' : '100%')}
-          formatting={formatting}
-          chartN={nInfo.chartN}
-          divergingData={divergingData}
-        />
-      )
-    }
-
-    case 'line': {
-      // #1479 — a hidden group's SERIES is dropped, as the Analysis view drops it
-      // (`AnalysisChartRenderer`'s line arm); one group left visible is still a
-      // grouped line, named in the legend (`LineChart`'s `isGrouped`).
-      const lineData = shapeLineChart(metrics, undefined, undefined, groupOpts)
-      const nInfo = computeLineChartN(lineData)
-      return (
-        <LineChartComponent
-          data={lineData}
-          formatting={formatting}
-          metricType={metricType}
-          chartN={nInfo.chartN}
-        />
-      )
-    }
-
-    case 'histogram': {
-      // #522 — the canvas draws the histogram rather than falling through to
-      // "histogram chart", so a saved distribution stays a distribution. The
-      // bins come from `formatting.binWidth`, which rides the material config
-      // like every other formatting field, and the basis line rides the chart.
-      const { bars, histogram } = shapeHistogramBars(metrics[0], { binWidth: formatting.binWidth })
-      const nInfo = computeFreqBarChartN(metrics)
-      return (
-        <div>
-          <VerticalBarChart
-            histogram
-            frequencyData={bars}
-            display={display}
-            sortOrder="none"
-            chartN={nInfo.chartN}
-            formatting={formatting}
-          />
-          <p className="text-xs text-mm-text-faint mt-1">{describeHistogramBasis(histogram)}</p>
-        </div>
-      )
-    }
-
-    // ── #823(g): the four types that used to print their own name ──────────
-    //
-    // They fell to the `default` below, which rendered the raw token — the
-    // literal string "frequency_table chart" — on a user surface. Three of the
-    // six materials the GSS pass saved were these types. The data was already
-    // here for three of them; only the cross-tab needed a second request.
-
-    case 'dumbbell': {
-      const dumbbellData = shapeDumbbellRows(metrics, undefined, groupOpts)
-      const nInfo = computeDumbbellChartN(dumbbellData)
-      return (
-        <DumbbellChart
-          data={dumbbellData}
-          showCI={content.showCI === true}
-          chartN={nInfo.chartN}
-          groupNs={nInfo.groupNs}
-          hasVaryingGroupN={nInfo.hasVaryingGroupN}
-          formatting={formatting}
-          metricType={metricType}
-        />
-      )
-    }
-
-    case 'table':
-      return (
-        <SummaryStatsTable
-          data={shapeSummaryStats(metrics, undefined, metricType, groupOpts)}
-          showCI={content.showCI === true}
-          formatting={formatting}
-          metricType={metricType}
-        />
-      )
-
-    case 'frequency_table':
-      return (
-        <DetailedFrequencyTable
-          metrics={metrics}
-          formatting={formatting}
-          categoryOrder={categoryOrder}
-          hiddenLabels={shapeOpts.hiddenLabels}
-          hiddenGroupValues={groupOpts.hiddenGroupValues}
-        />
-      )
-
-    case 'cross_tab': {
-      // A cross-tab needs BOTH axes. The analysis view can prompt for the
-      // missing one; an embed cannot, so it says which half is absent rather
-      // than rendering an empty table.
-      if (!crossTabConfigured) {
-        return (
-          <div className="text-sm text-mm-text-faint py-4 text-center" role="status">
-            This cross-tab has no comparison column saved.
-          </div>
-        )
-      }
-      if (crossTabLoading || !crossTab) {
-        return (
-          <div className="flex items-center justify-center py-8 text-mm-text-faint text-sm gap-2" role="status">
-            <RefreshCw className="w-4 h-4 animate-spin" aria-hidden />
-            Loading chart...
-          </div>
-        )
-      }
-      return (
-        <AnalysisCrossTabTable
-          data={crossTab}
-          display={crossTabDisplay}
-          scaleOrder={crossTabScaleOrder}
-          formatting={formatting}
-        />
-      )
-    }
-
-    default:
-      // ⚠️ Names no type. The old fallback printed `{chartType} chart` — a raw
-      // token like "frequency_table chart" — which reads as a rendering bug
-      // rather than a limit, and tells the researcher nothing about what to do.
-      // Wording matches the qualitative branch's equivalent notice.
-      return (
-        <div className="text-sm text-mm-text-faint py-4 text-center" role="status">
-          This chart type can&rsquo;t be drawn on the canvas yet.
-          <br />
-          Open it in Analysis to view it.
-        </div>
-      )
-  }
+  const responseLabels = responseLabelsOf(metrics, excludeValues ?? [])
+  const chart = (
+    <DescriptivesChart
+      chartType={chartType}
+      metrics={orderMetrics(metrics, saved.options.sortOrder, saved.customOrder)}
+      metricType={metricType}
+      formatting={formatting}
+      options={saved.options}
+      labelMap={labelMap}
+      colorMap={colorMap}
+      responseLabels={responseLabels}
+      divergingCenterAuto={detectDivergingCenter(responseLabels)}
+      animate={false}
+    />
+  )
+  if (chartType !== 'histogram') return chart
+  // #522 — the bin rule rides the chart, as the page puts it under the figure.
+  return (
+    <div>
+      {chart}
+      <p className="text-xs text-mm-text-faint mt-1">
+        {describeHistogramBasis(shapeHistogramBars(metrics[0], { binWidth: formatting.binWidth }).histogram)}
+      </p>
+    </div>
+  )
 }

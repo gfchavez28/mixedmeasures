@@ -30,6 +30,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import ParticipantsPage from './ParticipantsPage'
@@ -52,9 +53,10 @@ const someone: Participant = {
   linked_speakers: [], dataset_rows: [], linked_documents: [],
 }
 
-async function renameTo(name: string) {
+async function renameTo(
+  name: string, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   listParticipants.mockResolvedValue({ participants: [someone], total: 1 })
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter><ParticipantsPage /></MemoryRouter>
@@ -89,6 +91,57 @@ describe('#1190 (D12) — renaming to a withdrawn person’s ID', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(update).toHaveBeenCalledTimes(1)
+    // #1401 — the editor closed as the request left, and the ID they had typed went with it.
+    expect(screen.getByRole('textbox', { name: 'Name for P004' })).toHaveValue('P07')
+  })
+
+  it('#1401 — the editor stays until the server answers, then *Edit* has the focus', async () => {
+    let answer!: (value: unknown) => void
+    update.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await renameTo('P005')
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+    const box = screen.getByRole('textbox', { name: 'Name for P004' })
+    box.focus()
+    // A second Enter while it runs sends nothing more.
+    fireEvent.keyDown(box, { key: 'Enter' })
+    answer({ ...someone, identifier: 'P005' })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name for P004' })).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Edit / }))
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1401 — a rename the server refuses keeps the box and the words in it', async () => {
+    update.mockRejectedValueOnce(Object.assign(new Error('409'), {
+      status: 409, response: { status: 409, data: { detail: 'Participant P005 already exists' } },
+    }))
+    await renameTo('P005')
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'))
+    expect(screen.getByRole('textbox', { name: 'Name for P004' })).toHaveValue('P005')
+  })
+
+  it('#2055, #2199 — no page shows the old name after a rename, whatever its key says', async () => {
+    const cached = [
+      ['dataset-data', 1, 7, 0], ['text-data', 1, 'x'],                       // their record (#2055)
+      ['all-notes', 1], ['code-segments-context', 1, 3, false], ['joint-display', 1, 'key'],   // #2199
+      ['segments', 31],                                                       // no project in the key
+    ]
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    for (const key of cached) qc.setQueryData(key, { rows: [] })
+    const kept = () => cached.filter((key) => qc.getQueryData(key) !== undefined)
+
+    update.mockRejectedValueOnce(refusal())
+    await renameTo('P07', qc)
+    await screen.findByRole('alertdialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(kept()).toEqual(cached)      // nothing was renamed
+    cleanup()
+
+    update.mockResolvedValueOnce({ ...someone, identifier: 'P005' })
+    await renameTo('P005', qc)
+    await waitFor(() => expect(kept()).toEqual([]))
+    expect(screen.getByRole('button', { name: 'Edit P004' })).toBeInTheDocument()   // the list on screen stays
   })
 
   it('CONTROL: an ordinary rename asks nothing', async () => {

@@ -547,7 +547,7 @@ function RuleEditor({ saved, heads, display, row, sentence, onSave }: {
                   )
                 })()}
                 {!d.raw && d.what.startsWith('c:') && (
-                  <select aria-label={W.ruleFieldLabel(i + 1, 'used')} className={cls} value={d.present ? 'yes' : 'no'}
+                  <select aria-label={W.ruleFieldLabel(i + 1, 'applied')} className={cls} value={d.present ? 'yes' : 'no'}
                     onChange={e => set(i, { present: e.target.value === 'yes' })}>
                     <option value="yes">{W.RULE_CODE_PRESENT_TEXT}</option>
                     <option value="no">{W.RULE_CODE_ABSENT_TEXT}</option>

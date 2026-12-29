@@ -4,9 +4,15 @@
  * a non-component module (consumed by both InlineChartRenderer and the canvas
  * export pipeline) — keeps Fast Refresh working for the component file.
  */
+import { GROUPINGS_TRIED_KEY, savedSentence } from '@/lib/groupings-tried'
 import { toComparisonChartType, type ComparisonChartType } from '@/lib/comparison-chart-types'
 import { comparisonFormatting, toPatternMode, type PatternMode } from '@/lib/chart-fills'
-import type { ChartFormatting } from '@/lib/chart-data'
+import {
+  effectiveCategoryOrder, parseCategoryOrder, selectionHasOrderedScale,
+  type CategoryOrder, type ChartFormatting, type ChartType, type LabelMode,
+} from '@/lib/chart-data'
+import { parseSortOrder, proportionLabel, type DescriptivesChartOptions } from '@/lib/chart-options'
+import { comparisonCorrection, type ComparisonCorrection } from '@/lib/list-correction'
 import type {
   QuickComputeRequest,
   GroupingMode,
@@ -17,6 +23,7 @@ import type {
 } from '@/lib/api'
 import { asLayerScope, type LayerScope } from '@/lib/coding-layers'
 import { serverDetailMessage } from '@/lib/api/error-utils'
+import { groupingRequestFields, qualGroupingFrom, type QualGrouping } from '@/lib/qual-grouping'
 import {
   comparisonSources, cooccurrenceCodeIds, cooccurrenceFilterParams, cooccurrenceNeedsAnotherCode,
   saturationParams,
@@ -45,6 +52,8 @@ export function extractComputeParams(content: Record<string, unknown>): {
   groupingColumnId2: number | null
   groupingMode: GroupingMode | null
   excludeValues: string[] | null
+  /** *Split by variable*: a variable group's own variables, never the group pooled (#1439). */
+  decompose: boolean
 } {
   // Palette config uses column_ids/domain_ids (not selected_columns/selected_domains)
   const columnIds = (content.column_ids as number[]) ?? (content.selected_columns as number[]) ?? []
@@ -68,7 +77,10 @@ export function extractComputeParams(content: Record<string, unknown>): {
     config = { child_metric_type: 'mean', child_config: {}, aggregation: 'mean' }
   }
 
-  return { columnIds, domainIds, metricType, config, groupingColumnId, groupingColumnId2, groupingMode, excludeValues }
+  return {
+    columnIds, domainIds, metricType, config, groupingColumnId, groupingColumnId2, groupingMode, excludeValues,
+    decompose: Boolean(content.decompose),
+  }
 }
 
 // ── Qualitative materials (#652 slab 1) ──────────────────────────────────────
@@ -88,8 +100,8 @@ export function extractComputeParams(content: Record<string, unknown>): {
 //      (`participant_ids` is the opposite — the service tests it for truthiness,
 //      so `[]` there is safely "no filter". The inconsistency is why each list
 //      is handled explicitly below rather than by one generic rule.)
-//   2. **`group_by_subtype` is chart-type-conditional.** The view sends it only
-//      for the bar chart. A stored config keeps `group_by` regardless, so
+//   2. **The grouping is chart-type-conditional.** The view sends it (`group_by_subtype`
+//      or `group_by_column_id`) only for the bar chart. A stored config keeps it regardless, so
 //      sending it unconditionally would fetch DIFFERENT data than the
 //      researcher saw when they saved.
 //   3. **`aggregation` is derived from `code_mode`**, not stored directly.
@@ -186,7 +198,9 @@ export interface QualComputeParams {
    */
   customOrder: number[]
   orientation: QualOrientation
-  groupBy: string | null
+  /** What the saved chart groups by — `group_by` (an attribute) or `group_by_column_id` (a
+   *  column, #1357 LIVE-07), read through `lib/qual-grouping.ts::qualGroupingFrom` as the page reads it. */
+  grouping: QualGrouping | null
   showSummaryRow: boolean
   showRowN: boolean
   showChartN: boolean
@@ -201,6 +215,8 @@ export interface QualComputeParams {
   /** The *Patterns* option beside it (`comparison_patterns`, stored only when on; absent = Off). */
   comparisonPatterns: PatternMode
   showEffectSize: boolean
+  /** #1607 session E (D416) — a saved comparison's visit line ("Made in a visit that …"), or null. */
+  groupingsTried: string | null
   /**
    * #1758 (AL-4) — does a co-occurrence embed count only its saved `code_ids`? TRUE only for a
    * chart saved since #1758 (`cooccurrence_follows_codes`): until then the matrix took no code
@@ -235,7 +251,7 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
   const coderIds = idList(content.coder_ids)
 
   const chartType = (content.chart_type as QualChartType) ?? 'heatmap'
-  const groupBy = (content.group_by as string) ?? null
+  const grouping = qualGroupingFrom(content.group_by, content.group_by_column_id)
   const categoryMode = content.code_mode === 'categories'
   // #1098 — through the ONE narrowing, never a ternary: `=== 'consensus' ? … :
   // 'human'` turned a chart saved on the Machine layer into a chart of PEOPLE's
@@ -258,8 +274,8 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
       observation_ids: observationIds,
       exclude_facilitator: content.exclude_facilitator !== false,
       participant_ids: participantIds.length > 0 ? participantIds : undefined,
-      // Note 2 — bar chart only, exactly as the view sends it.
-      group_by_subtype: chartType === 'bar' && groupBy ? groupBy : undefined,
+      // Note 2 — bar chart only, exactly as the view sends it (either kind, #1357 LIVE-07).
+      ...(chartType === 'bar' ? groupingRequestFields(grouping) : {}),
       aggregation: categoryMode ? 'category' : undefined,
       coder_ids: coderIds.length > 0 ? coderIds : null,
       layer_scope: layerScope,
@@ -275,7 +291,7 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
     customOrder: idList(content.custom_order),
     // The stored value is the URL TOKEN ('sr'/'cr') — see qual-analysis-types.
     orientation: orientationFromToken(content.orientation),
-    groupBy,
+    grouping,
     // Note 4 — absent means SHOWN for these two...
     showSummaryRow: content.show_summary_row !== false,
     showRowN: content.show_row_n !== false,
@@ -294,6 +310,7 @@ export function extractQualComputeParams(content: Record<string, unknown>): Qual
     // always written — but an older config may predate the key, so absent must
     // mean shown, not hidden.
     showEffectSize: content.show_effect_size !== false,
+    groupingsTried: savedSentence(content[GROUPINGS_TRIED_KEY], 'codes'),
     // #1758: absent (every chart saved before it) means every code, as it always drew.
     cooccurrenceFollowsCodes: content.cooccurrence_follows_codes === true,
   }
@@ -403,8 +420,8 @@ export function sourceFrequencyDrawsCodedShare(params: QualComputeParams): boole
  *     means none, so asking would return an empty chart that reads as our bug);
  *   · **saturation needs nothing** — it has no `code_ids`, and a config with no
  *     source saved is every source (#1544: one with a selection is exactly that);
- *   · **comparisons need `group_by`** — the view builds a null request without
- *     it and never fires;
+ *   · **comparisons need a grouping** (`group_by` or `group_by_column_id`) — the view
+ *     builds a null request without one and never fires;
  *   · **co-occurrence needs nothing from the config** — except, for a chart saved since
  *     #1758 (`cooccurrenceFollowsCodes`), not exactly ONE ticked code (no ticks = every
  *     code; earlier charts are every code whatever their `code_ids` say);
@@ -421,7 +438,7 @@ export function qualChartHasEnoughToFetch(params: QualComputeParams): boolean {
   if (kind === 'cooccurrence') {
     return !(params.cooccurrenceFollowsCodes && cooccurrenceNeedsAnotherCode(params.request.code_ids?.length ?? 0))
   }
-  if (kind === 'comparison_table' || kind === 'comparison_bar') return !!params.groupBy
+  if (kind === 'comparison_table' || kind === 'comparison_bar') return params.grouping != null
   if (kind === 'timeline') {
     // ⚠️ `code_ids: []` means TWO contradictory things on this path, and this
     // branch is the tie-break (#652 slab 4).
@@ -513,7 +530,7 @@ export function buildQualCooccurrenceParams(params: QualComputeParams): CodeAnal
 /**
  * Demographic-comparison request — mirrors the view's `comparisonRequest`.
  *
- * Returns `null` without a `group_by`, exactly as the view does, so the caller
+ * Returns `null` without a grouping, exactly as the view does, so the caller
  * cannot accidentally fire a request the analysis surface would never send.
  *
  * #1297/#1298 (1.5.9): the four source lists go through `comparisonSources`, the
@@ -523,11 +540,11 @@ export function buildQualCooccurrenceParams(params: QualComputeParams): CodeAnal
  * "recheck" item, not a regression.
  */
 export function buildQualComparisonRequest(params: QualComputeParams): DemographicComparisonRequest | null {
-  if (!params.groupBy) return null
+  if (!params.grouping) return null
   const req = params.request
   const nonEmpty = (ids: number[] | null | undefined) => (ids && ids.length > 0 ? ids : undefined)
   return {
-    group_by_subtype: params.groupBy,
+    ...groupingRequestFields(params.grouping),
     code_ids: nonEmpty(req.code_ids),
     ...comparisonSources({
       conversations: req.conversation_ids ?? [], textColumns: req.text_column_ids ?? [],
@@ -635,20 +652,89 @@ export function extractCrossTabParams(
   }
 }
 
+/** The saved chart type, `bar` by the name it has now (as `loadMaterial` reads it); `null` = none was saved. */
+export function savedChartType(content: Record<string, unknown>): ChartType | null {
+  return content.chart_type === 'bar' ? 'horizontal_bar' : (content.chart_type as ChartType) ?? null
+}
+
+export interface SavedDescriptivesChart {
+  /** Handed whole to `DescriptivesChart`. ⚠️ `categoryOrder` is the SAVED one: draw `drawnCategoryOrder`. */
+  options: DescriptivesChartOptions
+  /** Metric ids, for `orderMetrics`. */
+  customOrder: number[]
+  labelMode: LabelMode
+  showChartN: boolean
+}
+
 /**
- * #1406 — which groups a grouped embed shows, read ONCE for the renderer and
- * the export, so the canvas figure and its exported table name the same
- * groups. `hidden_group_values` is what `AnalysisView` saves. 🔴 #1479 — EVERY
- * arm of `InlineChartRenderer` and of the export's `convertMetrics` takes it from
- * here (`InlineChartRenderer.hidden-groups-1479.test.tsx` holds a row per
- * `ChartType`); #1406 reached the bar arms and the export, and the horizontal
- * frequency, heatmap, stacked and line embeds kept drawing a hidden group.
- * ⚠️ The saved `sort` is NOT read here: no canvas arm honours it for bars
- * either (pre-existing), and ordering groups alone would be half of it.
+ * How a saved descriptives chart is drawn: its settings, read ONCE for the embed and for the export's
+ * tables, as `AnalysisView.tsx::loadMaterial` reads them when it reopens the chart.
+ *
+ * 🔴 The return type is what makes it complete. `DescriptivesChartOptions`' members are all required,
+ * so a setting added to the page does not compile until it is read here; before, the Canvas passed
+ * the ones someone had remembered, and a saved log axis, intervals, sample sizes, line style and order
+ * were dropped (#1967, #1442). `saved-chart-settings-1967.test.tsx` holds every key the page saves.
  */
-export function extractGroupDisplayOptions(content: Record<string, unknown>): { hiddenGroupValues?: string[] } {
-  const hidden = content.hidden_group_values
-  return Array.isArray(hidden) && hidden.length > 0 ? { hiddenGroupValues: hidden as string[] } : {}
+export function savedDescriptivesChart(content: Record<string, unknown>): SavedDescriptivesChart {
+  const list = <T,>(v: unknown) => (Array.isArray(v) ? v as T[] : [])
+  const p = (content.proportion_config ?? {}) as Record<string, unknown>
+  return {
+    options: {
+      display: content.display === 'count' ? 'count' : 'percentage',
+      scaling: content.scaling === 'absolute' ? 'absolute' : 'relative',
+      sortOrder: parseSortOrder(content.sort),
+      categoryOrder: parseCategoryOrder(content.scaleOrder),
+      hiddenResponseOptions: list<string>(content.hiddenResponseOptions),
+      hiddenGroupValues: list<string>(content.hidden_group_values),
+      groupOrganization: content.group_organization === 'group-first' ? 'group-first' : 'variable-first',
+      showVariableN: content.showVariableN === 'differing' || content.showVariableN === 'all' ? content.showVariableN : 'off',
+      showGroupN: Boolean(content.showGroupN),
+      showCI: Boolean(content.showCI),
+      axisTransform: content.axis_transform === 'log' ? 'log' : 'linear',
+      showErrorBand: Boolean(content.show_error_band),
+      lineStyle: content.line_style === 'markers' ? 'markers' : 'connected',
+      lineOverlay: Boolean(content.line_overlay),
+      divergingMode: Boolean(content.diverging),
+      divergingCenter: typeof content.diverging_center === 'string' && content.diverging_center ? content.diverging_center : null,
+      // Numeric or values as `extractComputeParams` asks for it, so the heading names what was counted.
+      proportionLabel: content.proportion_config == null ? undefined : proportionLabel(String(content.metric_type), {
+        mode: p.mode === 'numeric' ? 'numeric' : 'values',
+        operator: String(p.operator ?? '>='),
+        threshold: Number(p.threshold_numeric ?? 4),
+        values: list<string>(p.threshold_values),
+      }),
+    },
+    customOrder: list<number>(content.custom_order),
+    labelMode: content.label_mode === 'short' ? 'short' : 'full',
+    showChartN: Boolean(content.showChartN),
+  }
+}
+
+type VariableList = readonly { id: number; column_type: string; domain_ids: number[] }[]
+
+/** Whether drawing the chart needs the project's variables: their types (*Most common first*) or their short names. */
+export function needsVariableList(saved: SavedDescriptivesChart): boolean {
+  return saved.options.categoryOrder === 'count_desc' || saved.labelMode === 'short'
+}
+
+/**
+ * #1813 (c) — *Category order* as the page DRAWS it, not only as the chart saved it: *Most common first*
+ * on a nominal variable stands down to Natural once a variable the chart reads has an order of its own
+ * (retyped to ordinal, say), by the page's own rule. `null` = the variables could not be read: Natural,
+ * the order that never scrambles a scale.
+ */
+export function drawnCategoryOrder(
+  saved: CategoryOrder,
+  variables: VariableList | null,
+  selection: { columnIds: number[]; domainIds: number[] },
+  chartType: ChartType | null,
+): CategoryOrder {
+  if (saved !== 'count_desc') return saved
+  return effectiveCategoryOrder(saved, {
+    selectionHasOrderedScale: variables == null
+      || selectionHasOrderedScale(variables, new Set(selection.columnIds), new Set(selection.domainIds)),
+    chartType,
+  })
 }
 
 /** Build the quickCompute API request from extracted params. */
@@ -665,6 +751,9 @@ export function buildRequest(params: ReturnType<typeof extractComputeParams>): Q
     grouping_column_id_2: params.groupingColumnId2,
     grouping_mode: params.groupingMode,
     exclude_values: params.excludeValues,
+    // Left out unless asked for, as the page sends it (`useQuickCompute`); the server refuses to
+    // split a Group Aggregate, which the page never offers (an edited or imported file could hold it).
+    ...(params.decompose && params.metricType !== 'domain_aggregate' ? { decompose: true } : {}),
   }
 }
 
@@ -778,6 +867,7 @@ export interface ComparisonEmbedParams {
     include_effect_size_ci: boolean
     exclude_groups?: string[]
     nonparametric?: boolean
+    correction: ComparisonCorrection
     include_qq?: boolean
   } | null
   chartType: ComparisonChartType
@@ -790,6 +880,10 @@ export interface ComparisonEmbedParams {
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
   nonparametric: boolean
   postHocExpanded: boolean
+  /** #1607 session E — the groups the request leaves out, named in every picture. */
+  excludedGroups: string[]
+  /** #1607 session E (D416) — the saved visit's line ("Made in a visit that …"), or null. */
+  groupingsTried: string | null
 }
 
 /**
@@ -879,6 +973,9 @@ export function extractComparisonParams(
         include_effect_size_ci: true,
         exclude_groups: excludeGroups.length > 0 ? excludeGroups : undefined,
         nonparametric,
+        // #1859: saved only when it is *None*. A chart saved before the setting reached this
+        // view holds nothing, or the correlation view's `bonferroni`, and takes Holm.
+        correction: comparisonCorrection(content.correction),
         include_qq: chartType === 'comparison_qq' || undefined,
       }
       : null,
@@ -887,5 +984,7 @@ export function extractComparisonParams(
     sigLevels: sig ?? { show_05: true, show_01: true, show_001: true },
     nonparametric,
     postHocExpanded: content.post_hoc_expanded === true,
+    excludedGroups: hasSelection && compareBy != null ? excludeGroups : [],
+    groupingsTried: savedSentence(content[GROUPINGS_TRIED_KEY], 'variables'),
   }
 }

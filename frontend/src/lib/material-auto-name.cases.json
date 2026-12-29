@@ -1,0 +1,70 @@
+{
+  "note": "Names the page writes for a saved chart (material-auto-name.ts) and the server reads back when a dataset is renamed (backend/app/services/chart_names.py). Both suites read this file: material-auto-name.test.ts writes each `name` from `input`; test_chart_names_2248.py reads each back with `config` and expects `after`, the dataset `Pay records` being called `D3` now.",
+  "variables": {
+    "1": ["Pay records", "Pay", "What are you paid?"],
+    "2": ["Pay records", "Trust", "I trust my manager"],
+    "3": ["Wave 2", "Pay", "What are you paid?"],
+    "4": ["Pay records", null, "Section A: Pay, yearly by hand"],
+    "5": ["Smith, Jo: exit by phone", "Trust", "I trust my manager"],
+    "6": ["Pay records", "Team", "Team"],
+    "7": ["Pay records", "Site", "Site"]
+  },
+  "cases": [
+    {
+      "what": "one variable",
+      "input": { "activeTab": "descriptives", "metricType": "mean", "metricLabels": ["Pay records: Pay"] },
+      "config": { "column_ids": [1] },
+      "name": "Mean · Pay records: Pay",
+      "after": "Mean · D3: Pay"
+    },
+    {
+      "what": "two datasets, grouped",
+      "input": { "activeTab": "descriptives", "metricType": "proportion", "metricLabels": ["Wave 2: Pay", "Pay records: Pay"], "groupByLabel": "Team" },
+      "config": { "column_ids": [3, 1], "grouping_column_id": 6 },
+      "name": "Proportion · Wave 2: Pay, Pay records: Pay by Team",
+      "after": "Proportion · Wave 2: Pay, D3: Pay by Team"
+    },
+    {
+      "what": "more than three, grouped by two",
+      "input": { "activeTab": "descriptives", "metricType": "mean", "metricLabels": ["Pay records: Pay", "Pay records: Trust", "Wave 2: Pay", "Pay records: Team", "Pay records: Site"], "groupByLabel": "Team", "groupBy2Label": "Site" },
+      "config": { "column_ids": [1, 2, 3, 6, 7], "grouping_column_id": 6, "grouping_column_id_2": 7 },
+      "name": "Mean · Pay records: Pay, Pay records: Trust, Wave 2: Pay, +2 by Team × Site",
+      "after": "Mean · D3: Pay, D3: Trust, Wave 2: Pay, +2 by Team × Site"
+    },
+    {
+      "what": "a variable and a variable group",
+      "input": { "activeTab": "rc", "metricType": "mean", "metricLabels": ["Pay records: Pay", "Wellbeing, yearly"], "rcView": "correlations" },
+      "config": { "column_ids": [1], "domain_ids": [9] },
+      "name": "Correlations · Pay records: Pay, Wellbeing, yearly",
+      "after": "Correlations · D3: Pay, Wellbeing, yearly"
+    },
+    {
+      "what": "a variable group alone names no dataset",
+      "input": { "activeTab": "rc", "metricType": "mean", "metricLabels": ["Pay records: all"], "rcView": "comparisons", "compareByLabel": "Team" },
+      "config": { "column_ids": [], "domain_ids": [9], "compare_by": 6 },
+      "name": "Comparison · Pay records: all by Team",
+      "after": "Comparison · Pay records: all by Team"
+    },
+    {
+      "what": "a cross-tab",
+      "input": { "activeTab": "descriptives", "metricType": "frequency_distribution", "metricLabels": ["Pay records: Trust"], "descriptiveChartType": "cross_tab", "crossTabColumnLabel": "Site" },
+      "config": { "column_ids": [2], "cross_tab_column_id": 7 },
+      "name": "Cross-tab · Pay records: Trust × Site",
+      "after": "Cross-tab · D3: Trust × Site"
+    },
+    {
+      "what": "a scatter matrix",
+      "input": { "activeTab": "rc", "metricType": "mean", "metricLabels": ["Pay records: Pay", "Pay records: Trust"], "rcView": "correlations", "showScatter": true },
+      "config": { "column_ids": [1, 2] },
+      "name": "Scatter Matrix · Pay records: Pay, Pay records: Trust",
+      "after": "Scatter Matrix · D3: Pay, D3: Trust"
+    },
+    {
+      "what": "names that hold the marks between names",
+      "input": { "activeTab": "descriptives", "metricType": "mean", "metricLabels": ["Smith, Jo: exit by phone: Trust", "Pay records: Section A: Pay, yearly by hand"], "groupByLabel": "dataset" },
+      "config": { "column_ids": [5, 4], "grouping_mode": "dataset" },
+      "name": "Mean · Smith, Jo: exit by phone: Trust, Pay records: Section A: Pay, yearly by hand by dataset",
+      "after": "Mean · Smith, Jo: exit by phone: Trust, D3: Section A: Pay, yearly by hand by dataset"
+    }
+  ]
+}

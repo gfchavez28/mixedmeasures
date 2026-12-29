@@ -271,8 +271,8 @@ read-back (#1100 — a stand-in binary flipped through electron-builder's own ma
 
 ⚠️ **What the headless suite cannot prove: that the crash dialog appears.** The
 backend is only a spawned child in a packaged build, so #716's last mile is a
-packaged-build check — it is on the RELEASING §4b list and #716 stays open until it
-passes. In dev the backend's stderr goes to the terminal and looks fine, which is
+packaged-build check — it is on the RELEASING §4b list (#716 passed it on the signed
+1.3.1, 2026-08-14). In dev the backend's stderr goes to the terminal and looks fine, which is
 how the original gap survived. The dialog stays up until *Quit*: *Copy details*
 copies (awaited — a Promise from Electron 44) and the same dialog comes back saying
 so (`fatal-error.js::showCrashDialog`); `main.js` holds `window-all-closed` off
@@ -282,8 +282,9 @@ them in a real Electron on Linux: 42.3.3 (2026-09-26), 42.11.8 at the runtime
 bump (2026-09-28), 44.5.1 at the major move (2026-10-04 — the kill-by-process-id
 fallback still fires there), 44.9.3 at #1366's move (2026-10-28, all seven
 results as before), 44.11.2 for 1.7.0 (2026-11-18, the RESULTS line
-identical to 44.9.3's), and 44.12.1 for 1.9.0 (2026-12-10, #1795: identical
-again, 44.11.2 re-run beside it). Whether they appear on the packaged Windows build, and whether
+identical to 44.9.3's), 44.12.1 for 1.9.0 (2026-12-10, #1795: identical
+again, 44.11.2 re-run beside it), and 44.13.3 for 1.10.0
+(2026-12-28: identical again, 44.12.1 beside it). Whether they appear on the packaged Windows build, and whether
 the hang path's kill behaves the same there, is a §4b check. **Re-run that harness in
 the new binary whenever the runtime moves**
 (the internal design notes, git-ignored; run steps in its
@@ -320,7 +321,9 @@ and confirm the backend process exits and a shutdown backup is written.
   platforms get a clean `SIGTERM` shutdown, except a quit while the backend is
   updating the database: that is a `SIGKILL` on every platform, and the update is
   undone and runs again at the next launch (#1362).
-- The shipped Electron runtime is locked to a release on a supported line (44.12.1,
+- The shipped Electron runtime is locked to a release on a supported line (44.13.3,
+  taken on 2026-12-28 for 1.10.0 — most of Chrome's 8 and 15 December
+  security updates and two memory faults in the MP4/MOV reader; before it 44.12.1,
   taken on 2026-12-10 for 1.9.0 — the line's newest admitted release at 1.9.0's
   start, #1795; before it 44.11.2, taken on 2026-11-18 for 1.7.0 — 44.9.3 lacks the
   fix for CVE-2026-125350, an exploited Chromium bug fixed in 44.11.1; before that

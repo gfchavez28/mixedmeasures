@@ -8,9 +8,9 @@ import { NO_CODING_NOTE_TAIL, noCodingNote, noCodingScope, withNoCodingLabel } f
 describe('noCodingNote', () => {
   it('lists every group, a 0 included, in the order given, with the accepted sentence', () => {
     expect(noCodingNote([['A', 2], ['B', 0]], 'every')).toBe(
-      'Some participants have no coding here (A: 2, B: 0). They count as not using any code. '
+      'Some participants have no coding here (A: 2, B: 0). They count as “not applied” for every code. '
       + 'If their material has not been coded yet, these shares are too low, and a group coded '
-      + 'less far will look as if it uses codes less.',
+      + 'less far will look as if codes apply to it less.',
     )
   })
 

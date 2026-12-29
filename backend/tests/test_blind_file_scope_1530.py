@@ -843,6 +843,18 @@ class TestTheParticipantTableWhileBlind:
         assert shown()["Shared theme (score)"] == "3.500"   # the leak, unscoped
         assert _rating_headers(shown(SCOPE)) == []
 
+    def test_the_participant_pages_codes_are_hers(self, scored_project):
+        """Row 63: the codes on one person's words, by name — both ways, as every door here."""
+        from app.routers.participants import get_participant_codes
+        db, ana = scored_project["db"], scored_project["ana"]
+
+        def codes(coder_ids=None):
+            out = get_participant_codes(PID, ana.id, user=_user(db), db=db, coder_ids=coder_ids)
+            return {c["code_id"] for c in out["codes"]}, out["coded"]["turns"]
+
+        assert codes() == ({SHARED, ALICE_THEME, BOB_THEME}, 3)     # T1, T2 and Bob's T3
+        assert codes(SCOPE) == ({SHARED, ALICE_THEME}, 2)
+
     def test_the_datasets_workbook_leaves_them_out_and_says_so(self, scored_project):
         from app.routers.export_excel import export_datasets_excel
         from app.services.participant_scores import RATING_COLUMNS_WITHHELD_NOTE
@@ -884,5 +896,5 @@ class TestTheParticipantTableWhileBlind:
         assert full_header.count("Shared") == 2 or full_header.count("shared") == 2, full_header
         assert "hared" not in scoped_header
         setup = _member(scoped, ".R").decode("utf-8")
-        assert "# 2 participant-table rating column(s) left out." in setup
+        assert "# 2 participant-table column(s) left out." in setup
         assert "left out." not in _member(full, ".R").decode("utf-8").split("# ---- Helpers")[0]

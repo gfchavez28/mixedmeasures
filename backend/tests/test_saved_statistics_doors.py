@@ -862,7 +862,7 @@ def test_r7_an_out_of_date_scale_score_is_served_and_now_said_to_be(db_session):
     db_session.flush()
 
     def matrix():
-        return compute_correlation_matrix(db_session, 1, [], [2, 3], "pearson", False)
+        return compute_correlation_matrix(db_session, 1, [], [2, 3], "pearson")
 
     before = matrix()
     assert before["stale_domain_ids"] == []

@@ -15,8 +15,8 @@ import { computeRequest, type DisplayCoderScope, type JointDisplay, type JointDi
 import { conditionRequest, type JointDisplayMisfit, type MisfitCase, type MisfitCondition, type RuleNames } from './joint-display-misfit'
 import { displayStrands, strandTag } from './joint-display-strands'
 import {
-  CASE_LISTED_TEXT, CASE_NO_ANSWER_TEXT, CASE_NO_MATERIAL_TEXT, CASE_NOT_CODED_TEXT, CASE_NOT_USED_TEXT,
-  CASE_USED_TEXT, CASE_VALUE_ABSENT_TEXT, MISFIT_COUNT_UNREAD_TEXT, MISFIT_RULE_UNAVAILABLE_TEXT,
+  CASE_LISTED_TEXT, CASE_APPLIED_TEXT, CASE_NO_ANSWER_TEXT, CASE_NO_MATERIAL_TEXT, CASE_NOT_APPLIED_TEXT, CASE_NOT_CODED_TEXT,
+  CASE_VALUE_ABSENT_TEXT, MISFIT_COUNT_UNREAD_TEXT, MISFIT_RULE_UNAVAILABLE_TEXT,
   misfitCountText, misfitRuleWithheldText, misfitRuleGroupMissingText, casePassagesText,
   SERVER_VOCABULARY,
 } from './joint-display-vocabulary'
@@ -134,16 +134,16 @@ export function withReason(
 
 // ── What a case's cell says ───────────────────────────────────────────────────────────
 
-/** One code of one code strand, for one case: used / not used / no material (r3-2). */
+/** One code of one code strand, for one case: applied / not applied / no material (r3-2). */
 export function caseCodeText(facts: JointDisplayCaseFacts | undefined, codeId: number, kind: string): string {
   if (!facts) return NO_VALUE
-  // r3-2: no material is "cannot be checked", never "not used".
+  // r3-2: no material is "cannot be checked", never "not applied".
   if (facts.has_material !== true) return kind === 'text_codes' ? CASE_NO_ANSWER_TEXT : CASE_NO_MATERIAL_TEXT
   const c = facts.codes.find(x => x.code_id === codeId)
   if (!c) return NO_VALUE
-  if (c.used) return kind === 'text_codes' ? CASE_USED_TEXT : `${CASE_USED_TEXT} (${casePassagesText(c.passages)})`
-  // #1626 D243: material and no coding in scope — "did not use" is not yet a finding.
-  return facts.coded ? CASE_NOT_USED_TEXT : CASE_NOT_CODED_TEXT
+  if (c.used) return kind === 'text_codes' ? CASE_APPLIED_TEXT : `${CASE_APPLIED_TEXT} (${casePassagesText(c.passages)})`
+  // #1626 D243: material and no coding in scope — "not applied" is not yet a finding.
+  return facts.coded ? CASE_NOT_APPLIED_TEXT : CASE_NOT_CODED_TEXT
 }
 
 function number(v: number): string {

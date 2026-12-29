@@ -7,6 +7,9 @@ export interface SegmentedOption<T extends string> {
   /** Drawn before the label. Decorative: the label names the tab, so pass an
    *  `aria-hidden` icon (#1892: Text Coding's *Cross-Analysis* tab). */
   icon?: ReactNode
+  /** How many this tab holds, dimmer than its label and read out after it (#1949). `hidden` keeps the number's
+   *  room and says nothing: a row that shrank would move the search box beside it while it is typed in. */
+  count?: { text: string; hidden?: boolean }
   /** The id of the tabpanel this tab shows, set as `aria-controls` on the SELECTED
    *  tab only — a page that mounts one panel at a time would otherwise leave the
    *  other tabs pointing at an element that is not there (#1892: name-sweep run 20
@@ -134,6 +137,8 @@ export default function SegmentedControl<T extends string>({
           >
             {opt.icon}
             {opt.label}
+            {/* The space is the button's own child: inside the span, name computation trims it (#908). */}
+            {opt.count && <>{' '}<span className={`font-normal ${opt.count.hidden ? 'invisible' : ''}`} aria-hidden={opt.count.hidden || undefined}>{opt.count.text}</span></>}
           </button>
         )
       })}

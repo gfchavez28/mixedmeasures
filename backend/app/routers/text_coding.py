@@ -915,6 +915,19 @@ async def text_columns(
     return TextColumnsListResponse(columns=columns)
 
 
+def _answers_logged(dv_ids: list[int], column_of: dict[int, tuple[int, int]]) -> dict:
+    """What a bulk act's audit entry says of the answers it changed (#2106): their ids, and the variable
+    they are all in, else the dataset they share. Never their words. The audit-trail page counts the ids
+    and names the place, so an answer already as asked is not among them."""
+    columns = sorted({column_of[dv_id][0] for dv_id in dv_ids})
+    datasets = {column_of[dv_id][1] for dv_id in dv_ids}
+    return {
+        "dataset_value_ids": dv_ids, "bulk": True,
+        **({"column_id": columns[0]} if len(columns) == 1 else {"column_ids": columns}),
+        **({"dataset_id": datasets.pop()} if len(datasets) == 1 and len(columns) > 1 else {}),
+    }
+
+
 # ── 5. POST /code ────────────────────────────────────────────────────────────
 
 @router.post("/code", response_model=TextCodeResponse)
@@ -965,11 +978,11 @@ async def apply_code(
             db, code, user_id=user.id, dataset_value_ids=[data.dataset_value_id],
         )
     )
-    if replaced:
+    if replaced and existing:            # nothing is applied below, so the swap is the act
         log_action(
             db, action="code_set_selection", entity_type="code_application",
-            entity_id=data.dataset_value_id, user_id=user.id, project_id=project_id,
-            details={"dataset_value_id": data.dataset_value_id, "code_id": data.code_id,
+            entity_id=dv.id, user_id=user.id, project_id=project_id,
+            details={"dataset_value_id": dv.id, "column_id": dv.column_id, "code_id": data.code_id,
                      "replaced_code_ids": replaced},
         )
 
@@ -1007,6 +1020,13 @@ async def apply_code(
         magnitude=rating,
     )
     db.add(ca)
+    db.flush()
+    log_action(
+        db, action="code_applied", entity_type="code_application",
+        entity_id=ca.id, user_id=user.id, project_id=project_id,
+        details={"dataset_value_id": dv.id, "column_id": dv.column_id, "code_id": data.code_id,
+                 **({"replaced_code_ids": replaced} if replaced else {})},
+    )
     mark_participant_scores_stale(db, project_id)
     if consensus_enabled(db):
         mark_consensus_stale(db, project_id, dataset_value_ids=[data.dataset_value_id])
@@ -1049,7 +1069,7 @@ def set_text_code_magnitude(
     Plain `def`, like its sibling (§10b): the body awaits nothing.
     """
     _get_project_or_404(db, project_id, user.id)
-    _get_text_value_or_404(db, project_id, data.dataset_value_id, user.id)
+    dv = _get_text_value_or_404(db, project_id, data.dataset_value_id, user.id)
 
     code = db.query(Code).filter(
         Code.id == data.code_id,
@@ -1085,7 +1105,8 @@ def set_text_code_magnitude(
         entity_id=application.id,
         user_id=user.id,
         project_id=project_id,
-        details={"dataset_value_id": data.dataset_value_id, "code_id": data.code_id, "magnitude": rating},
+        details={"dataset_value_id": dv.id, "column_id": dv.column_id, "code_id": data.code_id,
+                 "magnitude": rating},
     )
     # A rating change moves what a consensus over this target would say, so it
     # staleizes exactly like an apply/remove does (the every-mutation-site rule).
@@ -1127,7 +1148,7 @@ def set_text_code_set_selection(
     Plain `def`: the body awaits nothing (#837).
     """
     _get_project_or_404(db, project_id, user.id)
-    _get_text_value_or_404(db, project_id, data.dataset_value_id, user.id)
+    dv = _get_text_value_or_404(db, project_id, data.dataset_value_id, user.id)
 
     code_set = db.query(CodeSet).filter(
         CodeSet.id == set_id, CodeSet.project_id == project_id,
@@ -1167,7 +1188,7 @@ def set_text_code_set_selection(
         db, action="code_set_selection", entity_type="code_application",
         entity_id=data.dataset_value_id, user_id=user.id, project_id=project_id,
         details={
-            "dataset_value_id": data.dataset_value_id, "set_id": set_id,
+            "dataset_value_id": dv.id, "column_id": dv.column_id, "set_id": set_id,
             "code_id": chosen,
         },
     )
@@ -1189,7 +1210,7 @@ async def remove_code(
     db: Session = Depends(get_db),
 ):
     _get_project_or_404(db, project_id, user.id)
-    _get_text_value_or_404(db, project_id, dataset_value_id, user.id)
+    dv = _get_text_value_or_404(db, project_id, dataset_value_id, user.id)
 
     # THIS coder's application only (per-coder layer; #J2-1b). 🔴 #879: this
     # filter had no `user_id` from the day the per-coder layer shipped, so with
@@ -1206,6 +1227,11 @@ async def remove_code(
         raise HTTPException(status_code=404, detail="Code application not found")
 
     db.delete(ca)
+    log_action(
+        db, action="code_removed", entity_type="code_application",
+        user_id=user.id, project_id=project_id,
+        details={"dataset_value_id": dv.id, "column_id": dv.column_id, "code_id": code_id},
+    )
     mark_participant_scores_stale(db, project_id)
     if consensus_enabled(db):
         mark_consensus_stale(db, project_id, dataset_value_ids=[dataset_value_id])
@@ -1241,8 +1267,9 @@ async def bulk_code(
     requested_ids = list(dict.fromkeys(data.dataset_value_ids))
 
     # Batch validate all dataset_value_ids in one query
-    valid_dvs = (
-        db.query(DatasetValue.id)
+    column_of = {
+        dv_id: (column_id, dataset_id) for dv_id, column_id, dataset_id in
+        db.query(DatasetValue.id, DatasetColumn.id, DatasetColumn.dataset_id)
         .join(DatasetColumn, DatasetValue.column_id == DatasetColumn.id)
         .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
         .filter(
@@ -1250,9 +1277,8 @@ async def bulk_code(
             Dataset.project_id == project_id,
             DatasetColumn.column_type.in_(TEXT_TYPES),
         )
-        .all()
-    )
-    valid_ids = {dv_id for (dv_id,) in valid_dvs}
+    }
+    valid_ids = set(column_of)
 
     # Get THIS coder's existing applications to skip duplicates (per-coder
     # dedup; #J2-1b — a second coder still gets their own layer rows).
@@ -1270,14 +1296,20 @@ async def bulk_code(
         db, code, user_id=user.id,
         dataset_value_ids=[dv_id for dv_id in requested_ids if dv_id in valid_ids],
     )
-    if replaced_by_value:
+    # #2106 — ONE entry for the act, naming the answers that did not hold the code before. A swap onto a
+    # code every one of them already held applied nothing, and stays the selection it was.
+    applied = [dv_id for dv_id in requested_ids if dv_id in valid_ids and dv_id not in existing]
+    if applied or replaced_by_value:
         log_action(
-            db, action="code_set_selection", entity_type="code_application",
-            user_id=user.id, project_id=project_id,
-            details={"code_id": data.code_id, "bulk": True,
-                     "replaced_code_ids_by_value": {
-                         str(dv): ids for dv, ids in replaced_by_value.items()
-                     }},
+            db, action="code_applied" if applied else "code_set_selection",
+            entity_type="code_application", user_id=user.id, project_id=project_id,
+            details={
+                "code_id": data.code_id,
+                **_answers_logged(applied or list(replaced_by_value), column_of),
+                **({"replaced_code_ids_by_value": {
+                    str(dv): ids for dv, ids in replaced_by_value.items()
+                }} if replaced_by_value else {}),
+            },
         )
 
     results = []
@@ -1349,29 +1381,34 @@ async def bulk_remove_code(
         raise HTTPException(status_code=400, detail="Code not found")
 
     # Validate dataset_value_ids belong to this project
-    valid_dvs = (
-        db.query(DatasetValue.id)
+    column_of = {
+        dv_id: (column_id, dataset_id) for dv_id, column_id, dataset_id in
+        db.query(DatasetValue.id, DatasetColumn.id, DatasetColumn.dataset_id)
         .join(DatasetColumn, DatasetValue.column_id == DatasetColumn.id)
         .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
         .filter(
             DatasetValue.id.in_(data.dataset_value_ids),
             Dataset.project_id == project_id,
         )
-        .all()
-    )
-    valid_ids = {dv_id for (dv_id,) in valid_dvs}
+    }
+    valid_ids = set(column_of)
 
     # Scoped to THIS coder so a bulk-remove never nukes another coder's
     # applications (#J2-1b critical nuke site).
-    deleted_count = (
-        db.query(CodeApplication)
-        .filter(
-            CodeApplication.dataset_value_id.in_(valid_ids),
-            CodeApplication.code_id == data.code_id,
-            CodeApplication.user_id == user.id,
-        )
-        .delete(synchronize_session=False)
+    mine = db.query(CodeApplication).filter(
+        CodeApplication.dataset_value_id.in_(valid_ids),
+        CodeApplication.code_id == data.code_id,
+        CodeApplication.user_id == user.id,
     )
+    # Read before they go: afterwards nothing says which answers held it (#2106).
+    removed = [dv_id for (dv_id,) in mine.with_entities(CodeApplication.dataset_value_id)]
+    deleted_count = mine.delete(synchronize_session=False)
+    if removed:
+        log_action(
+            db, action="code_removed", entity_type="code_application",
+            user_id=user.id, project_id=project_id,
+            details={"code_id": data.code_id, **_answers_logged(removed, column_of)},
+        )
 
     if valid_ids:
         mark_participant_scores_stale(db, project_id)
@@ -1586,7 +1623,10 @@ async def update_config(
     if "starred_value_ids" in provided:
         config.starred_value_ids = json.dumps(data.starred_value_ids) if data.starred_value_ids is not None else None
     if "treat_as_empty" in provided:
+        before = _get_treat_as_empty(config)
         config.treat_as_empty = json.dumps(data.treat_as_empty) if data.treat_as_empty is not None else None
+        if _get_treat_as_empty(config) != before:
+            mark_participant_scores_stale(db, project_id)  # D408 — who answered at all
 
     db.commit()
     db.refresh(config)

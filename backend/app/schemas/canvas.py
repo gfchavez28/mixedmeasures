@@ -16,9 +16,9 @@ class CanvasExportDocxRequest(BaseModel):
     ``chart_images`` values are base64-encoded PNGs (data-URL prefix tolerated).
     ``chart_tables`` values are ``{"headers": [str], "rows": [[str]]}`` — the
     table the client's Markdown and HTML exports print (#1406 D5), used when a
-    chart has no image. Both are validated by the router, which DROPS a
-    malformed entry rather than refusing the request, so they are typed loosely
-    here. Empty/omitted is valid — such a chart reads "Chart data unavailable".
+    chart has no image — or ``{"message": str}``, why there is no chart. Both are
+    validated by the router, which DROPS a malformed entry rather than refusing
+    the request, so they are typed loosely here. Empty/omitted is valid — such a chart reads "Chart data unavailable".
     """
     chart_images: dict[str, str] = Field(default_factory=dict)
     chart_tables: dict[str, Any] = Field(default_factory=dict)

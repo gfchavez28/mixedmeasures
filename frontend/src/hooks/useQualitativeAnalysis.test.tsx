@@ -44,6 +44,59 @@ describe('useQualitativeAnalysis — the comparison’s *Patterns* option (2026-
   })
 })
 
+describe('useQualitativeAnalysis — the grouping (#1357 LIVE-07)', () => {
+  const stored = (c: Record<string, unknown>) => JSON.parse(JSON.stringify(c)) as Record<string, unknown>
+
+  it('reads an attribute from ?groupBy and a column from ?groupCol; a column wins over both', () => {
+    const read = (url: string) => {
+      const g = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper(url) }).result.current.grouping
+      cleanup()
+      return g
+    }
+    expect(read('/?groupBy=role')).toEqual({ kind: 'attribute', subtype: 'role' })
+    expect(read('/?groupCol=91')).toEqual({ kind: 'column', columnId: 91 })
+    expect(read('/?groupBy=role&groupCol=91')).toEqual({ kind: 'column', columnId: 91 })
+    expect(read('/?groupCol=abc')).toBeNull()
+    expect(read('/')).toBeNull()
+  })
+
+  it('setGrouping writes both params in ONE write, so the two are never both set', () => {
+    const { result } = renderHook(() => ({ qa: useQualitativeAnalysis(), nav: useNavigate() }), { wrapper: wrapper('/?groupBy=role') })
+    act(() => result.current.qa.setGrouping({ kind: 'column', columnId: 7 }))
+    expect(result.current.qa.grouping).toEqual({ kind: 'column', columnId: 7 })
+    const saved = stored(result.current.qa.buildCurrentConfig([]))
+    expect([saved.group_by, saved.group_by_column_id]).toEqual([null, 7])
+    act(() => result.current.qa.setGrouping({ kind: 'attribute', subtype: 'gender' }))
+    expect(result.current.qa.grouping).toEqual({ kind: 'attribute', subtype: 'gender' })
+    act(() => result.current.qa.setGrouping(null))
+    expect(result.current.qa.grouping).toBeNull()
+  })
+
+  it('saves a column as `group_by_column_id` and an attribute as `group_by` — the attribute chart byte for byte as before', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?groupBy=role') })
+    const attribute = stored(result.current.buildCurrentConfig([]))
+    expect(attribute.group_by).toBe('role')
+    expect('group_by_column_id' in attribute).toBe(false)
+    act(() => result.current.setGrouping({ kind: 'column', columnId: 91 }))
+    expect(stored(result.current.buildCurrentConfig([])).group_by_column_id).toBe(91)
+  })
+
+  it('a saved chart restores its grouping, either kind, and a chart saved ungrouped clears it', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?groupBy=role') })
+    act(() => result.current.loadMaterial({ id: 1, config: { group_by: null, group_by_column_id: 91 } } as unknown as MaterialResponse))
+    expect(result.current.grouping).toEqual({ kind: 'column', columnId: 91 })
+    act(() => result.current.loadMaterial({ id: 2, config: { group_by: 'gender' } } as unknown as MaterialResponse))
+    expect(result.current.grouping).toEqual({ kind: 'attribute', subtype: 'gender' })
+    act(() => result.current.loadMaterial({ id: 3, config: {} } as unknown as MaterialResponse))
+    expect(result.current.grouping).toBeNull()
+  })
+
+  it('the Canvas reads the grouping the page saved', () => {
+    const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/?groupCol=91') })
+    expect(extractQualComputeParams(result.current.buildCurrentConfig([])).grouping).toEqual({ kind: 'column', columnId: 91 })
+  })
+})
+
 describe('useQualitativeAnalysis — layerScope', () => {
   it('defaults to human when there is no ?layer param', () => {
     const { result } = renderHook(() => useQualitativeAnalysis(), { wrapper: wrapper('/') })

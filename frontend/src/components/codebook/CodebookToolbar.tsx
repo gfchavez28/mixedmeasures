@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Search, EyeOff, X, Plus, FileOutput, FileInput, BookOpen, SlidersHorizontal, ArrowUpRight } from 'lucide-react'
 import type { CodebookState } from '@/hooks/useCodebookState'
@@ -58,6 +58,8 @@ interface CodebookToolbarProps {
   isImportingCodebook?: boolean
   /** Max segment count across all codes (from unfiltered data) for range slider bounds */
   dataSegMax: number
+  /** #2077 — the page's *Colleagues hidden* switch, or null where nobody is hidden. */
+  blindToggle: ReactNode
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
@@ -82,6 +84,7 @@ export default function CodebookToolbar({
   isImportingCodebook,
   treeData,
   dataSegMax,
+  blindToggle,
 }: CodebookToolbarProps) {
   const importFileRef = useRef<HTMLInputElement>(null)
   // Segment range popover state
@@ -257,6 +260,7 @@ export default function CodebookToolbar({
             </span>
           )}
         </button>
+        {blindToggle}
       </div>
 
       {/* ── Row 2: Secondary controls ────────────────────────────────── */}

@@ -120,6 +120,26 @@ export function describeDeleteConsequence(report: WithdrawalReport | null): stri
 }
 
 /**
+ * Row 63 (D421) — "The memo about them" / "The 2 memos about them". Never "your memo": a memo
+ * records no author, so it may be a colleague's.
+ */
+const memosAbout = (count: number) =>
+  count === 1 ? 'The memo about them' : `The ${count} memos about them`
+
+/** What a withdrawal does with them: they go, with their copies on canvases. Null when none. */
+export function memosRemovedNote(r: WithdrawalReport): string | null {
+  const copies = r.canvas_memo_copies
+  const onCanvas = `${n(copies, 'copy', 'copies')} on a canvas`
+  if (r.memos_about > 0) return `${memosAbout(r.memos_about)}${copies > 0 ? `, and ${onCanvas}` : ''}`
+  return copies > 0 ? `${onCanvas} of a memo about them` : null
+}
+
+/** What a plain delete does with them: it keeps their data, so it keeps these. Null when none. */
+export function memosKeptOnDeleteNote(r: WithdrawalReport): string | null {
+  return r.memos_about > 0 ? `${memosAbout(r.memos_about)}, moved to the project’s memos` : null
+}
+
+/**
  * The one-line headline for the report panel.
  *
  * Counts the participant record itself, so the number matches what the delete
@@ -134,7 +154,9 @@ export function describeDeleteConsequence(report: WithdrawalReport | null): stri
 export function withdrawalHeadline(report: WithdrawalReport): string {
   const sources = report.conversations.length + report.datasets.length + report.documents.length
   if (sources === 0) {
-    return 'Nothing else in this project is linked to this participant.'
+    return report.memos_about > 0
+      ? `Only ${n(report.memos_about, 'memo')} about them ${plural(report.memos_about, 'is', 'are')} linked to this participant.`
+      : 'Nothing else in this project is linked to this participant.'
   }
   return `${n(report.total_items, 'item')} across ${n(sources, 'source')}, counting this `
     + `record, ${report.total_items === 1 ? 'traces' : 'trace'} back to this participant.`
@@ -243,10 +265,11 @@ export const WITHDRAWAL_CONFIRM_DETAILS: readonly string[] = [
   'Automatic, On quit and Downloaded backups are replaced over time; the others stay until you '
   + 'delete them in Settings › Backup & Data.',
   'Adding a participant with their ID asks first.',
-  'A transcript that names a speaker with their ID, or with a name this project knew them by, '
+  // #2281: "still holds", not "knew them by" — a name an ID was typed over is kept nowhere since #2052.
+  'A transcript that names a speaker with their ID, or with a name this project still holds for them, '
   + 'does not make them a participant again — even written with different capitals or spacing, '
-  + 'or with its accents encoded differently — and its import says so. A name this project never '
-  + 'used for them is not recognised.',
+  + 'or with its accents encoded differently — and its import says so. A name you replaced with an '
+  + 'ID, or one this project never used for them, is not recognised.',
   'Elsewhere their ID is recognised with its accents encoded either way, but its capitals count '
   + '(P01 and p01 can be two people).',
   'Project files exported afterwards carry the record.',
@@ -306,6 +329,8 @@ export function removedSummary(r: WithdrawalReport | null): string[] {
       ? `Their participant record — ${r.display_name} — including demographics`
       : 'Their participant record, including any name and demographics',
   ]
+  const memos = memosRemovedNote(r)
+  if (memos) out.push(memos)
   const turns = r.conversations.reduce((n, c) => n + c.segments, 0)
   if (turns > 0) {
     out.push(`The words of their ${turns} conversation turn${turns === 1 ? '' : 's'}`)

@@ -15,8 +15,8 @@ group and in the mean. #1636's per-group rows then printed such a group at n = 0
 The fixture is the 1.7.0 pre-cut audit's R7 probe (kept with its private probes), widened
 with a grouping for each `.mm_testable` door and a hostile label (#1468). Everything is
 SOURCED in real R and held against the app's own `compute_metric` (#1039 h). D365's
-residual is pinned as exactly that: the only groups and categories where R still
-disagrees are the answers the script names.
+residual is pinned as exactly that: a table of the variable ITSELF leaves out the answers
+the script names. A saved analysis has them, in its groups (row 62) and counts (#2163).
 """
 from __future__ import annotations
 
@@ -202,7 +202,10 @@ def _note(col: str) -> str:
     which = ", ".join(f"“{a}” {n}" for a, n in answers)
     noun = "answer has" if total == 1 else "answers have"
     return (f"{col}: {total} {noun} no number ({which}); Mixed Measures counts them as a "
-            "category, this script cannot.")
+            # What the fixture's saved analyses read by their answers: a comparison by `yn`, metrics
+            # by `lvl`, a metric with its test by `grp` (row 62), the frequencies of `ans` (#2163).
+            "category, this script " + (
+                "only in the saved analyses below." if col in ("yn", "lvl", "grp", "ans") else "cannot."))
 
 
 def test_the_fixture_puts_answers_where_the_declared_levels_cannot_reach(db_session):
@@ -216,7 +219,7 @@ def test_the_fixture_puts_answers_where_the_declared_levels_cannot_reach(db_sess
     # Over the declared codes alone `ans` has n 7 and mean 1.857 — the old script's.
     n, res = _app_auto(db, PID + 8, C_ANS, "mean")
     assert (n, res["mean"]) == (10, 2.5)
-    # Each grouping the two test doors read has one more group in the app than in R.
+    # Each grouping the two test doors read has one more group in the app than its factor in R.
     assert set(_app_groups(db, M_GRP)) == {"A", "B", "C"}
     anova = json.loads(db.get(StatisticalTest, ST_ANOVA).result_data)
     assert anova.get("f_statistic") is not None, anova      # the app computes it
@@ -270,15 +273,12 @@ def test_R_counts_groups_and_averages_a_stray_code_as_the_app_does(db_session):
     (levels,) = [l.split("\t")[1:-1] for l in out.splitlines() if l.startswith("LEVELS\t")]
     assert [s.strip() for s in levels] == ["Low", "Mid", "High", "4"]
 
-    # Grouped by `lvl`: every group the app forms from a NUMBER is R's group, n and mean.
-    # The one group R cannot form is the answer the script names (D365's residual).
+    # Grouped by `lvl`: every group the app forms is R's group, n and mean. *Medium*, an answer
+    # with no number, read 0 records until the groups came from the answers (row 62, 3c).
     app = _app_groups(db, M_MEAN)
     rows = {g: (int(k), m) for g, k, m, _sd in _rows(out, "MEAN", mean_obj)}
-    lvl_named = {a for a, _ in UNNUMBERED["lvl"]}
+    assert rows["Medium"][0] == 2
     for g, res in app.items():
-        if g in lvl_named:
-            assert rows[g][0] == 0, (g, rows[g])
-            continue
         assert rows[g][0] == res["n"], g
         assert round(float(rows[g][1]), STATS_PRECISION) == res["mean"], g
     assert rows["4"][0] == 3 and round(float(rows["4"][1]), 6) == 22.0   # the audit's row
@@ -287,10 +287,12 @@ def test_R_counts_groups_and_averages_a_stray_code_as_the_app_does(db_session):
     for group, value, k in _rows(out, "FREQ", freq_obj):
         if int(k):
             got.setdefault(group, {})[value] = int(k)
-    want = {g: {v: k for v, k in res["counts"].items() if k and v not in named}
-            for g, res in _app_groups(db, M_FREQ).items() if g not in lvl_named}
+    # Every answer, *Medium* too: it left these counts out until they read the answers (#2163).
+    want = {g: {v: k for v, k in res["counts"].items() if k}
+            for g, res in _app_groups(db, M_FREQ).items()}
     assert got == {g: c for g, c in want.items() if c}
     assert got["4"] == {"Mid": 1, "4": 1, "High": 1}
+    assert got["Medium"] == {"Medium": 1, "Low": 1}
 
 
 @pytest.mark.skipif(not r_support.HAS_R, reason=r_support.SKIP_REASON_R)
@@ -308,24 +310,24 @@ def test_the_script_names_each_answer_it_cannot_count(db_session):
 
 
 @pytest.mark.skipif(not r_support.HAS_R, reason=r_support.SKIP_REASON_R)
-def test_a_test_grouped_by_such_a_variable_does_not_claim_the_apps_groups(db_session):
+def test_a_test_grouped_by_such_a_variable_has_the_apps_groups(db_session):
     _seed(db_session)
     script = _script(db_session)
-    clause = ("(Mixed Measures also counts this variable's answers that have no number, "
-              "which this script cannot).")
-    # The saved ANOVA by `grp`: three groups in the app, two in R.
-    assert '.mm_num(data$score, "score"), data$grp, as_in_app = FALSE, have_groups = c(3, Inf)' in script
-    # The comparison by `yn`: two groups in the app, one in R. The control by `site`
-    # (a nominal, every answer a level) keeps the default. Each comparison frame then
-    # takes the app's group order (#1550 b).
-    assert '.mm_num(data$score, "score"), data$yn, as_in_app = FALSE, order = c(' in script
+    # The saved ANOVA by `grp`: three groups in the app, and two in R until it read the answers
+    # themselves (row 62, 3c), so it refused a test the app had run.
+    assert '.mm_num(data$score, "score"), data$grp_answer, have_groups = c(3, Inf)' in script
+    # The comparison by `yn` reads them since 3b. The control by `site` (a nominal, every answer
+    # a level) needs no such column. Each comparison frame then takes the app's group order
+    # (#1550 b).
+    assert '.mm_num(data$score, "score"), data$yn_answer, order = c(' in script
     assert '.mm_num(data$score, "score"), data$site, order = c(' in script
-    _out, printed = _run(db_session)
-    anova = [l for l in printed if l.startswith("Not computed: One-way ANOVA")]
-    assert anova == [f"Not computed: One-way ANOVA requires at least 3 groups, got 2 (A, B), {clause}"], printed
-    cmp = [l for l in printed if l.startswith("Not computed: fewer than two groups")]
-    assert cmp == [f"Not computed: fewer than two groups have 2 or more values, {clause}"], printed
-    assert not any("as in Mixed Measures" in l for l in anova + cmp)
+    out, printed = _run(db_session, 'cat("F", format(summary(aov(y ~ g, data = aov_frame))[[1]]$`F value`[1], '
+                                    'digits = 10), levels(aov_frame$g), "\\n", sep = "\\t")\n')
+    (f, *groups) = [l.split("\t")[1:-1] for l in out.splitlines() if l.startswith("F\t")][0]
+    app = json.loads(db_session.get(StatisticalTest, ST_ANOVA).result_data)
+    assert groups == ["A", "B", "C"] and float(f) == pytest.approx(app["f_statistic"], abs=5e-4)
+    assert not any(l.startswith("Not computed: One-way ANOVA") for l in printed), printed
+    assert not any(l.startswith("Not computed: fewer than two groups") for l in printed), printed
 
 
 @pytest.mark.skipif(not r_support.HAS_R, reason=r_support.SKIP_REASON_R)

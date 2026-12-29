@@ -32,6 +32,9 @@
  * so `tests/test_magnitude_rollup_basis.py::TestCrossLanguageContract` reads
  * THIS FILE and fails on drift. TypeScript catches only the opposite direction.
  */
+import type { CodeVariableProgress } from '@/lib/api'
+import { NOT_FINISHED_TEXT, ON_A_JOINED_TURN_TEXT, progressSentence } from '@/lib/code-variables'
+import { countLabel } from '@/lib/format'
 
 // ── The basis ───────────────────────────────────────────────────────────────
 
@@ -73,15 +76,32 @@ export const MANAGED_SPEC_KIND_SCORE = 'magnitude_score'
 /** Mirrors `MANAGED_SPEC_KIND_RATED_TARGETS`. */
 export const MANAGED_SPEC_KIND_RATED_TARGETS = 'magnitude_rated_targets'
 
+/** Row 62, codes as participant variables. Mirrors `MANAGED_SPEC_KIND_CODE_APPLIED`. */
+export const MANAGED_SPEC_KIND_CODE_APPLIED = 'code_applied'
+/** Mirrors `MANAGED_SPEC_KIND_FULLY_CODED`. */
+export const MANAGED_SPEC_KIND_FULLY_CODED = 'fully_coded'
+
 export type ManagedSpecKind =
   | typeof MANAGED_SPEC_KIND_SCORE
   | typeof MANAGED_SPEC_KIND_RATED_TARGETS
+  | typeof MANAGED_SPEC_KIND_CODE_APPLIED
+  | typeof MANAGED_SPEC_KIND_FULLY_CODED
 
-/** What a column of this kind HOLDS — the noun, for a heading or a tooltip. */
+/** What a column of this kind HOLDS, opening the sentence its tooltip shows. */
 const KIND_WORDS = {
-  [MANAGED_SPEC_KIND_SCORE]: 'rating score',
-  [MANAGED_SPEC_KIND_RATED_TARGETS]: 'number of rated passages',
+  [MANAGED_SPEC_KIND_SCORE]: 'The rating score for this person',
+  [MANAGED_SPEC_KIND_RATED_TARGETS]: 'The number of rated passages for this person',
+  [MANAGED_SPEC_KIND_CODE_APPLIED]: 'Whether this code was applied to this person’s material',
+  [MANAGED_SPEC_KIND_FULLY_CODED]: 'Whether all of this person’s material is fully coded',
 } satisfies Record<ManagedSpecKind, string>
+
+/** Whose coding a code column states. Mirrors `code_variables.py::CODE_BASES`. */
+export type CodeColumnBasis = 'team_decision' | 'one_coder'
+
+const CODE_BASIS_WORDS = {
+  team_decision: 'the team’s coding, agreed where two or more people coded a passage',
+  one_coder: 'one coder’s own coding',
+} satisfies Record<CodeColumnBasis, string>
 
 /** The provenance a tool-maintained column carries. Shape mirrors the JSON in
  *  `DatasetColumn.managed_spec`; every field is optional on the wire because an
@@ -96,6 +116,54 @@ export function isManagedColumn(column: { managed_spec?: ManagedSpec | null }): 
   return Boolean(column.managed_spec?.kind)
 }
 
+/** Row 62 — a column saying whether a code was applied, or whether a person is fully coded. */
+export function isCodeColumn(column: { managed_spec?: ManagedSpec | null }): boolean {
+  const kind = column.managed_spec?.kind
+  return kind === MANAGED_SPEC_KIND_CODE_APPLIED || kind === MANAGED_SPEC_KIND_FULLY_CODED
+}
+
+/**
+ * Why each blank code cell of this record is blank, by column. `valueOf`: the cell's answer,
+ * null where the cell is there and holds none, undefined where there is no cell.
+ *
+ * 🔴 The two are different facts (#2164, `code_variables.ON_A_JOINED_TURN`). A cell with no
+ * answer: the code stands on a turn joined with somebody else's. No cell: the person's material
+ * is not finished, said only where *Fully coded* says *No*. A person with no material has no
+ * cell either, and nothing is said of them — *not finished* would be untrue.
+ */
+export function blankCodeCells(
+  columns: readonly { id: number; managed_spec?: ManagedSpec | null }[],
+  valueOf: (columnId: number) => string | null | undefined,
+): ReadonlyMap<number, string> {
+  const flag = columns.find(c => c.managed_spec?.kind === MANAGED_SPEC_KIND_FULLY_CODED)
+  if (!flag) return NO_BLANKS
+  const unfinished = valueOf(flag.id) === 'No'
+  return new Map(columns
+    .filter(c => c.managed_spec?.kind === MANAGED_SPEC_KIND_CODE_APPLIED)
+    .flatMap((c): [number, string][] => {
+      const value = valueOf(c.id)
+      if (value === null) return [[c.id, ON_A_JOINED_TURN_TEXT]]
+      return unfinished && !value ? [[c.id, NOT_FINISHED_TEXT]] : []
+    }))
+}
+const NO_BLANKS: ReadonlyMap<number, string> = new Map()
+
+/**
+ * The line under the table: "24 of 30 participants are fully coded. Based on the team’s
+ * coding." It counts the CELLS, so it is the snapshot above it, where the setup window's count
+ * is the marks as they stand now.
+ */
+export function fullyCodedCaption(
+  column: { managed_spec?: ManagedSpec | null } | undefined,
+  answer: { frequencies: readonly { value_text: string; count: number }[]; withheld_while_blind?: boolean } | undefined,
+  records: number,
+): string | null {
+  if (!column || !answer || answer.withheld_while_blind || records === 0) return null
+  const yes = answer.frequencies.find(f => f.value_text === 'Yes')?.count ?? 0
+  const basis = column.managed_spec?.basis === 'one_coder' ? 'one coder’s own coding' : 'the team’s coding'
+  return `${yes} of ${countLabel(records, 'participant is', 'participants are')} fully coded. Based on ${basis}.`
+}
+
 /**
  * One sentence describing a tool-maintained column, for its header tooltip and
  * its accessible description.
@@ -107,14 +175,14 @@ export function describeManagedColumn(
   spec: ManagedSpec | null | undefined,
 ): string | null {
   if (!spec?.kind) return null
-  const noun = (KIND_WORDS as Record<string, string>)[spec.kind]
-  if (!noun) {
+  const opening = (KIND_WORDS as Record<string, string>)[spec.kind]
+  if (!opening) {
     // A kind a newer server knows and this build does not. Say so rather than
     // claim it is an ordinary column — the same reason the basis is verbatim.
     return 'A value this tool maintains. Refresh the participant table to update it.'
   }
-  const basis = describeRollupBasis(spec.basis)
-  const opening = `The ${noun} for this person`
+  const basis =
+    (CODE_BASIS_WORDS as Record<string, string>)[spec.basis ?? ''] ?? describeRollupBasis(spec.basis)
   return basis ? `${opening} — ${basis}.` : `${opening}. Maintained by the tool.`
 }
 
@@ -209,12 +277,12 @@ export function describeExclusion(reason: string): string {
 }
 
 /**
- * #1675 D360 — what *Refresh scores* says while blind mode withholds: only that it ran. The
+ * #1675 D360 — what *Refresh* says while blind mode withholds: only that it ran. The
  * refresh is rightly unscoped (it builds the shared snapshot), so its report counts every
  * coder's ratings — `participants_scored`, `participants_coded_unrated`, `excluded_ratings` —
  * the figures #1615 withheld from a blind viewer elsewhere (`total_valid_n`).
  */
-export const SCORES_REFRESHED_TEXT = 'Scores refreshed.'
+export const SCORES_REFRESHED_TEXT = 'Participant table refreshed.'
 
 /** The refresh's toast: the report's figures, or only `SCORES_REFRESHED_TEXT` while withholding. */
 export function refreshToastText(report: Parameters<typeof describeRefresh>[0], withholding: boolean): string {
@@ -235,10 +303,14 @@ export function describeRefresh(report: {
    *  server that predates the field sends none, and a missing count must read as
    *  "nothing was removed" rather than as `undefined`. */
   metrics_removed?: number
+  /** Row 62 (D402) — who the code variables could be filled in for. */
+  code_progress?: CodeVariableProgress | null
 }): string {
+  const codes = report.code_progress ? progressSentence(report.code_progress) : null
   const parts: string[] = []
   const n = report.participants_scored
-  parts.push(n === 1 ? 'Scored 1 participant' : `Scored ${n} participants`)
+  // A table of code variables alone has nobody to score, and "Scored 0" would read as a failure.
+  if (n > 0 || !codes) parts.push(n === 1 ? 'Scored 1 participant' : `Scored ${n} participants`)
 
   if (report.participants_coded_unrated > 0) {
     const u = report.participants_coded_unrated
@@ -253,7 +325,7 @@ export function describeRefresh(report: {
   const m = report.metrics_removed ?? 0
   if (m > 0) {
     parts.push(
-      `${m} saved metric${m === 1 ? '' : 's'} removed with a score variable whose code is gone`,
+      `${m} saved metric${m === 1 ? '' : 's'} removed with a variable whose code is gone`,
     )
   }
 
@@ -272,5 +344,5 @@ export function describeRefresh(report: {
     )
   }
 
-  return parts.join(' · ') + '.'
+  return [codes, parts.length > 0 && `${parts.join(' · ')}.`].filter(Boolean).join(' ')
 }

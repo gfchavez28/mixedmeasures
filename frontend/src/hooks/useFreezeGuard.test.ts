@@ -30,20 +30,25 @@ describe('useFreezeGuard', () => {
     expect(result.current.warnOpen).toBe(true)
   })
 
-  it('onProceed runs the deferred action and closes the warning', () => {
+  it('onProceed closes the warning, and the action runs once it has closed, once', async () => {
     const { result } = setup(true)
     const proceed = vi.fn()
     act(() => result.current.guard(proceed))
-    act(() => result.current.onProceed())
-    expect(proceed).toHaveBeenCalledTimes(1)
+    act(() => { result.current.onProceed(); result.current.onCancel() })  // Radix reports the close too
     expect(result.current.warnOpen).toBe(false)
+    expect(proceed).not.toHaveBeenCalled()
+    await act(async () => result.current.onClosed())
+    expect(proceed).toHaveBeenCalledTimes(1)
+    await act(async () => result.current.onClosed())
+    expect(proceed).toHaveBeenCalledTimes(1)
   })
 
-  it('onCancel discards the deferred action', () => {
+  it('onCancel discards the deferred action', async () => {
     const { result } = setup(true)
     const proceed = vi.fn()
     act(() => result.current.guard(proceed))
     act(() => result.current.onCancel())
+    await act(async () => result.current.onClosed())
     expect(proceed).not.toHaveBeenCalled()
     expect(result.current.warnOpen).toBe(false)
   })

@@ -90,7 +90,7 @@ SENTINELS = (
                   # unmerged: the edit's audit entry outlives the segment (#1473 b)
     "PAPA",       # a turn merged with another's, quoted on the canvas ACROSS the
                   # join, then unmerged: the quote went, its embed stayed (#1473 b)
-    "Zelenka",    # their name — speaker name, labels, combined speakers
+    "Zelenka",    # their name — display name, speaker name, combined speakers
     "ROLESENT",   # their role
     "DEMOSENT",   # their demographics
     IDENTIFIER,   # their identifier — record, dataset row
@@ -153,6 +153,8 @@ COLUMN_CLASS: dict[str, str] = {
     "code_sets.uuid": STRUCTURAL,
     "code_sets.label": RESEARCHER,
     "code_sets.description": RESEARCHER,
+    "coding_marks.code_ids": STRUCTURAL,  # #1629 — which codes a coder had looked for
+    "coding_marks.non_answers": RESEARCHER,  # #2175 — the list below (`treat_as_empty`) as it was at the mark
     "codes.name": RESEARCHER,
     "codes.description": RESEARCHER,
     "codes.color": STRUCTURAL,
@@ -199,6 +201,10 @@ COLUMN_CLASS: dict[str, str] = {
     # #1617 / #1623, D222 — a JSON list of `users.id` (whose ratings the snapshot
     # holds): coder ids, never a participant's words.
     "datasets.managed_rater_ids": STRUCTURAL,
+    # Row 62 — its twin (whose codings), and what the code columns were asked for: coder
+    # and column ids and one word from a fixed list.
+    "datasets.managed_coder_ids": STRUCTURAL,
+    "datasets.managed_settings": STRUCTURAL,
     "datasets.uuid": STRUCTURAL,
     "documents.name": RESEARCHER,
     "documents.description": RESEARCHER,
@@ -270,12 +276,10 @@ COLUMN_CLASS: dict[str, str] = {
     "scratchpad_entries.resolved_into_type": STRUCTURAL,
     "segment_groups.uuid": STRUCTURAL,
     "segments.text": PERSON,
-    "segments.original_speaker_label": PERSON,
     "segments.uuid": STRUCTURAL,
     "sessions.id": STRUCTURAL,
     "sessions.csrf_token": STRUCTURAL,
     "speakers.name": PERSON,
-    "speakers.original_label": PERSON,
     "speakers.color": STRUCTURAL,
     "speakers.uuid": STRUCTURAL,
     "statistical_tests.test_type": STRUCTURAL,
@@ -467,37 +471,34 @@ def census():
         conv = Conversation(project_id=pid, name="Focus group")
         db.add(conv); db.flush()
         cid = conv.id
-        sp_m = Speaker(project_id=pid, name="Maria", original_label="SPEAKER_Zelenka",
-                       participant_id=mid, color_index=1)
-        sp_s = Speaker(project_id=pid, name="Sam", original_label="SPEAKER_02",
-                       participant_id=sid_, color_index=2)
+        sp_m = Speaker(project_id=pid, name="Maria", participant_id=mid, color_index=1)
+        sp_s = Speaker(project_id=pid, name="Sam", participant_id=sid_, color_index=2)
         sp_i = Speaker(project_id=pid, name="Interviewer", is_facilitator=1, color_index=3)
         db.add_all([sp_m, sp_s, sp_i]); db.flush()
         her = "Maria Zelenka"
         plan = [
-            (sp_m, "ALPHA I have diabetes, said Maria.", her),               # 0
-            (sp_s, "SAMQUOTE Sam talks first.", "Sam"),                      # 1
-            (sp_m, "BRAVO my sister works at the clinic.", her),             # 2 ┐ merge
-            (sp_s, "Sam responds here SAMWORDS.", "Sam"),                    # 3 ┘
-            (sp_m, "CHARLIE original wording.", her),                        # 4 edited
-            (sp_i, "Thank you OTHERSAID.", "Interviewer"),                   # 5
-            (None, "An unattributed line.", None),                           # 6 ┐ merge,
-            (sp_m, "HOTEL private words.", her),                             # 7 ┘ no speaker
-            (sp_s, "Sam opens SAMWORDS.", "Sam"),                            # 8 ┐ merge,
-            (sp_m, "INDIA first words here.", her),                          # 9 ┘ then split
-            (sp_m, "JULIET orphan quote words.", her),                       # 10
-            (sp_m, "LIMA words.", her),                                      # 11 ┐ merge,
-            (sp_i, "Interviewer asks.", "Interviewer"),                      # 12 ┘ unmerge
-            (sp_m, "OSCAR merged then edited.", her),                        # 13 ┐ merge, edit
-            (sp_s, "Sam joins in SAMWORDS.", "Sam"),                         # 14 ┘ the result, unmerge
-            (sp_m, "PAPA quoted across the join.", her),                     # 15 ┐ merge, quote
-            (sp_s, "Sam finishes SAMWORDS.", "Sam"),                         # 16 ┘ across it, unmerge
+            (sp_m, "ALPHA I have diabetes, said Maria."),               # 0
+            (sp_s, "SAMQUOTE Sam talks first."),                        # 1
+            (sp_m, "BRAVO my sister works at the clinic."),             # 2 ┐ merge
+            (sp_s, "Sam responds here SAMWORDS."),                      # 3 ┘
+            (sp_m, "CHARLIE original wording."),                        # 4 edited
+            (sp_i, "Thank you OTHERSAID."),                             # 5
+            (None, "An unattributed line."),                            # 6 ┐ merge,
+            (sp_m, "HOTEL private words."),                             # 7 ┘ no speaker
+            (sp_s, "Sam opens SAMWORDS."),                              # 8 ┐ merge,
+            (sp_m, "INDIA first words here."),                          # 9 ┘ then split
+            (sp_m, "JULIET orphan quote words."),                       # 10
+            (sp_m, "LIMA words."),                                      # 11 ┐ merge,
+            (sp_i, "Interviewer asks."),                                # 12 ┘ unmerge
+            (sp_m, "OSCAR merged then edited."),                        # 13 ┐ merge, edit
+            (sp_s, "Sam joins in SAMWORDS."),                           # 14 ┘ the result, unmerge
+            (sp_m, "PAPA quoted across the join."),                     # 15 ┐ merge, quote
+            (sp_s, "Sam finishes SAMWORDS."),                           # 16 ┘ across it, unmerge
         ]
         segs = []
-        for i, (sp, words, label) in enumerate(plan):
+        for i, (sp, words) in enumerate(plan):
             s = Segment(conversation_id=cid, speaker_id=sp.id if sp else None,
-                        sequence_order=i, text=words, word_count=len(words.split()),
-                        original_speaker_label=label)
+                        sequence_order=i, text=words, word_count=len(words.split()))
             db.add(s); db.flush(); segs.append(s.id)
         # Coded turns reach the coded-segments CSV and the Coded Data sheet; the
         # code on turn 2 is carried onto the merge result.
@@ -672,6 +673,8 @@ def census():
 
         db_after, kept_entry = _scan_db()
         exports_after = _export_all(c, H, ids)
+        trail_after = ok(c.get(f"/api/projects/{pid}/audit-trail",
+                               params={"fold": False, "lines": 200}))
         canvas_after = ok(c.get(f"/api/projects/{pid}/canvases/{canvas}"))
         db = SessionLocal()
         speakers_after = sorted(n for (n,) in db.query(Speaker.name).filter(
@@ -681,7 +684,7 @@ def census():
             ids=ids, report=report, outcome=outcome, db_before=db_before,
             db_after=db_after, kept_entry=kept_entry, exports_before=exports_before,
             exports_after=exports_after, canvas_after=canvas_after,
-            speakers_after=speakers_after,
+            speakers_after=speakers_after, trail_after=trail_after,
         )
 
     db = SessionLocal()
@@ -774,6 +777,17 @@ class TestEveryExportAfter:
     def test_the_export_is_clean(self, census, name):
         assert not (census.exports_after[name] & set(SENTINELS)), (
             name, sorted(census.exports_after[name] & set(SENTINELS)))
+
+    def test_the_audit_trail_page_is_clean(self, census):
+        """Not a download, so (e)'s walk does not see it. Their ID stays on one line, the withdrawal's
+        own (D9), and nothing names or links them."""
+        lines = census.trail_after["lines"]
+        assert census.trail_after["next_before"] is None and len(lines) > 30       # the whole record
+        assert [(line["action"], found) for line in lines
+                if (found := _found(json.dumps(line, ensure_ascii=False)) & set(SENTINELS))
+                ] == [("withdrawn", {IDENTIFIER})]
+        assert census.ids["mid"] not in {
+            t["id"] for line in lines for t in line["things"].values() if t["type"] == "participant"}
 
 
 # ── (d) the population: every text column is classified ─────────────────────

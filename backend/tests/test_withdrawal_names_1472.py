@@ -164,38 +164,48 @@ class TestTheSpeakerDoor:
         assert len(warnings) == 2 and "earlier than row" in warnings[1]
 
     def test_every_spelling_she_was_known_by_is_remembered(self, client):
-        """D73's population: her display name, her speaker's name and import label, and
-        her turn's original label. One transcript naming her four ways: four speakers
-        unlinked, one sentence. #1605 (D229, D237): each of the four as written AND
-        folded, and her ID folded too (its as-written spelling is the ID kind's) — 9."""
+        """D73's population: her display name and her speaker's name. One transcript naming
+        her both ways: two speakers unlinked, one sentence. #1605 (D229, D237): each as
+        written AND folded, and her ID folded too (its as-written spelling is the ID
+        kind's) — 5."""
         ids = build_world(client)
         pid = ids["pid"]
         db = SessionLocal()
         try:
             rosa = Participant(project_id=pid, identifier="R05", display_name="Rosa Diaz")
             db.add(rosa); db.flush()
-            sp = Speaker(project_id=pid, name="Rosa", original_label="SPEAKER_03",
-                         participant_id=rosa.id, color_index=7)
-            db.add(sp); db.flush()
-            (conv_id,) = db.execute(text(
-                "SELECT id FROM conversations WHERE project_id=:p AND name='Focus group'"),
-                {"p": pid}).fetchone()
-            db.add(Segment(conversation_id=conv_id, speaker_id=sp.id, sequence_order=20,
-                           text="ROSASAYS something.", word_count=2,
-                           original_speaker_label="Rosa D."))
+            db.add(Speaker(project_id=pid, name="Rosa", participant_id=rosa.id, color_index=7))
             db.commit()
             rosa_id = rosa.id
         finally:
             db.close()
         _withdraw(client, pid, rosa_id)
-        assert len(_name_rows(pid)) == 9                 # 4 as written + 5 folded (the ID's)
-        r = _import(client, pid, ["Rosa Diaz", "Rosa", "SPEAKER_03", "Rosa D.", "Noor"])
+        assert len(_name_rows(pid)) == 5                 # 2 as written + 3 folded (the ID's)
+        r = _import(client, pid, ["Rosa Diaz", "Rosa", "Noor"])
         assert r.status_code == 200, r.text
-        assert r.json()["warnings"] == [tombstones.withdrawn_speaker_warning(4)]
+        assert r.json()["warnings"] == [tombstones.withdrawn_speaker_warning(2)]
         links = _speaker_links(pid)
-        assert [links[n] for n in ("Rosa Diaz", "Rosa", "SPEAKER_03", "Rosa D.")] == [None] * 4
+        assert [links[n] for n in ("Rosa Diaz", "Rosa")] == [None] * 2
         assert links["Noor"] == "Noor"
-        assert not {"Rosa Diaz", "Rosa", "SPEAKER_03", "Rosa D."} & set(_participants(pid))
+        assert not {"Rosa Diaz", "Rosa"} & set(_participants(pid))
+
+    def test_a_name_an_ID_was_typed_over_is_NOT_known_so_only_the_ID_keeps_her_out(self, client):
+        """#2052's cost, stated: the project keeps no name that was typed over, so a
+        withdrawal cannot remember it. The next transcript under the ID is kept out; one
+        still labelled with the old name makes a new participant, as for any stranger."""
+        ids = build_world(client)
+        pid = ids["pid"]
+        ok(_import(client, pid, ["Zelda Quist"], mapped={"Zelda Quist": "Z40"}))
+        (zelda,) = [i for i, ident in _q("SELECT id, identifier FROM participants "
+                                         "WHERE project_id=:p", p=pid) if ident == "Z40"]
+        _withdraw(client, pid, zelda)
+        by_id = ok(_import(client, pid, ["Zelda Quist"], mapped={"Zelda Quist": "Z40"},
+                           name="Third interview"))
+        assert by_id["warnings"] == [WARNING_ONE]
+        assert "Z40" not in _participants(pid)
+        by_name = ok(_import(client, pid, ["Zelda Quist"], name="Fourth interview"))
+        assert by_name["warnings"] == []
+        assert "Zelda Quist" in _participants(pid)
 
     def test_someone_with_her_ID_or_name_who_EXISTS_is_linked_not_kept_out(self, client):
         """The existing-participant match comes first: a person reinstated under her ID

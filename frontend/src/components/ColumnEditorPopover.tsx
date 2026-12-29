@@ -43,6 +43,11 @@ interface ColumnEditorPopoverProps {
   /** #414 (DEC-8): retro bulk-link — identifier columns only. Links unlinked
    * rows by this column's values; never overwrites manual links. */
   onLinkByColumn?: (column: DatasetColumn) => void
+  /** #1627 — where the keyboard goes when this closes and nothing else has taken it: the heading's
+   * arrow, which opens a menu now and so is no `PopoverTrigger`, Radix's own way back. */
+  onReturnFocus: () => void
+  /** The address's query, whose sort and search the link to the Variables view keeps (D444). */
+  keepView: string
   // Context
   projectId: number
   datasetId: number
@@ -69,6 +74,8 @@ export function ColumnEditorPopover({
   onDeleteColumn,
   onRecompute,
   onLinkByColumn,
+  onReturnFocus,
+  keepView,
   projectId,
   datasetId,
   columnIndex,
@@ -82,6 +89,7 @@ export function ColumnEditorPopover({
   const nameInputRef = useRef<HTMLInputElement>(null)
   const labelInputRef = useRef<HTMLTextAreaElement>(null)
   const [announcement, setAnnouncement] = useState('')
+  const pressedElsewhere = useRef(false)
 
   const defs = column.recode_definitions || []
   const isManual = column.source === 'manual'
@@ -296,6 +304,13 @@ export function ColumnEditorPopover({
         // the effect above calls `startEdit`, which focuses the field itself;
         // letting Radix also autofocus would race it.
         onOpenAutoFocus={(e) => { if (activeField) e.preventDefault() }}
+        // As Radix does with a trigger: back to it, unless a press elsewhere is what closed this.
+        onInteractOutside={() => { pressedElsewhere.current = true }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          if (!pressedElsewhere.current) onReturnFocus()
+          pressedElsewhere.current = false
+        }}
         aria-roledescription="column editor"
         aria-label={`Column editor: ${announceLabel}`}
       >
@@ -448,7 +463,7 @@ export function ColumnEditorPopover({
         {/* Recode workbench link */}
         <div className="border-t pt-2 mt-2">
           <Link
-            to={variableViewPath(projectId, datasetId, column.id)}
+            to={variableViewPath(projectId, datasetId, column.id, keepView)}
             className="text-xs text-mm-blue-text hover:underline"
           >
             Edit in the Variables view

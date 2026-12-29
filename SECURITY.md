@@ -122,7 +122,8 @@ window — the same-user limit below.
   designed or hardened to be exposed to untrusted networks or run as a shared
   multi-tenant server. Do not deploy the backend on a public interface.
 - **Local trust assumption.** Anyone with file-system access to the data directory
-  can read or modify project data, independent of application login.
+  can read the files kept there unencrypted, and can damage or replace any of it,
+  independent of application login.
 - **A running app's local port is reachable by other accounts, and guarded by a
   per-launch secret.** While the app is open, its backend listens on a local
   (loopback) port — and loopback is shared by every OS account on the machine, not
@@ -145,8 +146,8 @@ traversal / zip-slip in import/backup/restore, and similar application-layer fla
 The project already hardens several of these (defused XML parsing, CSV/Excel formula
 defanging, escaped names and number-checked settings in the exported R script, a
 content-security policy in Canvas HTML exports, zip-slip checks and integrity
-verification on restore, upload size limits, a pinned security floor for a transitive
-CVE); reports of gaps in these defenses are welcome.
+verification on restore, upload size limits, pinned security floors for dependencies
+with published advisories); reports of gaps in these defenses are welcome.
 
 ## Out of scope
 

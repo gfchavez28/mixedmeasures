@@ -41,6 +41,7 @@ vi.mock('@/lib/api', async () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 vi.mock('@/hooks/useBlindScope', () => ({ useBlindScope: () => ({ coderScope: undefined, scopeReady: true }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -75,6 +76,7 @@ const report = (p: Participant): WithdrawalReport => ({
   total_items: 1, unlinked_records_with_identifier: 0,
   canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] }, canvas_misfit_cases: 0,
   canvas_drift_stamps: 0,  // #1674 (D357)
+  memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
   other_projects_with_identifier: { projects: [], total: 0 },
   pre_update_copies: { count: 0, folder: '/home/r/backups' },
 })

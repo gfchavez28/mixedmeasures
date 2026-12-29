@@ -5,11 +5,13 @@ import { toast } from 'sonner'
 import { X } from 'lucide-react'
 import { codesApi, categoriesApi, serverDetailMessage, type Code, type CodeCategory } from '@/lib/api'
 import { useProjectCodeNames } from '@/hooks/useProjectCodeNames'
+import { useCodebookGuard, useCodebookWarningOpen } from '@/lib/codebook-guard'
 import type { ListLoad } from '@/lib/list-status'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { computeFloatingPosition, type FloatingCoords } from '@/lib/floating-utils'
 import { CreatableCombobox } from '@/components/ui/creatable-combobox'
+import { keepKeyInOverlay } from '@/lib/keyboard-scope'
 import { buildCategoryOptions } from '@/lib/category-options'
 import { CATEGORY_COLORS } from './ColorSwatchPicker'
 
@@ -53,6 +55,13 @@ export default function FloatingCreateCode({
   // Stable ref for onClose so effects don't re-attach listeners on every render
   const onCloseRef = useRef(onClose)
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
+
+  // While the frozen-codebook warning is over this box, a press on it or its Escape is an
+  // answer to the warning, not a press outside: closing here would lose what was typed.
+  const guardCodebook = useCodebookGuard()
+  const warningOpen = useCodebookWarningOpen()
+  const warningOpenRef = useRef(warningOpen)
+  useEffect(() => { warningOpenRef.current = warningOpen }, [warningOpen])
 
   /**
    * #963 — this dialog refused no duplicate name. It reaches all FOUR coding
@@ -115,6 +124,7 @@ export default function FloatingCreateCode({
   // Click outside to close — uses ref so listener is attached once
   useEffect(() => {
     const handle = (e: MouseEvent) => {
+      if (warningOpenRef.current) return
       if (dialogRef.current && !dialogRef.current.contains(e.target as Node)) {
         onCloseRef.current()
       }
@@ -130,7 +140,7 @@ export default function FloatingCreateCode({
   // Escape to close
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !warningOpenRef.current) {
         e.preventDefault()
         e.stopPropagation()
         onCloseRef.current()
@@ -142,7 +152,7 @@ export default function FloatingCreateCode({
 
   const handleSubmit = () => {
     if (!name.trim() || duplicate || createMutation.isPending) return
-    createMutation.mutate()
+    guardCodebook('add', () => createMutation.mutate())
   }
 
   const style = useMemo(
@@ -150,11 +160,15 @@ export default function FloatingCreateCode({
     [position],
   )
 
+  // #2042: a bare key pressed in the box stays in it — a digit on *Close* or *Create* coded the
+  // passage behind it (its fields already stopped their own). Escape is answered above, first.
   return createPortal(
     <div
       ref={dialogRef}
       role="dialog"
+      tabIndex={-1} // #2223: a click on the box's own words keeps the keyboard in it
       aria-label="Create code"
+      onKeyDown={keepKeyInOverlay}
       className="fixed z-50 w-[300px] bg-mm-surface border border-mm-border-medium rounded-lg shadow-xl animate-in fade-in-0 zoom-in-95 duration-150"
       style={{ top: style.top, left: style.left }}
     >

@@ -30,6 +30,7 @@ const entry = (over: Partial<RatingQueueEntry> = {}): RatingQueueEntry => ({
   target_kind: 'segment', segment_id: 51, dataset_value_id: null,
   source_type: 'conversation', source_id: 3, source_label: 'Interview one',
   text: 'x', start_time: null, end_time: null, record_identifier: null, n_targets: 1,
+  rated: false, rating: null, group_ratings: [], other_copy_ratings: [],
   ...over,
 })
 

@@ -54,6 +54,7 @@ const FILTER_CHIP_COLORS: Record<FilterType, ChipColors> = {
   canvas: entityChipColors('canvas'),
   document: entityChipColors('document'),
   observation: entityChipColors('observation'),
+  participant: entityChipColors('participant'),
 }
 
 const CREATABLE_ENTITY_TYPES: { value: string; label: string }[] = [
@@ -348,16 +349,17 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
         const el = materialMap.get(memo.entity_id)
         return (el?.custom_name || el?.auto_name) ?? `Analysis #${memo.entity_id}`
       }
+      case 'participant':  // named by the server: a project can hold too many people to load here
+        return memo.entity_name ?? `Participant #${memo.entity_id}`
       default:
         return `${ENTITY_TYPE_LABELS[memo.entity_type] ?? memo.entity_type} #${memo.entity_id}`
     }
   }, [conversations, codes, materialMap])
 
-  const getGroupLabel = useCallback((entityType: string, entityId: number): string => {
-    const name = getEntityName({ entity_type: entityType, entity_id: entityId } as Memo)
-    if (name) return name
-    return ENTITY_TYPE_LABELS[entityType] ?? entityType
-  }, [getEntityName])
+  /** A group's heading, from one of ITS memos: a participant memo carries its subject's name. */
+  const getGroupLabel = useCallback((memo: Memo): string => (
+    getEntityName(memo) || (ENTITY_TYPE_LABELS[memo.entity_type] ?? memo.entity_type)
+  ), [getEntityName])
 
   const entityOptions = useMemo(() => {
     switch (newEntityType) {
@@ -580,7 +582,7 @@ export default function MemosPanelContent({ projectId, headerExtra, search = '',
         ) : (
           memoGroups.map(group => {
             const GroupIcon = ENTITY_TYPE_ICONS[group.entityType] ?? StickyNote
-            const groupLabel = getGroupLabel(group.entityType, group.entityId)
+            const groupLabel = getGroupLabel(group.memos[0])
             const isGroupExpanded = expandedGroups.has(group.key)
             const groupColor = entityTypeHexColor(group.entityType)
             // The focus toggle's PRESSED state. `handleFocus` clears the focus when

@@ -47,12 +47,19 @@ export function comparisonSources(sel: QualSourceSelection): ComparisonSources {
 export type QualCsvParams = Partial<Record<
   keyof ComparisonSources | 'code_ids' | 'participant_ids' | 'exclude_facilitator'
   | 'coder_ids' | 'layer_scope' | 'group_by_subtype'
+  // #1357 LIVE-07 (D166): the comparison grouped by ONE column, named by id — `lib/qual-grouping.ts`.
+  | 'group_by_column_id'
   // #1545: the panel's description of the chosen filter values, for the file's scope line.
   | 'participant_filter_label'
   // #1615: sent ONLY while blind mode withholds — `coder_ids` is then the blind scope.
   | 'ratings_follow_coder_ids',
   string
 >>
+
+/** The code comparison's CSV takes one more: #1607 E-2, its visit (`lib/groupings-tried.ts::
+ *  triedFileParam`), for the file's line. Its own type, so the Source Data CSV, which shares the
+ *  rest, never appears to send it (`request-contract.test.ts` reads the keys from the type). */
+export type QualComparisonCsvParams = QualCsvParams & Partial<Record<'groupings_tried', string>>
 
 /** The same lists as CSV query parameters — an empty kind is `''`, never omitted
  *  (the server keeps "present and empty" apart from "absent"). */

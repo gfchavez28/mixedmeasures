@@ -32,9 +32,7 @@ import type {
   MetricDefinitionSummaryResponse,
   MaterialResponse,
   AnalysisColumnsResponse,
-  AnalysisDemographicItem,
   AnalysisDomainResponse,
-  CorrelationMatrixResponse,
   GroupComparisonResponse,
   McarTestResponse,
 } from '@/lib/api'
@@ -54,6 +52,11 @@ import {
   type GroupOrganization,
 } from '@/lib/chart-data'
 import type { ComparisonChartType } from '@/lib/comparison-chart-types'
+import { CORRECTION_BONFERRONI } from '@/lib/comparison-basis'
+import {
+  COMPARISON_CORRECTIONS, LIST_CORRECTION_CHOICE, comparisonCorrection, offeredCorrections, type ListCorrection, type ListUnit,
+} from '@/lib/list-correction'
+import { joinTextList } from '@/lib/url-text-list'
 import ChartOptionsPanel from '@/components/ChartOptionsPanel'
 import { ColumnPicker, type PickerMode } from '@/components/ColumnPicker'
 import { DataQualitySidebar } from '@/components/analysis/DataQualityTab'
@@ -75,13 +78,11 @@ import { OptionsAccordion, AccordionSection, useAccordionState } from '@/compone
 import { DUMBBELL_WITH_COLOR_NOTE, DUMBBELL_WITH_COLOR_SENTENCE, PatternsSelect } from '@/components/charts/PatternsSelect'
 import SegmentedControl from '@/components/ui/segmented-control'
 import SendToCanvasMenu from '@/components/canvas/SendToCanvasMenu'
+import CompareBySelect from '@/components/analysis/CompareBySelect'
+import RenameMaterialDialog from '@/components/analysis/RenameMaterialDialog'
 import { comparisonGroupChips } from '@/lib/comparison-chips'
-import { isWithheld, WITHHELD_OPTION_NOTE } from '@/lib/analysis-scope'
-import {
-  analysedDatasetIds,
-  groupingScopeBlock,
-  OTHER_DATASET_NOTE,
-} from '@/lib/grouping-scope'
+import type { ChartedSelection, SharedGrouping } from '@/lib/chart-groupings'
+import { analysedDatasetIds } from '@/lib/grouping-scope'
 import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
 import { describeUndefined } from '@/lib/stat-format'
 import { NONPARAMETRIC_BLOCKS_TEST_TYPE, tTestBlockedReason } from '@/lib/untested-groups'
@@ -98,17 +99,17 @@ const METRIC_TYPE_OPTIONS = [
 // ── Sortable material row (#375a) ──────────────────────────────────────────────
 
 function SortableMaterialRow({
-  material, isActive, pid, onLoad, onRename, onDelete, onSendToCanvas, onSendToNewCanvas,
+  material, isActive, pid, onLoad, onDelete, onSendToCanvas, onSendToNewCanvas,
 }: {
   material: MaterialResponse
   isActive: boolean
   pid: number
   onLoad: (el: MaterialResponse) => void
-  onRename: (id: number, name: string) => void
   onDelete: (id: number) => void
   onSendToCanvas: (el: MaterialResponse, canvasId: number) => void
   onSendToNewCanvas: (el: MaterialResponse, name: string) => void
 }) {
+  const [renaming, setRenaming] = useState(false)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: material.id })
   const style = {
     transform: CSS.Transform.toString(transform ? { ...transform, scaleX: 1, scaleY: 1 } : null),
@@ -116,6 +117,7 @@ function SortableMaterialRow({
     opacity: isDragging ? 0.5 : 1,
   }
   return (
+    <>
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
@@ -160,12 +162,7 @@ function SortableMaterialRow({
           onSendNew={(name) => onSendToNewCanvas(material, name)}
         />
         <ContextMenuSeparator />
-        <ContextMenuItem
-          onClick={() => {
-            const name = window.prompt('Rename material:', material.custom_name || material.auto_name)
-            if (name != null) onRename(material.id, name)
-          }}
-        >
+        <ContextMenuItem onClick={() => setRenaming(true)}>
           <Pencil className="w-3 h-3 mr-2" /> Rename
         </ContextMenuItem>
         <ContextMenuItem className="text-red-600" onClick={() => onDelete(material.id)}>
@@ -173,6 +170,8 @@ function SortableMaterialRow({
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+    {renaming && <RenameMaterialDialog projectId={pid} material={material} onClose={() => setRenaming(false)} />}
+    </>
   )
 }
 
@@ -191,7 +190,6 @@ export interface AnalysisSidebarProps {
   activeMaterialId: number | null
   onLoadMaterial: (el: MaterialResponse) => void
   onDeleteMaterial: (id: number) => void
-  onRenameMaterial: (id: number, name: string) => void
   onReorderMaterials?: (orderedIds: number[]) => void
 
   // Variables picker
@@ -234,7 +232,7 @@ export interface AnalysisSidebarProps {
   responseLabels: string[]
   canGroupBy: boolean
   groupByDisabledReason: string | undefined
-  relevantDatasetIds: Set<number>
+  charted: ChartedSelection
   chartTitle: string
   chartSubtitle: string
   chartFootnote: string
@@ -260,7 +258,7 @@ export interface AnalysisSidebarProps {
   decompose: boolean
   canDecompose: boolean
   groupByAvailability: { enabled: boolean; datasetGroupingAvailable: boolean; reason: string }
-  sharedDemographics: Array<{ anchor: AnalysisDemographicItem; label: string; datasetNames: string[] }>
+  sharedGroupings: SharedGrouping[]
 
   // Chart option callbacks (state setters from parent)
   onFormattingChange: (patch: Partial<ChartFormatting>) => void
@@ -289,8 +287,9 @@ export interface AnalysisSidebarProps {
   rcChartType: ComparisonChartType
   corrType: 'pearson' | 'spearman'
   sigLevelsRaw: string
-  bonferroniOn: boolean
-  corrMatrixData: CorrelationMatrixResponse | undefined
+  /** #1859 — how either view allows for the number of tests it runs. A comparison reads it
+   *  through `comparisonCorrection`: it has no Bonferroni. */
+  correction: ListCorrection
   showScatter: boolean
   showRegLine: boolean
   showJitter: boolean
@@ -328,6 +327,44 @@ export interface AnalysisSidebarProps {
 /** No groups yet (one array, so the list's memo does not re-run on every render). */
 const NO_GROUPS: string[] = []
 
+/**
+ * The *Correction* control (#1859, D413), one setting for both R&C views, as the star
+ * levels are. Two params, because Bonferroni keeps the one a link has always carried; the
+ * page's setter composes both writes (#1146).
+ */
+function CorrectionSelect({ id, value, offered, unit, setUrlParam }: {
+  id: string
+  value: ListCorrection
+  offered: readonly ListCorrection[]
+  unit: ListUnit
+  setUrlParam: (key: string, value: string) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="text-[11px] text-mm-text-muted cursor-pointer block">Correction</label>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          setUrlParam('bonferroni', v === CORRECTION_BONFERRONI ? '1' : '')
+          setUrlParam('correction', v === CORRECTION_BONFERRONI ? '' : v)
+        }}
+      >
+        <SelectTrigger id={id} aria-describedby={`${id}-hint`} className="h-7 text-xs">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {offered.map(c => (
+            <SelectItem key={c} value={c}>{LIST_CORRECTION_CHOICE[c].label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <div id={`${id}-hint`} className="text-[10px] text-mm-text-faint">
+        {LIST_CORRECTION_CHOICE[value].hint(unit)}
+      </div>
+    </div>
+  )
+}
+
 export default function AnalysisSidebar(props: AnalysisSidebarProps) {
   // #901: four chart-option triggers were captioned by a bare <div>, which names
   // nothing — `combobox` is not a name-from-content role, so the visible value is
@@ -337,7 +374,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
   const selectId = useId()
   const {
     pid, activeTab, setUrlParam, setSearchParams,
-    materials, activeMaterialId, onLoadMaterial, onDeleteMaterial, onRenameMaterial, onReorderMaterials,
+    materials, activeMaterialId, onLoadMaterial, onDeleteMaterial, onReorderMaterials,
     selectedColumnIds, selectedDomainIds,
     domainsFull, metricsList, onCreateScoreMetric, isCreatingScoreMetric,
     selectedMetrics, hasAnySelection, isComputing,
@@ -346,7 +383,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     excludeValues, hiddenResponseOptions,
     formatting, showCI, showChartN, showGroupN, showVariableN, showSampleSizes,
     labelMode, hasShortLabels, customOrder, metricLabelsMap,
-    responseLabels, canGroupBy, groupByDisabledReason, relevantDatasetIds,
+    responseLabels, canGroupBy, groupByDisabledReason, charted,
     chartTitle, chartSubtitle, chartFootnote,
     hiddenGroupValues, availableGroupValues, groupOrganization,
     proportionMode, proportionOperator, proportionThreshold, proportionValues,
@@ -354,12 +391,12 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
     divergingMode, divergingCenter, divergingCenterAuto, hasMixedScales,
     showErrorBand, lineStyle, lineOverlay, axisTransform,
     crossTabColumnId, crossTabDisplay, crossTabEligibleColumns,
-    decompose, canDecompose, groupByAvailability, sharedDemographics,
+    decompose, canDecompose, groupByAvailability, sharedGroupings,
     onFormattingChange, onLabelModeChange, onCustomOrderChange, onScaleOrderChange,
     onHiddenResponseOptionsChange, onTitleChange, onSubtitleChange, onFootnoteChange,
     onShowErrorBandChange, onLineStyleChange, onLineOverlayChange,
     onHiddenGroupValuesChange, onGroupOrganizationChange, onProportionConfigChange,
-    rcView, rcChartType, corrType, sigLevelsRaw, bonferroniOn, corrMatrixData,
+    rcView, rcChartType, corrType, sigLevelsRaw, correction,
     showScatter, showRegLine, showJitter, corrCellFormat, corrColors,
     compareBy, compareBy2, testType, nonparametric, excludeGroups, rcPalette, rcPatterns,
     comparisonData, analysisColumnsData, hasComparisonSelection, hasRcSelection,
@@ -555,8 +592,8 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
 
   // #827 — the datasets whose rows this comparison is built from. A grouping
   // column outside them contributes nothing, whatever the participant links say
-  // (measured); a cross-dataset variable group legitimately spans two, and both
-  // qualify.
+  // (measured; the participant table's own variables are the exception since row
+  // 62); a cross-dataset variable group legitimately spans two, and both qualify.
   const analysedDatasets = useMemo(
     () => analysedDatasetIds(
       { columnIds: [...selectedColumnIds], domainIds: [...selectedDomainIds] },
@@ -619,7 +656,6 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                         isActive={el.id === activeMaterialId}
                         pid={pid}
                         onLoad={onLoadMaterial}
-                        onRename={onRenameMaterial}
                         onDelete={onDeleteMaterial}
                         onSendToCanvas={handleSendToCanvas}
                         onSendToNewCanvas={handleSendToNewCanvas}
@@ -738,11 +774,11 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               groupingColumnId={groupingColumnId}
               excludeValues={excludeValues}
               hiddenResponseOptions={hiddenResponseOptions}
-              demographics={analysisColumnsData?.demographics ?? []}
+              analysisColumns={analysisColumnsData}
               responseLabels={responseLabels}
               canGroupBy={canGroupBy}
               groupByDisabledReason={groupByDisabledReason}
-              relevantDatasetIds={relevantDatasetIds}
+              charted={charted}
               isComputing={isComputing}
               chartTitle={chartTitle}
               chartSubtitle={chartSubtitle}
@@ -765,7 +801,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               onScaleOrderChange={v => onScaleOrderChange(v)}
               groupingMode={groupingMode}
               datasetGroupingAvailable={groupByAvailability.datasetGroupingAvailable}
-              sharedDemographics={sharedDemographics}
+              sharedGroupings={sharedGroupings}
               onGroupingChange={(id, mode) => {
                 setSearchParams(prev => {
                   const next = new URLSearchParams(prev)
@@ -809,7 +845,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               onHiddenGroupValuesChange={onHiddenGroupValuesChange}
               groupOrganization={groupOrganization}
               onGroupOrganizationChange={onGroupOrganizationChange}
-              onExcludeValuesChange={vals => setUrlParam('exclude', vals.join(','))}
+              onExcludeValuesChange={vals => setUrlParam('exclude', joinTextList(vals))}
               onHiddenResponseOptionsChange={onHiddenResponseOptionsChange}
               onTitleChange={onTitleChange}
               onSubtitleChange={onSubtitleChange}
@@ -961,21 +997,15 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                       </label>
                     )
                   })}
-                  <label className="flex items-center gap-2 text-xs text-mm-text cursor-pointer mt-2 pt-2 border-t border-mm-border-subtle">
-                    <input
-                      type="checkbox"
-                      checked={bonferroniOn}
-                      onChange={() => setUrlParam('bonferroni', bonferroniOn ? '' : '1')}
-                      className="rounded border-mm-border-medium"
-                    />
-                    <span>Bonferroni adjustment</span>
-                  </label>
-                  {bonferroniOn && corrMatrixData?.adjusted_alpha != null && (
-                    <div className="text-[10px] text-mm-text-faint ml-6">
-                      Adjusted &alpha; = {corrMatrixData.adjusted_alpha.toFixed(4)} for {corrMatrixData.num_comparisons} comparisons
-                    </div>
-                  )}
                 </div>
+
+                <CorrectionSelect
+                  id={`${selectId}-correction`}
+                  value={correction}
+                  offered={offeredCorrections(correction)}
+                  unit="pair"
+                  setUrlParam={setUrlParam}
+                />
               </AccordionSection>
 
               <AccordionSection
@@ -1067,71 +1097,40 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
               >
                 {/* Compare By.
 
-                    #827: a grouping column whose dataset the analysis does not
-                    touch cannot group it — the comparison reads that column's
-                    values on the ANALYSED rows, so it contributes nothing. It
-                    stays listed and disabled, carrying the reason: hiding it
-                    would remove the only place the researcher learns the
-                    capability exists and why it does not apply here (the
-                    `Code Text` decision / the identifier-guard precedent). */}
+                    #827: a dataset the analysis does not touch cannot group it — the
+                    comparison reads the grouping variable on the ANALYSED records. Its
+                    variables stay listed and disabled, the reason on their heading:
+                    hiding them would remove the only place the researcher learns the
+                    capability exists and why it does not apply here. The participant
+                    table is the exception (row 62): `lib/grouping-scope.ts`. */}
                 <div className="space-y-1.5">
                   <label htmlFor={`${selectId}-compare-by`} className="text-[11px] text-mm-text-muted cursor-pointer block">Compare By</label>
-                  <Select
-                    value={compareBy != null ? String(compareBy) : ''}
-                    onValueChange={(v) => setUrlParam('compareBy', v)}
-                  >
-                    <SelectTrigger id={`${selectId}-compare-by`} className="h-7 text-xs">
-                      <SelectValue placeholder="Select a column..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(analysisColumnsData?.demographics ?? []).map(d => {
-                        const blocked = groupingScopeBlock(d.dataset_id, analysedDatasets)
-                        // #1615 — a rating score hidden while blind takes the same shape.
-                        const note = isWithheld(d) ? WITHHELD_OPTION_NOTE : blocked ? OTHER_DATASET_NOTE : null
-                        return (
-                          <SelectItem key={d.id} value={String(d.id)} disabled={note != null}>
-                            {d.column_name || d.column_text} ({d.dataset_name})
-                            {note && (
-                              <span className="text-mm-text-faint"> — {note}</span>
-                            )}
-                          </SelectItem>
-                        )
-                      })}
-                    </SelectContent>
-                  </Select>
+                  <CompareBySelect
+                    id={`${selectId}-compare-by`}
+                    data={analysisColumnsData}
+                    analysed={analysedDatasets}
+                    value={compareBy}
+                    searchLabel="Find a variable to compare by"
+                    emptyLabel="Choose a variable…"
+                    onChange={v => setUrlParam('compareBy', v)}
+                  />
                 </div>
 
-                {/* Secondary grouping */}
+                {/* Secondary grouping: it composites with the primary over the SAME records,
+                    so it takes the same gate. */}
                 {compareBy && (
                   <div className="space-y-1.5">
                     <label htmlFor={`${selectId}-secondary-grouping`} className="text-[11px] text-mm-text-muted cursor-pointer block">Secondary Grouping</label>
-                    <Select
-                      value={compareBy2 != null ? String(compareBy2) : '_none'}
-                      onValueChange={(v) => setUrlParam('compareBy2', v === '_none' ? '' : v)}
-                    >
-                      <SelectTrigger id={`${selectId}-secondary-grouping`} className="h-7 text-xs">
-                        <SelectValue placeholder="None" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="_none">None</SelectItem>
-                        {(analysisColumnsData?.demographics ?? [])
-                          .filter(d => d.id !== compareBy)
-                          .map(d => {
-                            // The secondary grouping composites with the primary
-                            // over the SAME rows, so it takes the same gate.
-                            const blocked = groupingScopeBlock(d.dataset_id, analysedDatasets)
-                            const note = isWithheld(d) ? WITHHELD_OPTION_NOTE : blocked ? OTHER_DATASET_NOTE : null
-                            return (
-                              <SelectItem key={d.id} value={String(d.id)} disabled={note != null}>
-                                {d.column_name || d.column_text} ({d.dataset_name})
-                                {note && (
-                                  <span className="text-mm-text-faint"> — {note}</span>
-                                )}
-                              </SelectItem>
-                            )
-                          })}
-                      </SelectContent>
-                    </Select>
+                    <CompareBySelect
+                      id={`${selectId}-secondary-grouping`}
+                      data={analysisColumnsData}
+                      analysed={analysedDatasets}
+                      value={compareBy2}
+                      taken={compareBy}
+                      searchLabel="Find a second grouping variable"
+                      emptyLabel="None"
+                      onChange={v => setUrlParam('compareBy2', v)}
+                    />
                   </div>
                 )}
 
@@ -1172,7 +1171,7 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                                 const next = isExcluded
                                   ? excludeGroups.filter(v => v !== g)
                                   : [...excludeGroups, g]
-                                setUrlParam('excludeGroups', next.length > 0 ? next.join(',') : '')
+                                setUrlParam('excludeGroups', joinTextList(next))
                               }}
                               className="rounded border-mm-border-medium"
                             />
@@ -1334,10 +1333,17 @@ export default function AnalysisSidebar(props: AnalysisSidebarProps) {
                       </label>
                     )
                   })}
-                  {/* #1757 AQ-17: no *Bonferroni adjustment* here. Only the correlation
-                      query reads it (`AnalysisView`'s `bonferroni`), so on Comparisons it
-                      flipped a hidden Correlations setting and changed nothing on screen;
-                      it stays on the Correlations view, where it acts. */}                </div>
+                </div>
+
+                {/* #1757 AQ-17 took the old *Bonferroni adjustment* box off this view because
+                    nothing here read it. The comparison reads this one (#1859). */}
+                <CorrectionSelect
+                  id={`${selectId}-correction`}
+                  value={comparisonCorrection(correction)}
+                  offered={COMPARISON_CORRECTIONS}
+                  unit="variable"
+                  setUrlParam={setUrlParam}
+                />
               </AccordionSection>
             </OptionsAccordion>
           )}

@@ -1,5 +1,6 @@
 import type { ComparisonRow } from '@/lib/api'
 import { formatPValue, getSignificanceStars } from '@/lib/chart-data'
+import { isAdjusted, starredP, type ListBasis } from '@/lib/list-correction'
 import { pMethodShort } from '@/lib/p-method'
 import { isStatedRefusal, untestedGroupsNote } from '@/lib/untested-groups'
 import { effectSizeText, testStatisticText } from '@/lib/group-comparison-display'
@@ -9,6 +10,10 @@ import AssumptionNote from './AssumptionNote'
 interface ComparisonTestStripProps {
   rows: ComparisonRow[]
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
+  /** #1859 — the correction the server applied and how many variables it tested. The whole
+   *  comparison's, never counted from `rows`: a box or Q–Q plot hands this strip ONE of them.
+   *  The sentence about it is `ComparisonMethodNote`'s, which the caller places. */
+  basis: ListBasis
 }
 
 /**
@@ -26,7 +31,8 @@ interface ComparisonTestStripProps {
 
 // #1424 D264: no `nonparametric` prop. It gated the interval, which now follows the
 // displayed number itself, and a prop that looks as if it controls the strip is a trap.
-export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestStripProps) {
+export default function ComparisonTestStrip({ rows, sigLevels, basis }: ComparisonTestStripProps) {
+  const adjusted = isAdjusted(basis)
   const shownRows = rows.filter(r => r.test || isStatedRefusal(r))
   if (shownRows.length === 0) return null
 
@@ -52,7 +58,10 @@ export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestS
           )
         }
         const t = row.test
-        const stars = getSignificanceStars(t.p, sigLevels)
+        // #1859: the star and its colour read the adjusted p, and sit on the p they read.
+        const starP = starredP(t)
+        const stars = starP == null ? '' : getSignificanceStars(starP, sigLevels)
+        const starColor = starP != null && starP < 0.05 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''
         // #1424 / #1423: the statistic and the effect size come from the resolvers
         // the table and the Canvas export read (`lib/group-comparison-display.ts`).
         // The effect size is NAMED from the wire's `effect_size_type`: this strip
@@ -76,7 +85,7 @@ export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestS
         let postHocNote = ''
         if (t.test_type === 'one_way_anova' && t.post_hoc?.comparisons) {
           const alpha = sigLevels.show_05 ? 0.05 : sigLevels.show_01 ? 0.01 : sigLevels.show_001 ? 0.001 : 0.05
-          if (t.p < alpha) {
+          if (starP != null && starP < alpha) {
             const total = t.post_hoc.comparisons.length
             const sig = t.post_hoc.comparisons.filter((c: { p: number }) => c.p < alpha).length
             postHocNote = ` | ${sig} of ${total} pairs significant at p < ${String(alpha).replace(/^0/, '')}`
@@ -85,8 +94,11 @@ export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestS
 
         return (
           <div key={`${row.source_id}-${row.source_type}`}>
+          {/* #1859: the adjusted p made this line longer than a Canvas embed is wide, and a
+              row that cannot wrap broke every figure in two ("p <" over ".001") and cut the
+              name. It wraps between figures, never inside one. */}
           <div
-            className="flex items-center gap-3 px-2 py-1 text-[11px] text-mm-text-muted font-mono tabular-nums"
+            className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-2 py-1 text-[11px] text-mm-text-muted font-mono tabular-nums"
           >
             {/* The name is clipped at 180px and this strip has no tooltip, so
                 without a title a truncated variable is simply unreadable — the
@@ -97,10 +109,11 @@ export default function ComparisonTestStrip({ rows, sigLevels }: ComparisonTestS
             >
               {row.label}
             </span>
-            <span>{testStatisticText(t)}</span>
-            <span className={t.p < 0.05 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>
-              {formatPValue(t.p)}{stars}{method && <span className="font-sans text-mm-text-faint"> ({method})</span>}
+            <span className="whitespace-nowrap">{testStatisticText(t)}</span>
+            <span className={`whitespace-nowrap ${adjusted ? '' : starColor}`}>
+              {formatPValue(t.p)}{!adjusted && stars}{method && <span className="font-sans text-mm-text-faint"> ({method})</span>}
             </span>
+            {adjusted && starP != null && <span className={`whitespace-nowrap ${starColor}`}>adjusted {formatPValue(starP)}{stars}</span>}
             <span>{effectSizeText(t)}</span>
             {postHocNote && <span className="text-mm-text-faint">{postHocNote}</span>}
           </div>

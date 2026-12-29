@@ -159,7 +159,7 @@ def test_correlations_read_the_scale_score_not_a_lookalike(db_session):
 
     import numpy as np
     expected = float(np.corrcoef([SCALE[r] for r in CELLS], [float(CELLS[r][2]) for r in CELLS])[0, 1])
-    cell = compute_correlation_matrix(db_session, PID, [], [LOCAL, LONELY], "pearson", False)["matrix"][0][1]
+    cell = compute_correlation_matrix(db_session, PID, [], [LOCAL, LONELY], "pearson")["matrix"][0][1]
     assert cell["r"] == pytest.approx(round(expected, 4))
 
 
@@ -252,7 +252,7 @@ def test_recomputing_the_scale_scores_clears_the_out_of_date_notice(db_session):
     _run(create_score_metric(request=mock_request(), project_id=PID, domain_id=LOCAL,
                              user=db_session.get(User, 1), db=db_session))
     assert stale_score_domain_ids(db_session, [LOCAL, LONELY], PID) == []
-    matrix = compute_correlation_matrix(db_session, PID, [], [LOCAL, LONELY], "pearson", False)
+    matrix = compute_correlation_matrix(db_session, PID, [], [LOCAL, LONELY], "pearson")
     assert matrix["stale_domain_ids"] == []
 
 

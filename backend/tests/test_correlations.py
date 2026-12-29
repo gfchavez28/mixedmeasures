@@ -51,7 +51,6 @@ def test_pearson_matrix(mtcars_session):
         column_ids=[MPG_ID, HP_ID, WT_ID, DISP_ID],
         domain_ids=[],
         correlation_type="pearson",
-        bonferroni=False,
     )
     assert len(result["labels"]) == 4
     _check_matrix(result, EXPECTED_PEARSON, "pearson")
@@ -64,7 +63,6 @@ def test_spearman_matrix(mtcars_session):
         column_ids=[MPG_ID, HP_ID, WT_ID, DISP_ID],
         domain_ids=[],
         correlation_type="spearman",
-        bonferroni=False,
     )
     _check_matrix(result, EXPECTED_SPEARMAN, "spearman")
 
@@ -77,7 +75,6 @@ def test_p_values(mtcars_session):
         column_ids=[MPG_ID, HP_ID, WT_ID, DISP_ID],
         domain_ids=[],
         correlation_type="pearson",
-        bonferroni=False,
     )
     matrix = result["matrix"]
     for (v1, v2), exp in EXPECTED_PEARSON.items():
@@ -118,29 +115,23 @@ def test_regression_mpg_hp(mtcars_session):
 
 
 def test_bonferroni(mtcars_session):
+    """Kept for what was saved with it. Its p-values go in `p_adjusted`; `p` stays the
+    pair's own (it was overwritten until 2026-12-16, beside an "adjusted alpha" that
+    invited correcting twice — #2018 c)."""
     db = mtcars_session
     result = compute_correlation_matrix(
         db, project_id=1,
         column_ids=[MPG_ID, HP_ID, WT_ID, DISP_ID],
         domain_ids=[],
         correlation_type="pearson",
-        bonferroni=True,
+        correction="bonferroni",
     )
-    assert result["num_comparisons"] == 6
-    assert result["adjusted_alpha"] == pytest.approx(0.05 / 6, abs=0.0001)
-
-    # Bonferroni-corrected p-values: service's own p * num_comparisons,
-    # capped at 1.0, rounded to 6 decimals. The service computes p from
-    # its own t-distribution calculation, which may differ slightly from
-    # the R reference p-values in EXPECTED_PEARSON. Use abs=1e-05 tolerance
-    # to account for this compound rounding.
-    matrix = result["matrix"]
+    assert result["family_size"] == 6
+    assert "adjusted_alpha" not in result
+    _check_matrix(result, EXPECTED_PEARSON, "Pearson")
     for (v1, v2), exp in EXPECTED_PEARSON.items():
-        i, j = VAR_INDEX[v1], VAR_INDEX[v2]
-        corrected_p = matrix[i][j]["p"]
-        expected_corrected = round(min(exp["p"] * 6, 1.0), 6)
-        assert corrected_p == pytest.approx(expected_corrected, abs=1e-05), \
-            f"Bonferroni p({v1},{v2}): {corrected_p} != {expected_corrected}"
+        cell = result["matrix"][VAR_INDEX[v1]][VAR_INDEX[v2]]
+        assert cell["p_adjusted"] == pytest.approx(round(min(exp["p"] * 6, 1.0), 6), abs=1e-06)
 
 
 def test_constant_variable(mtcars_session):
@@ -169,7 +160,6 @@ def test_constant_variable(mtcars_session):
         column_ids=[MPG_ID, 100],
         domain_ids=[],
         correlation_type="pearson",
-        bonferroni=False,
     )
     # #689: a column that does not vary CANNOT covary — that is not a measured
     # zero, and this assertion used to accept the `r = 0.00, p = 1.00` cell a
@@ -219,7 +209,6 @@ def test_n_equals_2(db_session):
         column_ids=[1, 2],
         domain_ids=[],
         correlation_type="pearson",
-        bonferroni=False,
     )
     # #689: n < 3 is below the floor for a correlation at all. The old contract
     # (r=0.0, p=1.0) reported a confident null result from two points.
@@ -303,7 +292,7 @@ class TestUncomputedScoresSayWhichProblemItIs:
         pid, domain_ids = self._two_domains(db_session, with_rows=False)
         result = compute_correlation_matrix(
             db_session, pid, column_ids=[], domain_ids=domain_ids,
-            correlation_type="pearson", bonferroni=False,
+            correlation_type="pearson",
         )
         assert len(result["labels"]) == 2, "vacuous: the groups did not resolve"
         cell = result["matrix"][0][1]
@@ -322,7 +311,7 @@ class TestUncomputedScoresSayWhichProblemItIs:
         pid, domain_ids = self._two_domains(db_session, with_rows=True)
         result = compute_correlation_matrix(
             db_session, pid, column_ids=[], domain_ids=domain_ids,
-            correlation_type="pearson", bonferroni=False,
+            correlation_type="pearson",
         )
         cell = result["matrix"][0][1]
         assert cell["n"] == 0, "vacuous: the fixture produced usable scores after all"
@@ -337,7 +326,7 @@ class TestUncomputedScoresSayWhichProblemItIs:
         """
         result = compute_correlation_matrix(
             mtcars_session, 1, column_ids=[MPG_ID, HP_ID], domain_ids=[],
-            correlation_type="pearson", bonferroni=False,
+            correlation_type="pearson",
         )
         reasons = {
             c.get("undefined_reason")

@@ -507,7 +507,9 @@ def apply_identifier_links(
     # resolver, which reads this module's neighbours.
     if links:
         from .participant_scores import mark_participant_scores_stale
+        from .staleness import mark_person_grouped_metrics_stale
         mark_participant_scores_stale(db, plan.project_id)
+        mark_person_grouped_metrics_stale(db, plan.project_id, [plan.dataset_id])
     db.expire_all()
     return len(to_link), len(to_create)
 

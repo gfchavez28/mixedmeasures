@@ -15,7 +15,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import type { ProjectSummary } from '@/lib/api'
 
 const summary = vi.fn()
@@ -106,6 +106,25 @@ describe('OverviewPage — isEmpty (#627)', () => {
     renderPage(EMPTY)
     expect(await screen.findByText('Get started')).toBeInTheDocument()
     expect(screen.queryByText('Coded Segments')).not.toBeInTheDocument()
+  })
+})
+
+describe('OverviewPage — the small links at its foot', () => {
+  it('the last one opens the audit trail (ROADMAP row 65, D426)', async () => {
+    summary.mockResolvedValue(OBSERVATION_ONLY)
+    storage.mockResolvedValue({ media_bytes: 0, video_bytes: 0, documents_bytes: 0 })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/projects/1/overview']}>
+          <Routes>
+            <Route path="/projects/1/overview" element={<OverviewPage />} />
+            <Route path="/projects/1/audit-trail" element={<p>the trail</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Audit Trail' }))
+    expect(screen.getByText('the trail')).toBeInTheDocument()
   })
 })
 

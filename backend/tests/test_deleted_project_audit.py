@@ -250,6 +250,47 @@ def test_O1_overwrite_onto_a_new_id_carries_the_history(db_session, tmp_path):
     assert any("HISTORY-ROW" in c for c in _audit_cells(db, new_id))
 
 
+def test_O3_the_history_stays_when_a_deleted_project_held_the_new_id(db_session, tmp_path):
+    """#1475 — *Duplicate*, delete the copy, then overwrite an OLDER project: it lands on the copy's
+    id, under the copy's deletion record, and the next start removed its whole history."""
+    from app.routers.project_portability import duplicate_project_endpoint
+    db = db_session
+    me = db.get(User, 1)
+    study = Project(name="Study", user_id=1, project_uuid="aaaaaaaa-0000-4000-8000-000000000003")
+    db.add(study)
+    db.flush()
+    db.add(Project(name="Newer", user_id=1))
+    log_action(db, action="created", entity_type="code", user_id=1,
+               project_id=study.id, details={"name": "HISTORY-ROW"})
+    db.commit()
+    study_id = study.id
+    archive = tmp_path / "study.mmproject"
+    archive.write_bytes(export_project(db, study_id, tmp_path / "docs").getvalue())
+    copy_id = duplicate_project_endpoint(study_id, db=db, user=me).project_id
+    asyncio.run(delete_project(copy_id, user=me, db=db))
+    new_id, _ = import_project(db, archive, tmp_path / "docs", tmp_path / "media", user_id=1,
+                               import_mode="overwrite", target_project_id=study_id)
+    db.commit()
+    assert new_id == copy_id, "fixture: the overwrite must land on the deleted copy's id"
+
+    assert repair_project_audit_rows(db) == 0      # the next start
+    db.commit()
+    assert any("HISTORY-ROW" in c for c in _audit_cells(db, new_id))
+    # The copy's deletion is still on record: what, when and by whom.
+    (deletion,) = db.query(AuditEntry).filter(AuditEntry.action == "deleted",
+                                              AuditEntry.entity_type == "project")
+    assert "Study" in deletion.details and deletion.user_id == 1
+
+    # …and #1230 still holds for the project that takes the id after this one is deleted.
+    asyncio.run(delete_project(new_id, user=me, db=db))
+    fresh = Project(name="Unrelated new study", user_id=1)
+    db.add(fresh)
+    db.commit()
+    assert fresh.id == new_id, "fixture: the id must be reused"
+    assert repair_project_audit_rows(db) == 0
+    assert not [c for c in _audit_cells(db, fresh.id) if "HISTORY-ROW" in c]
+
+
 def test_O2_overwrite_onto_the_same_id_keeps_the_history(db_session, tmp_path):
     db = db_session
     target = Project(name="Study", user_id=1, project_uuid="aaaaaaaa-0000-4000-8000-000000000002")

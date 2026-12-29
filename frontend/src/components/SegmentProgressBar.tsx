@@ -83,6 +83,9 @@ export default function SegmentProgressBar({
        * ⚠️ The `title` went with the role: the sibling text says the count and
        * the region's own `title` carries the facilitator/blind context, so a
        * second tooltip over the same number was two things to read.
+       *
+       * Since #1629 the region is `FullyCodedButton`, which has no progressbar role
+       * either: its NAME says the count and whose coding it is. This stays drawing.
        */
       aria-hidden="true"
     />

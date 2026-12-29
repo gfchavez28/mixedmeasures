@@ -8,6 +8,7 @@ import TopRail from '@/components/TopRail'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import SearchPopover from '@/components/SearchPopover'
 import CodebookSlideOut from '@/components/CodebookSlideOut'
+import CodebookGuardProvider from '@/components/codebook/CodebookGuardProvider'
 import MemosSlideOut from '@/components/MemosSlideOut'
 import ScratchpadPopover from '@/components/ScratchpadPopover'
 import ExportDialog from '@/components/ExportDialog'
@@ -280,6 +281,7 @@ export default function ProjectLayout() {
   }
 
   return (
+    <CodebookGuardProvider frozen={!!project?.codebook_frozen_at}>
     <div className="h-screen flex flex-col">
       {/*
         #10 — the first tab stop, so a keyboard or switch user can reach the page
@@ -401,5 +403,6 @@ export default function ProjectLayout() {
 
       {/* Toaster moved to App.tsx so toasts work on Dashboard and during inactivity warnings */}
     </div>
+    </CodebookGuardProvider>
   )
 }

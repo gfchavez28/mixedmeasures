@@ -26,7 +26,8 @@ import { textNoteDeleteEntry } from '@/lib/text-note-delete-entry'
 import { useListLoad } from '@/hooks/useListLoad'
 import { useDropHiddenSelection } from '@/hooks/useDropHiddenSelection'
 import { LoadState, LoadingNotice } from '@/components/LoadStatus'
-import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
+import { useScaleClosesOnChoice } from '@/hooks/useScaleClosesOnChoice'
+import { liveRatingCode, ratableCodes, ratedPassageWords } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { useHistory } from '@/hooks/useHistory'
@@ -50,6 +51,8 @@ import { useAuth } from '@/lib/auth-context'
 import CoderFilterPopover from '@/components/CoderFilterPopover'
 import BlindModeToggle from '@/components/BlindModeToggle'
 import CoderCountBadge from '@/components/CoderCountBadge'
+import FullyCodedButton, { type FullyCodedSource } from '@/components/FullyCodedButton'
+import type { CountScope } from '@/lib/fully-coded'
 import { useBlindMode } from '@/hooks/useBlindMode'
 import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import TextCodePanel from '@/components/TextCodePanel'
@@ -749,7 +752,8 @@ export default function TextCodingView() {
     return map
   }, [codes])
 
-  const [ratingTarget, setRatingTarget] = useState<{ valueId: number; code: Code } | null>(null)
+  // `passage` is taken as the scale opens: a filter can take the answer out of the loaded list (#2221).
+  const [ratingTarget, setRatingTarget] = useState<{ valueId: number; code: Code; passage: string | undefined } | null>(null)
   // 🔴 #1965 — an open strip belongs to the text it opened on, so a move to another list (a
   // column set or mode), another column (`[`, `]`, *Next column*, the picker) or another record
   // (By Record's *Next*, the record picker) closes it. Kept, a click rated R0002 from R0004's
@@ -762,6 +766,16 @@ export default function TextCodingView() {
     setRatingPlace(ratingPlaceKey)
     setRatingTarget(null)
   }
+  // #2221 — and to its answer: it closes when the researcher chooses another, in either view.
+  const closeScale = useCallback(() => setRatingTarget(null), [])
+  const { choose: chooseTexts } = useScaleClosesOnChoice({
+    selectedIds: selectedValueIds, setSelectedIds: setSelectedValueIds,
+    ratedId: ratingTarget?.valueId ?? null, closeScale,
+  })
+  const passageOf = useCallback((valueId: number) => {
+    const c = comments.find(cm => cm.dataset_value_id === valueId)
+    return c && ratedPassageWords(c.row_identifier || c.participant_name || `R${c.dataset_row_id}`, c.value_text)
+  }, [comments])
   // #1112: the strip shows the LIVE code, so a scale saved while it is open
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
@@ -858,8 +872,8 @@ export default function TextCodingView() {
   const openRatingFor = useCallback((valueId: number, code: Code) => {
     if (!code.magnitude_scale) return
     setSelectedValueIds([valueId])
-    setRatingTarget({ valueId, code })
-  }, [])
+    setRatingTarget({ valueId, code, passage: passageOf(valueId) })
+  }, [passageOf])
 
   /** The codes the ACTIVE coder may rate on one response, in chip order —
    *  derived ONCE (`lib/rating-targets.ts`) so the verb and the menu agree. */
@@ -971,14 +985,16 @@ export default function TextCodingView() {
       // the anchors on screen. `useHistory` serialises, so a rating committed
       // before the apply resolves waits for it. A multi-response apply opens no
       // strip: one rating standing in for several judgements is not a rating.
-      if (targets.length === 1 && code?.magnitude_scale) setRatingTarget({ valueId: targets[0], code })
+      if (targets.length === 1 && code?.magnitude_scale) {
+        setRatingTarget({ valueId: targets[0], code, passage: passageOf(targets[0]) })
+      }
       await run
     }
 
     setAnnouncement(allHave ? 'Code removed' : 'Code applied')
     setSavedIndicator(true)
     setTimeout(() => setSavedIndicator(false), 1500)
-  }, [selectedValueIds, comments, projectId, history, queryClient, self, codeMap, currentMagnitude])
+  }, [selectedValueIds, comments, projectId, history, queryClient, self, codeMap, currentMagnitude, passageOf])
 
   // ── Quote toggle ───────────────────────────────────────────────────────
 
@@ -1338,6 +1354,18 @@ export default function TextCodingView() {
   const overallComments = progressData?.overall_texts ?? { coded: 0, total: 0 }
   const overallRecords = progressData?.overall_records ?? { coded: 0, total: 0 }
   const commentPct = overallComments.total > 0 ? Math.round(overallComments.coded / overallComments.total * 100) : 0
+  // The server counts this page's texts, narrowed to the coder's own only while blind.
+  const countScope: CountScope = blind ? 'blind' : 'all'
+  const questions: FullyCodedSource[] = focalColumnIds.flatMap(id => {
+    const column = columnLookup.get(id)
+    if (!column) return []
+    const counted = progressData?.by_column.find(c => c.column_id === id)
+    return [{
+      id,
+      name: column.column_name || column.column_text,
+      count: counted ? { coded: counted.coded, total: counted.total, scope: countScope } : null,
+    }]
+  })
   const recordPct = overallRecords.total > 0 ? Math.round(overallRecords.coded / overallRecords.total * 100) : 0
 
   // ── Render ────────────────────────────────────────────────────────────
@@ -1646,15 +1674,25 @@ export default function TextCodingView() {
           * focused toggle unmounted under the keyboard user. The three sibling
           * workbenches never gated either control on data. */}
         <div className="flex items-center gap-4 text-xs empty:hidden">
+        {/* #1629 — the texts gauge, and whether this coder has finished each question on
+            screen. Mounted whatever the count is doing (#956): a mark does not rest on it. */}
+        <FullyCodedButton
+          projectId={projectId}
+          type="dataset_column"
+          sources={questions}
+          count={progressData ? { ...overallComments, scope: countScope } : null}
+          countNoun="texts "
+          bar={(
+            <span className="w-16 h-1.5 bg-mm-border-subtle rounded-full overflow-hidden">
+              <span className="block h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${commentPct}%` }} />
+            </span>
+          )}
+          title={blind ? "Colleagues' coding is hidden (blind coding); other surfaces show all coders." : undefined}
+          codes={codesData?.codes}
+          onShowUncoded={activeTab === 'coding' ? handleJumpToNextUncoded : null}
+        />
         {progressData ? (
           <>
-            <div className="flex items-center gap-2" title={`${overallComments.coded} of ${overallComments.total} texts coded${blind ? ' — colleagues hidden (blind coding); other surfaces show all coders' : ''}`}>
-              <span className="text-muted-foreground">Texts:</span>
-              <span className="font-medium">{overallComments.coded}/{overallComments.total}</span>
-              <div className="w-16 h-1.5 bg-mm-border-subtle rounded-full overflow-hidden" role="progressbar" aria-valuenow={commentPct} aria-valuemin={0} aria-valuemax={100} aria-label={`Texts coded: ${commentPct}%`}>
-                <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${commentPct}%` }} />
-              </div>
-            </div>
             <div className="flex items-center gap-2" title={`${overallRecords.coded} of ${overallRecords.total} records coded${blind ? ' — colleagues hidden (blind coding); other surfaces show all coders' : ''}`}>
               <span className="text-muted-foreground">Records:</span>
               <span className="font-medium">{overallRecords.coded}/{overallRecords.total}</span>
@@ -2021,7 +2059,7 @@ export default function TextCodingView() {
                       textsLoad={textsLoad}
                       retryLandingRef={mainViewTabRef}
                       selectedValueIds={selectedValueIds}
-                      onSelectionChange={setSelectedValueIds}
+                      onSelectionChange={chooseTexts}
                       onQuoteToggle={handleQuoteToggle}
                       onContextCodeApply={(dvId, codeId) => {
                         setSelectedValueIds([dvId])
@@ -2090,7 +2128,7 @@ export default function TextCodingView() {
                     setSeek(null)
                     setAdvanceFrom(null)
                     if (currentRecordId !== null) setSelectedRecordId(currentRecordId)
-                    setSelectedValueIds([dvId])
+                    chooseTexts([dvId])
                   }}
                   onQuoteToggle={handleQuoteToggle}
                   onContextCodeApply={(dvId, codeId) => {
@@ -2125,8 +2163,10 @@ export default function TextCodingView() {
                     codeName={ratingCode.name}
                     scale={ratingCode.magnitude_scale}
                     value={currentMagnitude(ratingTarget.valueId, ratingTarget.code.id)}
+                    passage={selectedValueIds.length === 1 && selectedValueIds[0] === ratingTarget.valueId
+                      ? undefined : ratingTarget.passage}
                     onCommit={commitMagnitude}
-                    onSkip={() => setRatingTarget(null)}
+                    onSkip={closeScale}
                   />
                 </div>
               )}

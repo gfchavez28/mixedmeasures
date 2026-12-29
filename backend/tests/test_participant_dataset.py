@@ -349,7 +349,7 @@ class TestTheFourRefusalsAtTheDoor:
         ds = self._managed(project)
         with pytest.raises(HTTPException) as exc:
             _run(append_preview(
-                project_id=1, dataset_id=ds.id, file=None, encoding="utf-8",
+                project_id=1, dataset_id=ds.id, file=None,
                 sheet_name=None, user=_user(project), db=project,
             ))
         assert exc.value.status_code == 409

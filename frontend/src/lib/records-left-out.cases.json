@@ -1,0 +1,10 @@
+[
+  { "left_out": null, "note": null },
+  { "left_out": { "records": 0, "of": 9, "not_linked": 0, "no_value": 0, "variables": ["A"], "by_code": true }, "note": null },
+  { "left_out": { "records": 1, "of": 9, "not_linked": 1, "no_value": 0, "variables": ["A"], "by_code": true },
+    "note": "1 of 9 records is in no group and left out: 1 is not linked to a participant." },
+  { "left_out": { "records": 1200, "of": 9000, "not_linked": 1199, "no_value": 1, "variables": ["A", "B"], "by_code": false },
+    "note": "1,200 of 9,000 records are in no group and left out: 1,199 are not linked to a participant, and 1 has no value for A or B." },
+  { "left_out": { "records": 4, "of": 23, "not_linked": 0, "no_value": 4, "variables": ["Trust (code)"], "by_code": true },
+    "note": "4 of 23 records are in no group and left out: 4 have no value for Trust (code). A code has a value only for people whose material is all marked as fully coded." }
+]

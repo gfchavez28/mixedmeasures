@@ -99,7 +99,7 @@ def test_the_endpoint_says_the_sentence_not_check_the_file_format(db_session):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(import_dataset(
             project_id=PROJECT_ID, file=upload, import_config=json.dumps(config),
-            encoding="utf-8", user=user, db=db,
+            user=user, db=db,
         ))
     assert exc.value.status_code == 400
     assert exc.value.detail == NOTHING_TO_IMPORT_MESSAGE

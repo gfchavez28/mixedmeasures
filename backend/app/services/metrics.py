@@ -16,23 +16,28 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 from pydantic import BaseModel, field_validator
-from sqlalchemy import exists, func
+from sqlalchemy import exists, func, or_
 from sqlalchemy.orm import Session
 
-from ..models.dataset import Dataset, DatasetColumn, DatasetValue
+from ..models.dataset import (
+    ColumnType, Dataset, DatasetColumn, DatasetValue, SHARED_GROUPING_TYPES,
+)
 from ..models.analysis_domain import AnalysisDomain, AnalysisDomainMember
 from ..models.metric import MetricDefinition, ComputedResult
 from ..models.row_score import RowScore
 # #381: recognized N/A strings (e.g. "N/A", "Don't know") are preserved as
 # value_text but mean "missing" — exclude them from value_text-keyed computes
 # (frequency, proportion) so they match the Data Quality tab's missing handling.
+from .metric_cleanup import emptied_metric_ids
 from .missing_values import column_missing_rules, is_missing
 # #384: shared grouping-value loader (excludes recognized N/A from group keys).
 from .grouping import (
-    load_grouping_values,
     load_grouping_values_for_columns,
     order_value_labels,
 )
+from .participant_dataset import MANAGED_KIND_PARTICIPANTS
+from .people_grouping import counted_twice, read_people, records_left_out, values_by_record
+from .undefined_stats import NO_GROUP_VALUES, PEOPLE_COUNTED_TWICE
 # #1332 (D56): the category an answer is counted under.
 from .value_labels import answer_label_resolver
 
@@ -314,6 +319,17 @@ class ResolvedRow:
     # Distinct from `excluded` (metric-level exclude_values) on purpose so
     # exports can tell "researcher excluded" from "missing".
     missing: bool = False
+
+
+class GroupedRows(dict):
+    """A metric's rows by group (a variable group's: by variable, then by group), and what the
+    grouping left out. A plain dict to every reader that asks only for the rows."""
+
+    #: `people_grouping.records_left_out`'s answer, when the groups are read through participants.
+    left_out: dict | None = None
+    #: Why this metric is not split into groups at all (`PEOPLE_COUNTED_TWICE`). Its rows then sit
+    #: in no group, so a reader of the records themselves still has them.
+    refused: str | None = None
 
 
 def _parse_json(text: str | None) -> Any:
@@ -663,12 +679,19 @@ def _check_source_exists(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _blank_is_no_cell(column) -> bool:
+    """In a variable the TOOL fills in, a blank is nobody's answer: most have no cell, and a code
+    on a joined turn has an empty one (#2164, `code_variables.ON_A_JOINED_TURN`). Counted, one of
+    the two blanks would be a *Missing* answer in a frequency table and the other nothing."""
+    return column is not None and column.source == "managed"
+
+
 def resolve_dataset_column(
     metric_def: MetricDefinition, db: Session,
-) -> dict[str | None, list[ResolvedRow]]:
+) -> GroupedRows:
     """Resolve values for a single dataset column, optionally grouped.
 
-    Returns dict mapping group_value (None for ungrouped) to list of ResolvedRow.
+    Returns a dict mapping group_value (None for ungrouped) to list of ResolvedRow.
     """
     excludes = _parse_exclude_values(metric_def)
     column_id = metric_def.input_source_id
@@ -678,7 +701,7 @@ def resolve_dataset_column(
     _col = (
         db.query(
             DatasetColumn.missing_values, DatasetColumn.column_type,
-            DatasetColumn.scale_labels, DatasetColumn.scale_values,
+            DatasetColumn.scale_labels, DatasetColumn.scale_values, DatasetColumn.source,
         )
         .filter(DatasetColumn.id == column_id)
         .first()
@@ -702,6 +725,8 @@ def resolve_dataset_column(
     # Build row_id -> row mapping
     rows_by_response: dict[int, ResolvedRow] = {}
     for row_id, val_num, val_text in values:
+        if val_text is None and _blank_is_no_cell(_col):
+            continue
         excluded = bool(val_text and val_text.strip().lower() in excludes)
         missing = is_missing(val_text, missing_rules)
         rows_by_response[row_id] = ResolvedRow(
@@ -714,38 +739,89 @@ def resolve_dataset_column(
 
     # If no grouping, return single group
     if metric_def.grouping_column_id is None:
-        return {None: list(rows_by_response.values())}
+        return GroupedRows({None: list(rows_by_response.values())})
 
     if not rows_by_response:
-        return {}
+        return GroupedRows()
 
-    # Load grouping column values (#384: recognized N/A excluded → those rows
-    # fold into the None/listwise-deletion group, same as a truly-missing value).
-    row_ids = list(rows_by_response.keys())
-    response_to_group1 = load_grouping_values(db, metric_def.grouping_column_id, row_ids)
-
-    # If composite grouping, load second dimension
-    if metric_def.grouping_column_id_2 is not None:
-        response_to_group2 = load_grouping_values(db, metric_def.grouping_column_id_2, row_ids)
-
-        # Build composite group map — records missing a value in either
-        # dimension get group_value=None (listwise deletion from composite groups)
-        response_to_group = {}
-        for r_id in rows_by_response:
-            val1 = response_to_group1.get(r_id)
-            val2 = response_to_group2.get(r_id)
-            response_to_group[r_id] = _build_composite_group_value(val1, val2)
-    else:
-        response_to_group = response_to_group1
-
-    group_map: dict[str | None, list[ResolvedRow]] = {}
+    # #384: a recognized N/A is no answer, so its row is in no group (the None bucket), as a
+    # truly-missing value's is.
+    groups = _groups_of_metric(
+        db, metric_def, [[metric_def.grouping_column_id], [metric_def.grouping_column_id_2]],
+        {None: rows_by_response.values()},
+    )
+    group_map = GroupedRows()
+    group_map.left_out = groups.left_out
     for row_id, row in rows_by_response.items():
-        group_val = response_to_group.get(row_id)
-        if group_val not in group_map:
-            group_map[group_val] = []
-        group_map[group_val].append(row)
+        group_map.setdefault(groups.of.get(row_id), []).append(row)
 
     return group_map
+
+
+@dataclass(frozen=True)
+class _MetricGroups:
+    """Each record's group; a record in none is absent."""
+
+    of: dict[int, str]
+    left_out: dict | None = None
+    refused: str | None = None
+
+
+def _groups_of_metric(
+    db: Session,
+    metric_def: MetricDefinition,
+    candidates: list[list[int | None]],
+    rows_of: dict[int | None, Any],
+) -> _MetricGroups:
+    """Which group each of a metric's records is in — the ONE place, for a variable and a variable
+    group alike.
+
+    ``candidates``: for each of the two grouping variables, the variable and (over a variable
+    group) its siblings in the other datasets. ``rows_of``: the metric's rows by variable.
+
+    A variable of the participant table answers for a PERSON (`people_grouping`, D410): a record
+    of a linked dataset takes its participant's answer, as in a group comparison. Records missing
+    either of two grouping variables are in no group.
+    """
+    anchors = [metric_def.grouping_column_id, metric_def.grouping_column_id_2]
+    row_ids = {r.row_id for rows in rows_of.values() for r in rows}
+    people = read_people(db, metric_def.project_id, anchors, row_ids)
+    answers = [
+        values_by_record(db, anchor, row_ids, people, metric_def.project_id)
+        if anchor in people.column_ids
+        # #593: the shared loader, so one N/A rule holds on every path.
+        else load_grouping_values_for_columns(db, columns, list(row_ids))
+        for anchor, columns in zip(anchors, candidates) if anchor is not None
+    ]
+    if len(answers) == 1:
+        of = answers[0]
+    else:
+        of = {
+            r: both for r in answers[0]
+            if (both := _build_composite_group_value(answers[0][r], answers[1].get(r))) is not None
+        }
+    if not people.column_ids:
+        return _MetricGroups(of)      # every other chart: nobody to count
+    # Who is counted: only a record whose answer the chart uses, so the count agrees with its n.
+    by_number = _reads_numbers(metric_def)
+    used = {r.row_id for rows in rows_of.values() for r in rows if _is_used(r, by_number)}
+    if counted_twice({0: used}, of, people):
+        return _MetricGroups({}, refused=PEOPLE_COUNTED_TWICE)
+    return _MetricGroups(of, left_out=records_left_out(used, of, people, names=[]))
+
+
+def _reads_numbers(metric_def: MetricDefinition) -> bool:
+    """Whether this metric counts an answer by its number (a mean) or by its words."""
+    if metric_def.metric_type == "proportion":
+        return (_parse_json(metric_def.config) or {}).get("mode", "values") != "values"
+    return metric_def.metric_type != "frequency_distribution"
+
+
+def _is_used(row: ResolvedRow, by_number: bool) -> bool:
+    """The computers' own rule for a valid answer (`compute_mean`, `compute_proportion`,
+    `compute_frequency_distribution`), held to theirs by a test."""
+    value = row.value_numeric if by_number else row.value_text
+    return not row.excluded and not row.missing and value is not None
 
 
 def _domain_member_column_ids(db: Session, domain_id: int) -> list[int]:
@@ -815,11 +891,21 @@ def _resolve_grouping_siblings(
     anchor_column_id: int,
     domain_column_ids: list[int],
     _cache: dict | None = None,
+    *,
+    types: frozenset[ColumnType] = SHARED_GROUPING_TYPES,
 ) -> list[int]:
-    """Find matching demographic columns across datasets in a domain.
+    """Find matching grouping columns across datasets in a domain.
+
+    🔴 **Every type the page offers as shared (`SHARED_GROUPING_TYPES`).** The menu has listed
+    nominal variables since #371 and this matched demographic ones only, so a chart of two
+    surveys by a shared nominal *School* drew the first survey and dropped the second.
+
+    🔴 **A variable of the participant table has no sibling.** It answers for a person, so it
+    reaches every linked dataset already; matched by name, a chart used a survey's own *Role*
+    where the comparison used the participant's.
 
     Given an anchor grouping column and the domain's member column IDs,
-    finds sibling demographic columns in other datasets using 3-tier matching:
+    finds sibling columns in other datasets using 3-tier matching:
       1. Same equivalence_group_id (explicitly linked by user)
       2. Same demographic_subtype (e.g., both "role")
       3. Same column_name case-insensitive (e.g., both "Role")
@@ -835,8 +921,6 @@ def _resolve_grouping_siblings(
         if cache_key in _cache:
             return _cache[cache_key]
 
-    from ..models.dataset import ColumnType
-
     # Load anchor column metadata
     anchor = (
         db.query(DatasetColumn)
@@ -844,6 +928,9 @@ def _resolve_grouping_siblings(
         .first()
     )
     if not anchor:
+        return [anchor_column_id]
+
+    if anchor.dataset.managed_kind == MANAGED_KIND_PARTICIPANTS:
         return [anchor_column_id]
 
     # Find all dataset IDs that own the domain's columns
@@ -860,17 +947,19 @@ def _resolve_grouping_siblings(
     if not domain_dataset_ids:
         return [anchor_column_id]
 
-    # Load all demographic columns from the other datasets in this domain
-    other_demographics = (
+    # The candidates in this domain's other datasets, a demographic before any other type: which
+    # of two columns of one name is taken must not be chance, and stays the one it was.
+    candidates = sorted(
         db.query(DatasetColumn)
         .filter(
             DatasetColumn.dataset_id.in_(domain_dataset_ids),
-            DatasetColumn.column_type == ColumnType.DEMOGRAPHIC,
+            DatasetColumn.column_type.in_(types),
         )
-        .all()
+        .all(),
+        key=lambda c: (c.column_type != ColumnType.DEMOGRAPHIC, c.id),
     )
 
-    if not other_demographics:
+    if not candidates:
         return [anchor_column_id]
 
     # Match: one column per dataset, first tier wins
@@ -883,21 +972,21 @@ def _resolve_grouping_siblings(
     # always true for same-group siblings; it remains as belt-and-suspenders
     # against a hypothetical schema bypass.
     if anchor.equivalence_group_id is not None:
-        for col in other_demographics:
+        for col in candidates:
             if col.dataset_id not in matched and col.equivalence_group_id == anchor.equivalence_group_id:
                 matched[col.dataset_id] = col.id
 
     # Tier 2: Same demographic_subtype
     if anchor.demographic_subtype:
         anchor_subtype = anchor.demographic_subtype.lower()
-        for col in other_demographics:
+        for col in candidates:
             if col.dataset_id not in matched and col.demographic_subtype and col.demographic_subtype.lower() == anchor_subtype:
                 matched[col.dataset_id] = col.id
 
     # Tier 3: Same column_name case-insensitive
     anchor_name = (anchor.column_name or "").strip().lower()
     if anchor_name:
-        for col in other_demographics:
+        for col in candidates:
             if col.dataset_id not in matched and col.column_name and col.column_name.strip().lower() == anchor_name:
                 matched[col.dataset_id] = col.id
 
@@ -1144,7 +1233,7 @@ def _assert_domain_members_numeric_eligible(
 def resolve_dataset_domain(
     metric_def: MetricDefinition, db: Session,
     _sibling_cache: dict | None = None,
-) -> dict[int, dict[str | None, list[ResolvedRow]]]:
+) -> GroupedRows:
     """Resolve values for all columns in an analysis domain.
 
     Uses batch 5-query approach for efficiency.
@@ -1156,7 +1245,7 @@ def resolve_dataset_domain(
     # Query 1: Load domain members
     all_column_ids = _domain_member_column_ids(db, domain_id)
     if not all_column_ids:
-        return {}
+        return GroupedRows()
 
     # Runtime enforcement of the #290 cross-dataset pairing invariant.
     # Validator bypass → ValueError with a descriptive message.
@@ -1185,7 +1274,7 @@ def resolve_dataset_domain(
     # If decompose_column_ids is set in config, filter to that subset
     all_column_ids = _apply_decompose_filter(metric_def, all_column_ids)
     if not all_column_ids:
-        return {}
+        return GroupedRows()
 
     # Query 3: Load ALL DatasetValues for all columns at once
     all_values = (
@@ -1204,8 +1293,9 @@ def resolve_dataset_domain(
     # is the last place the right rules can be chosen.
     member_cols = db.query(
         DatasetColumn.id, DatasetColumn.missing_values, DatasetColumn.column_type,
-        DatasetColumn.scale_labels, DatasetColumn.scale_values,
+        DatasetColumn.scale_labels, DatasetColumn.scale_values, DatasetColumn.source,
     ).filter(DatasetColumn.id.in_(all_column_ids)).all()
+    blank_is_no_cell = {c.id for c in member_cols if _blank_is_no_cell(c)}
     missing_rules_by_col = {c.id: column_missing_rules(c) for c in member_cols}
     # #1332 (D56): each answer under ITS OWN column's declared label, before the
     # pooled paths below discard which column it came from.
@@ -1216,7 +1306,7 @@ def resolve_dataset_domain(
     #  the metric's exclude_values field is already parsed above)
 
     # Query 5: Load grouping values
-    grouping_response_map: dict[int, str | None] = {}
+    groups: _MetricGroups | None = None
     col_to_dataset_name: dict[int, str] = {}
 
     if metric_def.grouping_mode == "dataset":
@@ -1234,63 +1324,41 @@ def resolve_dataset_domain(
             db, metric_def.grouping_column_id, all_column_ids,
             _cache=_sibling_cache,
         )
-        all_row_ids = list({v[1] for v in all_values})
-        if all_row_ids:
-            # #593: route through the shared loader — this hand-rolled its own
-            # unfiltered value_text query and so skipped the #384 N/A rule, so a
-            # "Decline to state" formed a REAL group here while folding into the
-            # None bucket on the column path (resolve_dataset_column, below).
-            grouping_response_map_1 = load_grouping_values_for_columns(
-                db, grouping_col_ids, all_row_ids,
-            )
-
-            if metric_def.grouping_column_id_2 is not None:
-                # Composite grouping: resolve second dimension siblings
-                grouping_col_ids_2 = _resolve_grouping_siblings(
-                    db, metric_def.grouping_column_id_2, all_column_ids,
-                    _cache=_sibling_cache,
-                )
-                grouping_response_map_2 = load_grouping_values_for_columns(
-                    db, grouping_col_ids_2, all_row_ids,
-                )
-
-                # Build composite map
-                for r_id in all_row_ids:
-                    val1 = grouping_response_map_1.get(r_id)
-                    val2 = grouping_response_map_2.get(r_id)
-                    composite = _build_composite_group_value(val1, val2)
-                    if composite is not None:
-                        grouping_response_map[r_id] = composite
-            else:
-                grouping_response_map = grouping_response_map_1
+        grouping_col_ids_2 = _resolve_grouping_siblings(
+            db, metric_def.grouping_column_id_2, all_column_ids, _cache=_sibling_cache,
+        ) if metric_def.grouping_column_id_2 is not None else []
 
     # Partition in Python: column_id -> group_value -> list[ResolvedRow]
-    result: dict[int, dict[str | None, list[ResolvedRow]]] = {}
-
+    rows_of: dict[int, list[ResolvedRow]] = {}
     for col_id, row_id, val_num, val_text in all_values:
+        if val_text is None and col_id in blank_is_no_cell:
+            continue
         excluded = bool(val_text and val_text.strip().lower() in excludes)
         missing = is_missing(val_text, missing_rules_by_col.get(col_id))
-        row = ResolvedRow(
+        rows_of.setdefault(col_id, []).append(ResolvedRow(
             row_id=row_id,
             value_numeric=val_num,
             value_text=val_text if missing else as_label_by_col[col_id](val_text),
             excluded=excluded,
             missing=missing,
+        ))
+
+    if metric_def.grouping_mode != "dataset" and metric_def.grouping_column_id is not None:
+        groups = _groups_of_metric(
+            db, metric_def, [grouping_col_ids, grouping_col_ids_2], rows_of,
         )
 
-        if col_id not in result:
-            result[col_id] = {}
-
-        if metric_def.grouping_mode == "dataset":
-            group_val = col_to_dataset_name.get(col_id)
-        elif metric_def.grouping_column_id is None:
-            group_val = None
-        else:
-            group_val = grouping_response_map.get(row_id)
-
-        if group_val not in result[col_id]:
-            result[col_id][group_val] = []
-        result[col_id][group_val].append(row)
+    result = GroupedRows()
+    if groups is not None:
+        result.left_out, result.refused = groups.left_out, groups.refused
+    for col_id, rows in rows_of.items():
+        by_group = result.setdefault(col_id, {})
+        for row in rows:
+            if metric_def.grouping_mode == "dataset":
+                group_val = col_to_dataset_name.get(col_id)
+            else:
+                group_val = groups.of.get(row.row_id) if groups is not None else None
+            by_group.setdefault(group_val, []).append(row)
 
     return result
 
@@ -1688,6 +1756,19 @@ MISSING_ITEM_THRESHOLD = 0.5  # record must have ≥50% valid items
 RECORD_SCORE_RULE_KEY = "record_score_rule"
 RECORD_SCORE_RULE_OWN_DATASET_ITEMS = "own_dataset_items"
 
+# ── Whose answer puts a record in a group (row 62, session 3c) ────────────────
+# Written into every result of a metric grouped by a variable, for the same use: a
+# result without it was computed before a participant-table variable was read through
+# participants, and before a variable group's datasets were paired on a NOMINAL
+# variable (the menu offered one from #371 on, and the second dataset's records were
+# dropped). `repair_grouping_rule` keys on its absence.
+GROUPING_RULE_KEY = "grouping_rule"
+GROUPING_RULE_PERSON_AND_SHARED = "person_and_shared"
+#: How many records are in no group, and why (`people_grouping.records_left_out`). Stored with no
+#: variable named, since a name can change: `groups_of_a_result` names them when it is read. Only
+#: where the groups are read through participants.
+LEFT_OUT_KEY = "left_out"
+
 # The metric types whose records `_compute_row_scores` scores over a group.
 ROW_SCORED_DOMAIN_TYPES = frozenset({"domain_aggregate", "mean", "proportion"})
 
@@ -1925,6 +2006,16 @@ def _row_score_dicts(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _grouping_basis(metric_def: MetricDefinition, rows: GroupedRows) -> dict:
+    """What every stored result of a metric grouped by a variable says about its groups."""
+    if metric_def.grouping_column_id is None or metric_def.grouping_mode == "dataset":
+        return {}
+    basis = {GROUPING_RULE_KEY: GROUPING_RULE_PERSON_AND_SHARED}
+    if rows.left_out is not None:
+        basis[LEFT_OUT_KEY] = rows.left_out
+    return basis
+
+
 def compute_metric(
     db: Session, metric_def: MetricDefinition,
     _sibling_cache: dict | None = None,
@@ -2021,6 +2112,11 @@ def compute_metric(
                 for group_value, rows in group_map.items():
                     pooled.setdefault(group_value, []).extend(rows)
 
+            # Refused (a person would count twice): one result that says so, and no number.
+            held = sum(len(rows) for rows in pooled.values())
+            if column_groups.refused:
+                pooled = {None: []}
+
             # #1330 (D53/D54): the pool holds several answers per record, so
             # every interval below is over RECORDS (`by_record`), never over
             # the answers as if each were a different person.
@@ -2041,6 +2137,9 @@ def compute_metric(
                 # #1313: every variable-group metric, frequency included — a
                 # saved t-test or ANOVA scores its records by the same rule.
                 result_data[RECORD_SCORE_RULE_KEY] = RECORD_SCORE_RULE_OWN_DATASET_ITEMS
+                result_data.update(_grouping_basis(metric_def, column_groups))
+                if column_groups.refused:
+                    result_data["undefined_reason"], total_n = column_groups.refused, held
                 result = ComputedResult(
                     metric_definition_id=metric_def.id,
                     group_value=group_value,
@@ -2066,6 +2165,7 @@ def compute_metric(
             else:
                 continue
 
+            result_data.update(_grouping_basis(metric_def, grouped_rows))
             result = ComputedResult(
                 metric_definition_id=metric_def.id,
                 group_value=group_value,
@@ -2100,6 +2200,57 @@ def compute_metric(
     return created_results
 
 
+@dataclass(frozen=True)
+class GroupsOfAResult:
+    """What a grouped metric's stored results say about its groups, for a response or a file."""
+
+    #: Why no group is there to draw: nobody has an answer, or a person would count twice. The
+    #: stored result then sits in no group, and drawn plainly it reads as an ungrouped chart.
+    unavailable_reason: str | None = None
+    #: `people_grouping.records_left_out`'s shape, the variables named as they are named now.
+    left_out: dict | None = None
+
+
+def grouping_names(db: Session, metric_def: MetricDefinition) -> list[str]:
+    """The variables a metric is grouped by, the first then the second, as they are named NOW
+    (a comparison's `group_column_label` rule). Empty when no variable groups it."""
+    if metric_def.grouping_column_id is None or metric_def.grouping_mode == "dataset":
+        return []
+    # `get` reads the session first, so forty variables by one code ask for its name once.
+    columns = (
+        db.get(DatasetColumn, column_id)
+        for column_id in (metric_def.grouping_column_id, metric_def.grouping_column_id_2)
+        if column_id is not None
+    )
+    return [c.column_name or c.column_text or "" for c in columns if c is not None]
+
+
+def groups_of_a_result(
+    db: Session, metric_def: MetricDefinition, results: list[ComputedResult],
+) -> GroupsOfAResult:
+    """Read from what `compute_metric` stored; computes nothing. Nothing for a metric not grouped
+    by a variable. ⚠️ Pass no results for a viewer they are withheld from: who is unfinished is a
+    colleague's progress (D409)."""
+    if not results or metric_def.grouping_column_id is None or metric_def.grouping_mode == "dataset":
+        return GroupsOfAResult()
+    data = _parse_json(results[0].result_data)
+    data = data if isinstance(data, dict) else {}
+    reason = None
+    if data.get("undefined_reason") == PEOPLE_COUNTED_TWICE:
+        reason = PEOPLE_COUNTED_TWICE
+    elif all(r.group_value is None for r in results):
+        reason = NO_GROUP_VALUES
+    left_out = data.get(LEFT_OUT_KEY)
+    # An imported file's JSON is not this build's: a count that is not one is no count.
+    if isinstance(left_out, dict) and all(
+        isinstance(left_out.get(k), int) for k in ("records", "of", "not_linked", "no_value", "by_code")
+    ):
+        left_out = {**left_out, "variables": grouping_names(db, metric_def)}
+    else:
+        left_out = None
+    return GroupsOfAResult(unavailable_reason=reason, left_out=left_out)
+
+
 def compute_all_for_project(
     db: Session, project_id: int, stale_only: bool = False,
 ) -> dict:
@@ -2110,7 +2261,9 @@ def compute_all_for_project(
     if stale_only:
         query = query.filter(MetricDefinition.stale == True)
 
-    metrics = query.order_by(MetricDefinition.sequence_order).all()
+    # #2081: every measure ever looked at keeps its row; only the ones in use are worth the work.
+    emptied = emptied_metric_ids(db, project_id)
+    metrics = [m for m in query.order_by(MetricDefinition.sequence_order).all() if m.id not in emptied]
 
     computed = 0
     errors: list[dict] = []
@@ -2140,6 +2293,86 @@ def compute_all_for_project(
 _RECORD_SCORE_RULE_STAMP = json.dumps(
     {RECORD_SCORE_RULE_KEY: RECORD_SCORE_RULE_OWN_DATASET_ITEMS},
 )[1:-1]
+
+
+# The same for the grouping rule (row 62's 3c).
+_GROUPING_RULE_STAMP = json.dumps({GROUPING_RULE_KEY: GROUPING_RULE_PERSON_AND_SHARED})[1:-1]
+
+
+def metrics_lacking_grouping_rule(db: Session) -> list[int]:
+    """THE gate of the grouping repair — ONE query, as `metrics_lacking_record_score_rule` below:
+    every current metric grouped by a variable whose stored result an older build wrote."""
+    return sorted(metric_id for (metric_id,) in (
+        db.query(MetricDefinition.id)
+        .join(ComputedResult, ComputedResult.metric_definition_id == MetricDefinition.id)
+        .filter(
+            MetricDefinition.grouping_column_id.isnot(None),
+            or_(MetricDefinition.grouping_mode.is_(None),
+                MetricDefinition.grouping_mode != "dataset"),
+            MetricDefinition.metric_type != "domain_aggregate",   # never split by a variable
+            MetricDefinition.stale == False,  # noqa: E712
+            func.instr(ComputedResult.result_data, _GROUPING_RULE_STAMP) == 0,
+        )
+        .distinct()
+        .all()
+    ))
+
+
+def repair_grouping_rule(db: Session, metric_ids) -> list[int]:
+    """Mark out of date the grouped results this build would group differently; stamp the rest.
+    Returns the metrics marked.
+
+    🔴 **Quick compute serves a stored result whenever it is not stale**, so a chart of two surveys
+    by a shared nominal variable would have gone on drawing the first survey alone. What moves:
+
+    - a variable of the participant table groups records of another dataset: they were in no
+      group, or (a variable group) in the group of their own variable of the same name;
+    - a variable group's datasets are now paired by a nominal variable too.
+
+    Marks only; recomputes nothing (startup must stay a few queries).
+    """
+    ids = sorted({int(i) for i in metric_ids})
+    if not ids:
+        return []
+    from .staleness import _mark_metric_ids_stale
+
+    moved = []
+    cache: dict = {}
+    old_cache: dict = {}
+    for metric in db.query(MetricDefinition).filter(MetricDefinition.id.in_(ids)):
+        over_a_group = metric.input_source_type == "dataset_domain"
+        read = (
+            _apply_decompose_filter(metric, _domain_member_column_ids(db, metric.input_source_id))
+            if over_a_group else [metric.input_source_id]
+        )
+        anchors = [c for c in (metric.grouping_column_id, metric.grouping_column_id_2) if c]
+        datasets_read = {d for (d,) in db.query(DatasetColumn.dataset_id)
+                         .filter(DatasetColumn.id.in_(read))}
+        of_a_person = {d for (d,) in db.query(Dataset.id).join(DatasetColumn)
+                       .filter(DatasetColumn.id.in_(anchors),
+                               Dataset.managed_kind == MANAGED_KIND_PARTICIPANTS)}
+        if of_a_person and datasets_read - of_a_person:
+            moved.append(metric.id)
+        elif over_a_group and any(
+            set(_resolve_grouping_siblings(db, a, read, _cache=cache))
+            != set(_resolve_grouping_siblings(
+                db, a, read, _cache=old_cache, types=frozenset({ColumnType.DEMOGRAPHIC})))
+            for a in anchors
+        ):
+            moved.append(metric.id)
+
+    settled = set(ids) - set(moved)
+    for result in db.query(ComputedResult).filter(ComputedResult.metric_definition_id.in_(settled)):
+        data = _parse_json(result.result_data)
+        if isinstance(data, dict):
+            result.result_data = json.dumps(
+                {**data, GROUPING_RULE_KEY: GROUPING_RULE_PERSON_AND_SHARED})
+        else:
+            moved.append(result.metric_definition_id)   # unreadable: recomputing rewrites it
+    db.flush()
+    _mark_metric_ids_stale(db, moved)
+    db.flush()
+    return sorted(set(moved))
 
 
 def metrics_lacking_record_score_rule(db: Session) -> list[int]:
@@ -2315,7 +2548,7 @@ def create_scale_score_metric(
 
     **Locked field values** (see foot-gun and §2 item 43):
     - `origin="human"` — NOT `"auto"`. Setting `"auto"` would subject the metric
-      to `services/metric_cleanup.py` auto-deletion after 7 days AND exclude it
+      to `services/metric_cleanup.py`'s weekly clean-up AND exclude it
       from R exports at `routers/export_r.py:1912`.
     - `origin_context="crosswalk_auto"` — UI filter key for AnalysisView's
       `(auto)` label + "Scale scores" collapsible group (§2 item 43).

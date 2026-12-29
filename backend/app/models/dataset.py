@@ -67,6 +67,16 @@ CATEGORICAL_GROUPING_TYPES = frozenset({
     ColumnType.DEMOGRAPHIC,
 })
 
+# SHARED_GROUPING_TYPES — the types a variable GROUP's chart pairs across datasets: a *School*
+# in each of two surveys groups both surveys' records (`metrics._resolve_grouping_siblings`).
+# The charts' *Group by* pairs them from `GET …/analysis-columns`' `demographics`, which holds these
+# and no others, and the two read this one set: the server paired DEMOGRAPHIC alone while the menu
+# had offered NOMINAL since #371, so the second survey's records were dropped without a word.
+SHARED_GROUPING_TYPES = frozenset({
+    ColumnType.DEMOGRAPHIC,
+    ColumnType.NOMINAL,
+})
+
 # PARTICIPANT_PROFILE_TYPES — the types a linked participant's profile panel SHOWS
 # (#353): every non-text type a researcher has not opted out of. OPEN_TEXT (verbatim
 # comments) and SKIP (ignored at import) would clutter the panel, and IDENTIFIER is the
@@ -262,6 +272,21 @@ class Dataset(Base):
     # 🔴 NEVER ON THE WIRE: it names which colleagues rated, which blind mode must
     # not tell (#964). `routers/dataset.py::_dataset_to_response` does not carry it.
     managed_rater_ids = Column(Text, nullable=True)
+
+    # Row 62 — the CODE columns' own two records (`services/code_variables.py`).
+    #
+    # `managed_settings` (D405, D406): what they were asked for — whose coding they state
+    # and which open-text questions count as a person's material. A JSON object holding ids,
+    # remapped by a project file; NULL until someone chooses code variables. Read only
+    # through `code_variables.parse_settings`.
+    #
+    # `managed_coder_ids` (D409): whose CODINGS and whose "fully coded" marks the cells hold,
+    # `managed_rater_ids`' twin and under all of its rules: written by the refresh, NULL = no
+    # record (the live rule answers), never imported. 🔴 NEVER ON THE WIRE. Both are needed:
+    # in a project with codings and no ratings the raters' record is `[]`, which withholds
+    # nothing (measured, 2026-12-15).
+    managed_settings = Column(Text, nullable=True)
+    managed_coder_ids = Column(Text, nullable=True)
 
     # Track J · J3-2-0: stable cross-instance identity for merge matching
     uuid = Column(String(36), unique=True, index=True, nullable=True, default=lambda: str(uuid4()))

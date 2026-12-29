@@ -11,7 +11,14 @@ from sqlalchemy.orm import Session
 from ..models.dataset import DatasetColumn, DatasetValue, Dataset
 from ..models.analysis_domain import AnalysisDomain
 from ..models.row_score import RowScore
+from .comparison_basis import list_correction_note
 from .grouping import load_grouping_values
+from .multiplicity import (
+    CORRECTION_NONE,
+    DEFAULT_LIST_CORRECTION,
+    LIST_CORRECTIONS,
+    adjust_p_values,
+)
 from .scale_scores import scale_score_metrics
 from .undefined_stats import (
     INSUFFICIENT_N,
@@ -223,6 +230,26 @@ def _load_grouping_values(
 
 # ── Correlation matrix ───────────────────────────────────────────────────────
 
+#: Why a pair has no correlation, for the CSV: the screen's own sentences
+#: (`lib/stat-format.ts::REASON_TEXT`) in ASCII, since a CSV's encoding is guessed.
+UNDEFINED_PAIR_CSV_TEXT = {
+    INSUFFICIENT_N: "Too few values to compute this, after missing data was excluded.",
+    NO_VARIANCE: "Every value here is identical, so this cannot be computed.",
+    SCORES_NOT_COMPUTED: "This variable group's scale score has not been computed yet, so "
+                         "there is nothing to correlate.",
+}
+
+
+def correlation_method_note(correction: str, family_size: int) -> str | None:
+    """The CSV's sentence about its p-values, or None when no pair was tested. The
+    screen's is `lib/list-correction.ts::listMethodNote`."""
+    note = list_correction_note(correction, family_size, "pair", "pairs")
+    if note is None:
+        return None
+    if family_size > 1 and correction != CORRECTION_NONE:
+        return f"{note}; the table below shows r and the adjusted p."
+    return f"{note}."
+
 
 def compute_correlation_matrix(
     db: Session,
@@ -230,13 +257,25 @@ def compute_correlation_matrix(
     column_ids: list[int],
     domain_ids: list[int],
     correlation_type: str,
-    bonferroni: bool,
+    correction: str = DEFAULT_LIST_CORRECTION,
 ) -> dict:
     """Compute a full correlation matrix for selected columns or domains.
 
     Uses numpy for Pearson, scipy for Spearman. Handles pairwise deletion.
+
+    🔴 **The matrix is a SET of tests, one per pair, so it is corrected as one (#1859,
+    D413/D415).** `p` is the pair's own test and never moves; `p_adjusted` is what a star
+    reads. The family is the pairs that were TESTED: one sharing fewer than three records,
+    or holding a variable that does not vary, is not in it (Bonferroni multiplied by every
+    pair until 2026-12-16). ⚠️ The correction takes the UNROUNDED p, and only then is each
+    rounded for the wire.
     """
     import numpy as np
+
+    if correction not in LIST_CORRECTIONS:
+        raise ValueError(f"a correlation matrix cannot be corrected with {correction!r}")
+    nothing = {"labels": [], "full_labels": [], "matrix": [],
+               "correction": correction, "family_size": 0}
 
     # Load data vectors. ⚠️ `unscored` is EMPTY on the column path by construction:
     # a dataset column's values are the researcher's data, present or not, and
@@ -247,24 +286,24 @@ def compute_correlation_matrix(
     elif domain_ids:
         values, var_info, unscored = _load_domain_vectors(db, domain_ids, project_id)
     else:
-        return {"labels": [], "full_labels": [], "matrix": [], "adjusted_alpha": None, "num_comparisons": 0}
+        return nothing
 
     if len(var_info) < 2:
-        return {"labels": [], "full_labels": [], "matrix": [], "adjusted_alpha": None, "num_comparisons": 0}
+        return nothing
 
     var_ids = [v[0] for v in var_info]
     labels = [v[1] for v in var_info]
     full_labels = [v[2] for v in var_info]
     k = len(var_ids)
-    num_comparisons = k * (k - 1) // 2
 
     # Build pairwise correlation matrix
     matrix = [[None] * k for _ in range(k)]
+    tested: list[tuple[dict, float]] = []  # each tested pair's cell and its UNROUNDED p
 
     for i in range(k):
         # Diagonal
         n_diag = len(values.get(var_ids[i], {}))
-        matrix[i][i] = {"r": 1.0, "p": 0.0, "n": n_diag}
+        matrix[i][i] = {"r": 1.0, "p": 0.0, "p_adjusted": None, "n": n_diag}
 
         for j in range(i + 1, k):
             vi = values.get(var_ids[i], {})
@@ -295,7 +334,8 @@ def compute_correlation_matrix(
                     if var_ids[i] in unscored or var_ids[j] in unscored
                     else INSUFFICIENT_N
                 )
-                cell = {"r": None, "p": None, "n": n, "undefined_reason": reason}
+                cell = {"r": None, "p": None, "p_adjusted": None, "n": n,
+                        "undefined_reason": reason}
                 matrix[i][j] = cell
                 matrix[j][i] = cell
                 continue
@@ -325,31 +365,26 @@ def compute_correlation_matrix(
                 # everyone answered identically, a flag that is all-1 after a
                 # subgroup filter). Widened from isnan to isfinite: ±inf is the
                 # same non-answer and would 500 under allow_nan=False.
-                cell = {"r": None, "p": None, "n": n, "undefined_reason": NO_VARIANCE}
+                cell = {"r": None, "p": None, "p_adjusted": None, "n": n,
+                        "undefined_reason": NO_VARIANCE}
                 matrix[i][j] = cell
                 matrix[j][i] = cell
                 continue
 
-            r_val = round(float(r_val), 4)
-            p_val = round(float(p_val), 6)
-
-            if bonferroni:
-                p_val = min(p_val * num_comparisons, 1.0)
-
-            cell = {"r": r_val, "p": p_val, "n": n}
+            cell = {"r": round(float(r_val), 4), "p": round(float(p_val), 6), "n": n}
+            tested.append((cell, float(p_val)))
             matrix[i][j] = cell
             matrix[j][i] = cell
 
-    adjusted_alpha = None
-    if bonferroni and num_comparisons > 0:
-        adjusted_alpha = round(0.05 / num_comparisons, 6)
+    for (cell, _), adjusted in zip(tested, adjust_p_values([p for _, p in tested], correction)):
+        cell["p_adjusted"] = round(adjusted, 6)
 
     return {
         "labels": labels,
         "full_labels": full_labels,
         "matrix": matrix,
-        "adjusted_alpha": adjusted_alpha,
-        "num_comparisons": num_comparisons,
+        "correction": correction,
+        "family_size": len(tested),
         "stale_domain_ids": (
             stale_score_domain_ids(db, var_ids, project_id) if not column_ids else []
         ),

@@ -1,11 +1,13 @@
 import { useState, useMemo, useCallback, useRef, useEffect, memo } from 'react'
-import { useParams, Link, useNavigate, useSearchParams } from 'react-router'
+import { useParams, Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { GripVertical, Undo2, Redo2, MessageSquareText, RefreshCw, Plus, Table2 } from 'lucide-react'
+import { cellChanged, cellOf, whatWasEntered, type CellBefore } from '@/lib/cell-not-saved'
 import { columnDisplayLabel, truncatedColumnLabel } from '@/lib/dataset-column-label'
 import { listStatus } from '@/lib/list-status'
 import AddVariableMenu from '@/components/AddVariableMenu'
+import CodeVariablesDialog from '@/components/code-variables/CodeVariablesDialog'
 import DatasetPager from '@/components/DatasetPager'
 import PickRuleToDeriveDialog from '@/components/PickRuleToDeriveDialog'
 import DeriveVariableDialog from '@/components/DeriveVariableDialog'
@@ -14,7 +16,14 @@ import { useDeriveVariable } from '@/hooks/useDeriveVariable'
 import { variableViewPath } from '@/lib/dataset-routes'
 import { countLabel } from '@/lib/format'
 import './dataset-view.css'
-import { findRecordCell, revealRecordCell } from '@/lib/dataset-record-focus'
+import { findRecordCell, offsetForRecordNumber, revealRecordCell } from '@/lib/dataset-record-focus'
+import { EVERY_RECORD, putRecordView, recordViewKey, type FilterOf } from '@/lib/record-view'
+import { useRecordList } from '@/hooks/useRecordList'
+import { isTextEntry } from '@/hooks/useListKeyboardNav'
+import FilterPanel from '@/components/dataset-grid/FilterPanel'
+import ListNote from '@/components/dataset-grid/ListNote'
+import RecordFind, { type RecordFindHandle } from '@/components/dataset-grid/RecordFind'
+import { LoadFailedNotice } from '@/components/LoadStatus'
 import { nextGridCoord, rovingStop } from '@/lib/dataset-grid-nav'
 import { invalidateRowSetChanged } from '@/lib/dataset-cache'
 import { useAddRecord } from '@/hooks/useAddRecord'
@@ -63,25 +72,30 @@ import { OutOfDateDot, OUT_OF_DATE_DOT_COLOR } from '@/components/OutOfDateDot'
 import { useDeleteVariable } from '@/hooks/useDeleteVariable'
 import { useRecomputeColumn } from '@/hooks/useRecomputeColumn'
 import { modeDisabledProps, MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
-import { SortableColumnHeader, DataRow } from '@/components/DatasetGridComponents'
+import { FilterMark, SortableColumnHeader, DataRow } from '@/components/DatasetGridComponents'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import LinkByColumnDialog, { LinkByColumnOutcomeNotice, type LinkByColumnOutcome } from '@/components/LinkByColumnDialog'
 import { invalidateAfterParticipantLinkChange } from '@/lib/participant-link-cache'
 import { TYPE_BADGE_CLASSES } from '@/lib/dataset-constants'
 import {
+  MANAGED_SPEC_KIND_FULLY_CODED,
   describeFreshness,
-  refreshToastText,
+  fullyCodedCaption,
   isManagedColumn,
 } from '@/lib/magnitude-rollup-basis'
 import { isManagedDataset, managedDatasetRefusal } from '@/lib/managed-dataset'
 import { useHistory } from '@/hooks/useHistory'
 import { useBlindScope } from '@/hooks/useBlindScope'
+import { useRefreshParticipantTable } from '@/hooks/useRefreshParticipantTable'
 import { variablesInDataset, withheldGroupScoresNotice, withheldRatingColumnsNotice } from '@/lib/blind-rating-columns'
 import { focusedElementOwnsKey, focusIsOnAnotherControl } from '@/lib/keyboard-scope'
 import DatasetTabs from '@/components/DatasetTabs'
 import { DatasetSummary } from '@/components/DatasetSummary'
 
 const EMPTY_DOMAIN_SCORES: import('@/lib/api').DomainScoreColumn[] = []
+
+/** One page of the grid, and how many records its list held; null for the dataset's own order (#1627). */
+type GridPage = DatasetDataResponse & { listed: number | null }
 
 // ── Memoized grid body (avoids re-rendering rows when dialog state changes) ──
 
@@ -112,8 +126,8 @@ const DataGridBody = memo(function DataGridBody({
   handleCellSelect: (rowId: number, columnId: number) => void
   editingCell: { rowId: number; columnId: number } | null
   handleStartEdit: (rowId: number, columnId: number) => void
-  handleCellSave: (answerId: number, value: string | null) => void
-  handleCellCancel: () => void
+  handleCellSave: (answerId: number, value: string | null, goingTo?: Element | null) => void
+  handleCellCancel: (goingTo?: Element | null) => void
   handleTabNav: (rowId: number, columnId: number, direction: 'next' | 'prev') => void
   handleEnterNav: (rowId: number, columnId: number) => void
   handleDeleteRow: (rowId: number, recordLabel: string) => void
@@ -171,6 +185,7 @@ const DataGridHead = memo(function DataGridHead({
   handleToggleParticipantVisibility,
   handleLinkByColumn,
   handlePopoverOpenChange, setActiveField, goNextColumn, goPrevColumn,
+  sortedBy, sortedDown, handleOrder, filteredBy, handleFilter, isAnyEditorOpen, keepView,
 }: {
   columns: DatasetColumn[]
   columnDerivedData: Map<number, { activeDef: import('@/lib/api').RecodeDefinitionSummary | null; domainPills: Array<{ domain_id: number; name: string; color: string | null }> | undefined }>
@@ -196,6 +211,15 @@ const DataGridHead = memo(function DataGridHead({
   setActiveField: (field: EditorField) => void
   goNextColumn: (field: EditorField) => void
   goPrevColumn: (field: EditorField) => void
+  /** #1627 — the order of the records ON SCREEN; null is the dataset's own. */
+  sortedBy: number | null
+  sortedDown: boolean
+  handleOrder: (columnId: number, order: 'ascending' | 'descending' | 'original') => void
+  /** The columns the records ON SCREEN are filtered by. */
+  filteredBy: ReadonlySet<FilterOf>
+  handleFilter: (columnId: number, from: HTMLElement | null) => void
+  isAnyEditorOpen: () => boolean
+  keepView: string
 }) {
   return (
     <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
@@ -230,6 +254,12 @@ const DataGridHead = memo(function DataGridHead({
             onPrevColumn={goPrevColumn}
             columnIndex={colIdx}
             columnCount={columns.length}
+            order={sortedBy === null ? 'original' : sortedBy !== q.id ? '' : sortedDown ? 'descending' : 'ascending'}
+            onOrder={handleOrder}
+            filtered={filteredBy.has(q.id)}
+            onFilter={handleFilter}
+            isAnyEditorOpen={isAnyEditorOpen}
+            keepView={keepView}
           />
         )
       })}
@@ -239,8 +269,19 @@ const DataGridHead = memo(function DataGridHead({
 
 // ── Main component ───────────────────────────────────────────────────────────
 
+/**
+ * #2114, #2115 — another dataset is a NEW page. The route keeps this component mounted when the top
+ * bar's *Datasets* menu goes from one dataset straight to another, so what the grid holds came along:
+ * page 3 of the first (the second, shorter, read "No records yet"), its column widths (saved over the
+ * second's own), and its undo list. The key throws all of it away at once, so state added later is
+ * covered; what the address carries (`?row=`) is read by the new page.
+ */
 export default function DatasetView() {
   const { projectId, datasetId } = useParams<{ projectId: string; datasetId: string }>()
+  return <DatasetDataView key={`${projectId}:${datasetId}`} projectId={projectId} datasetId={datasetId} />
+}
+
+function DatasetDataView({ projectId, datasetId }: { projectId: string | undefined; datasetId: string | undefined }) {
   const pid = parseInt(projectId || '0')
   // #1906 — `parseInt` read `/datasets/12abc` as dataset 12 and opened it. An
   // address that names none is 0 to the queries below (each gated on `!!iid`).
@@ -255,7 +296,8 @@ export default function DatasetView() {
   // gives the row two roles and two tab targets.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { setBreadcrumbLabel } = useProjectLayout()
+  const { setBreadcrumbLabel, project } = useProjectLayout()
+  const [codeVariablesOpen, setCodeVariablesOpen] = useState(false)
 
   /**
    * #800: the grid reads ONE PAGE. The endpoint used to return every row —
@@ -266,7 +308,15 @@ export default function DatasetView() {
    * the optimistic patches below (which map over `old.rows`) act on the page
    * actually on screen — which is the page the user just edited.
    */
-  const [pageOffset, setPageOffset] = useState(0)
+  // #1627 — the records on screen are the list's: all of them in the dataset's own order, or the ones
+  // sorted and searched for, 200 at a time by id. The offset counts along THAT list.
+  const list = useRecordList({
+    projectId: pid, datasetId: iid, coderScope, enabled: !!pid && !!iid && scopeReady,
+  })
+  const { held, pageOffset, setPageOffset, openInOriginalOrder, pageRowIds } = list
+  const foundWords = held?.view.find ?? ''
+  /** Some records may be left out: the list on screen was searched or filtered, not only sorted. */
+  const narrowed = foundWords !== '' || (held?.view.filters.length ?? 0) > 0
   /**
    * ⚠️ **`setQueryData` / `getQueryData` are EXACT-match; `invalidateQueries` /
    * `cancelQueries` are PREFIX-match.** Adding the offset to the query key means
@@ -276,21 +326,30 @@ export default function DatasetView() {
    * fetch. All of them take this key.
    */
   const dataPageKey = useMemo(
-    // #1608 — the scope rides the key (the patches below write this exact key).
-    () => ['dataset-data', pid, iid, pageOffset, coderScope ?? 'every-coder'] as const,
-    [pid, iid, pageOffset, coderScope],
+    // #1608 — the scope rides the key (the patches below write this exact key). #1627 — and so do
+    // the ids asked for and the words marked: a page IS its records, so one that has left the list,
+    // or a new one at its end, is another page.
+    () => ['dataset-data', pid, iid, pageOffset, pageRowIds, foundWords, coderScope ?? 'every-coder'] as const,
+    [pid, iid, pageOffset, pageRowIds, foundWords, coderScope],
   )
 
+  const listed = held?.rowIds?.length ?? null
   const dataQuery = useQuery({
     // Spelled out, not `dataPageKey`: #1337's population guard reads a key's root from
     // its literal. The two must stay equal — `blind-scope-doors-1530.test.ts` pins both.
-    queryKey: ['dataset-data', pid, iid, pageOffset, coderScope ?? 'every-coder'],
-    queryFn: () => datasetsApi.getData(pid, iid, { offset: pageOffset }, coderScope),
-    placeholderData: (prev: DatasetDataResponse | undefined) => prev,
-    enabled: !!pid && !!iid && scopeReady,
+    queryKey: ['dataset-data', pid, iid, pageOffset, pageRowIds, foundWords, coderScope ?? 'every-coder'],
+    queryFn: () => datasetsApi.getData(pid, iid, { offset: pageOffset, rowIds: pageRowIds, find: foundWords }, coderScope)
+      // How long the list was that this page is of: the page before stays on screen while the next one
+      // loads, and what is said of it must be its own.
+      .then((page): GridPage => ({ ...page, listed })),
+    placeholderData: (prev: GridPage | undefined) => prev,
+    // Not before the first list is there: an address that asks for a sort opens on it.
+    enabled: !!pid && !!iid && scopeReady && held !== null,
   })
   const withheldNotice = withheldRatingColumnsNotice(dataQuery.data?.withheld_rating_columns ?? 0)
-  const { data, isLoading, error, isFetching } = dataQuery
+  const { data, error, isFetching, isPlaceholderData } = dataQuery
+  // Nothing on screen yet, and no failure to say: the list is being made, or its first page read.
+  const isLoading = data === undefined && !error && !list.failed
   /**
    * #963 Tier 2 — the nav strip's *"Variables N"* badge, which both dataset
    * views render. `DatasetTabs` documented `variableCount` as *"omitted while
@@ -321,6 +380,7 @@ export default function DatasetView() {
    * user was reading.
    */
   const [searchParams, setSearchParams] = useSearchParams()
+  const { search } = useLocation()
   const focusRowId = searchParams.get('row')
   const focusColumnId = searchParams.get('column')
   /**
@@ -385,6 +445,16 @@ export default function DatasetView() {
   })
   const domainScoreCols = domainScoresData?.domain_scores ?? EMPTY_DOMAIN_SCORES
   const withheldGroupsNotice = withheldGroupScoresNotice(domainScoresData?.withheld_rating_variables ?? 0)
+
+  // Row 62 — how many of the table's people are fully coded. The grid holds one page, so the
+  // count is the column's own.
+  const fullyCoded = data?.columns.find(c => c.managed_spec?.kind === MANAGED_SPEC_KIND_FULLY_CODED)
+  const { data: fullyCodedAnswers } = useQuery({
+    queryKey: ['column-frequencies', pid, iid, fullyCoded?.id, coderScope ?? 'every-coder'],
+    queryFn: () => recodeApi.getFrequencies(pid, iid, fullyCoded!.id, coderScope),
+    enabled: fullyCoded != null && scopeReady,
+  })
+  const codedCaption = fullyCodedCaption(fullyCoded, fullyCodedAnswers, data?.total_rows ?? 0)
 
   // Pre-compute domain membership by column ID and equivalence group ID.
   // Phase 4.6: include `domain_id` so ambient pills can navigate into the
@@ -583,6 +653,9 @@ export default function DatasetView() {
   // which is a real improvement and not the whole gap; the gap is filed.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // 🔴 #1627 — a key typed in a field is the field's: with a cell selected, Enter in the find box
+      // (and in *Go to #*) opened that cell's editor, and Ctrl+Z took back a renamed variable.
+      if (e.defaultPrevented || isTextEntry(document.activeElement)) return
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'z') {
         if (canUndo) { e.preventDefault(); historyUndo() }
       }
@@ -654,7 +727,8 @@ export default function DatasetView() {
    * a row react-virtuoso had never rendered.
    */
   useEffect(() => {
-    if (focusRowId == null) return
+    // The link is spent, so the same one can be followed again (as #1801's doors).
+    if (focusRowId == null) { handledFocusRef.current = null; return }
     const key = `${focusRowId}:${focusColumnId ?? ''}`
     // 🔴 RUN-ONCE GUARD, and it is load-bearing — found by driving, not by any
     // test. Stripping the params below CHANGES `focusRowId`, which re-runs this
@@ -671,7 +745,8 @@ export default function DatasetView() {
     // Strip once claimed, so a failed resolve cannot leave a param that retries
     // forever and the Back button lands on a page rather than on a re-jump.
     setSearchParams(prev => {
-      const next = new URLSearchParams(prev)
+      // D442 (#1627) — a record opened from elsewhere is shown among all of them, in their own order.
+      const next = putRecordView(new URLSearchParams(prev), EVERY_RECORD)
       next.delete('row')
       next.delete('column')
       return next
@@ -684,7 +759,7 @@ export default function DatasetView() {
         // that distinction is the whole bug above.
         if (!aliveRef.current) return
         const col = Number.isFinite(columnId as number) ? columnId : null
-        setPageOffset(pos.offset)
+        openInOriginalOrder(pos.offset)
         if (col != null) setSelectedCell({ rowId, columnId: col })
         pendingRevealRef.current = { rowId, columnId: col }
         setRevealRequest(n => n + 1)
@@ -695,18 +770,109 @@ export default function DatasetView() {
         // grid silently parked on page 1 as though nothing had been asked.
         toast.error('That record is no longer in this dataset.')
       })
-  }, [focusRowId, focusColumnId, pid, iid, setSearchParams])
+  }, [focusRowId, focusColumnId, pid, iid, setSearchParams, openInOriginalOrder])
 
   useEffect(() => {
     const pending = pendingRevealRef.current
-    if (!pending || !data || !tableRef.current) return
+    // ⚠️ Not on the page before (#1627): a sorted grid may show the record already, where it is about
+    // to leave it.
+    if (!pending || !data || isPlaceholderData || !tableRef.current) return
     const cleanup = revealRecordCell(tableRef.current, pending.rowId, pending.columnId)
     // Not found means the requested page has not rendered yet — keep the ref
     // armed so the next `data` change retries, rather than dropping the jump.
     if (!cleanup) return
     pendingRevealRef.current = null
     return cleanup
-  }, [data, revealRequest])
+  }, [data, isPlaceholderData, revealRequest])
+
+  // ── The list and what happens to it (#1627) ────────────────────────────
+
+  const { drop: dropRecords, sortBy, filterBy, dropVariables, recordChanged, variableChanged } = list
+  // A page asked for by id comes back shorter when a record has gone since the list was made (deleted
+  // in another window, an import undone): it leaves the list, and the page fills up.
+  useEffect(() => {
+    if (!data || isPlaceholderData || !pageRowIds) return
+    const here = new Set(data.rows.map(r => r.id))
+    const gone = pageRowIds.split(',').map(Number).filter(id => !here.has(id))
+    if (gone.length > 0) dropRecords(gone)
+  }, [data, isPlaceholderData, pageRowIds, dropRecords])
+
+  // The last page of the dataset's own order can empty under the researcher in the same way.
+  useEffect(() => {
+    if (!data || isPlaceholderData || pageRowIds !== null) return
+    if (data.rows.length === 0 && data.total_rows > 0 && pageOffset > 0) {
+      setPageOffset(offsetForRecordNumber(data.total_rows, DATASET_PAGE_SIZE, data.total_rows) ?? 0)
+    }
+  }, [data, isPlaceholderData, pageRowIds, pageOffset, setPageOffset])
+
+  const sortedBy = held?.view.sort ?? null
+  const filteredBy = useMemo(() => new Set(held?.view.filters.map(filter => filter.of)), [held])
+  /** The variables that decided which records are on screen: a change to one of them is offered an *Update*. */
+  const decides = useCallback((columnId: number) => columnId === sortedBy || filteredBy.has(columnId), [sortedBy, filteredBy])
+
+  // A variable the grid is sorted or filtered by was deleted: that part goes with it, and the page says
+  // so. 🔴 A filter goes too when its variable's TYPE changes, wherever that was done (a type decides what
+  // a filter offers); a sort stays, and offers *Update* (D441). Only of an answer that has settled: the
+  // columns of a kept page may be older than the variable.
+  const { asked } = list
+  useEffect(() => {
+    if (!data || isPlaceholderData || isFetching) return
+    const typeOf = new Map(data.columns.map(c => [c.id, c.column_type]))
+    const used = [asked.sort, ...asked.filters.map(filter => filter.of)].filter(of => typeof of === 'number')
+    const gone = used.filter(id => !typeOf.has(id))
+    if (gone.length > 0) dropVariables(gone)
+    for (const { of, type } of asked.filters) {
+      if (of === 'participant' || type === '' || !typeOf.has(of) || typeOf.get(of) === type) continue
+      filterBy(of, type, () => [])
+      const column = data.columns.find(c => c.id === of)!
+      toast.info(`The type of “${truncatedColumnLabel(column, 40)}” changed, so its filter was removed.`, { id: `filter-retyped-${of}` })
+    }
+  }, [data, isPlaceholderData, isFetching, asked, dropVariables, filterBy])
+
+  // Another list opens at its top; the same one, made again, stays where the researcher was.
+  const shownList = held ? recordViewKey(held.view) : null
+  useEffect(() => {
+    if (!pendingRevealRef.current) tableRef.current?.parentElement?.scrollTo?.({ top: 0 })
+  }, [shownList])
+
+  const handleOrder = useCallback((columnId: number, order: 'ascending' | 'descending' | 'original') => {
+    if (order === 'original') sortBy(null)
+    else sortBy(columnId, order === 'descending')
+  }, [sortBy])
+
+  /** The filter's panel: the section that is open, and the heading's arrow it was opened from. */
+  const [filterPanel, setFilterPanel] = useState<{ open: boolean; shown: FilterOf | null; from: HTMLElement | null }>(
+    { open: false, shown: null, from: null },
+  )
+  const handleFilter = useCallback((columnId: number, from: HTMLElement | null) => {
+    setFilterPanel({ open: true, shown: columnId, from })
+  }, [])
+  const handleFilterShown = useCallback((shown: FilterOf | null) => setFilterPanel(before => ({ ...before, shown })), [])
+  /** From the button it opens at the section last open, or at the last filter made. */
+  const handleFilterPanel = (open: boolean) => setFilterPanel(before => {
+    if (!open) return { ...before, open }
+    const { filters } = list.asked
+    const kept = filters.some(filter => filter.of === before.shown)
+    return { open, shown: kept ? before.shown : filters[filters.length - 1]?.of ?? null, from: null }
+  })
+
+  const findRef = useRef<RecordFindHandle>(null)
+  /** *Update* goes as the new list arrives; the keyboard goes to that list. */
+  const updatedRef = useRef(false)
+  const { remake, making } = list
+  const handleUpdateList = useCallback(() => { updatedRef.current = true; remake() }, [remake])
+  useEffect(() => {
+    if (!updatedRef.current || making || isPlaceholderData) return
+    updatedRef.current = false
+    if (document.activeElement === document.body) {
+      tableRef.current?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus()
+    }
+  }, [making, isPlaceholderData, data])
+
+  // Read when a heading's editor closes: Tab opens the next one's before the last has gone.
+  const editorOpenRef = useRef(false)
+  useEffect(() => { editorOpenRef.current = activeColumnId !== null }, [activeColumnId])
+  const isAnyEditorOpen = useCallback(() => editorOpenRef.current, [])
 
   const handleColumnResizeStart = useCallback((columnId: number) => {
     const startWidth = columnWidthsRef.current[columnId] || DEFAULT_COL_WIDTH
@@ -766,8 +932,9 @@ export default function DatasetView() {
     recodeApi.bulkTypeUpdate(pid, iid, [columnId], newType).then(() => {
       queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, iid] })
       queryClient.invalidateQueries({ queryKey: ['dataset-columns', pid, iid] })
+      if (decides(columnId)) variableChanged()
     }).catch((err: unknown) => toast.error(extractApiError(err, 'Failed to change column type')))
-  }, [pid, iid, queryClient])
+  }, [pid, iid, queryClient, decides, variableChanged])
 
   // The demographic-subtype edit moved to the Variables view (design note E).
 
@@ -886,22 +1053,37 @@ export default function DatasetView() {
           : 'Failed to link participant',
       ))
     },
+    onSuccess: (_answer, { rowId }) => { recordChanged(rowId) },
     // #1054: the shared set — it refreshes this grid (every `dataset…` key) and
     // the participant reads, the record picker and the counts a link moves.
     onSettled: () => { void invalidateAfterParticipantLinkChange(queryClient, pid) },
   })
 
+  // ⚠️ On `mutate`, which is stable, never on the mutation, a new object at every render: every row takes
+  // this, so each render of the page drew all 200 again, several times for one sort (#1627).
+  const { mutate: linkRecord } = linkMutation
   const handleLink = useCallback((rowId: number, participantId: number | null, participantName: string | null) => {
-    linkMutation.mutate({ rowId, participantId, participantName })
-  }, [linkMutation])
+    linkRecord({ rowId, participantId, participantName })
+  }, [linkRecord])
+
+  /** The newest change sent for each cell, and the message about it if it failed (#2225). A newer change
+   *  takes that message away, or *Try again* would put the older words back over it. 🔴 Each failure
+   *  raises a message of its own, never one id to a cell: sonner removes by id a frame or 200 ms after
+   *  it is told to, and took the NEXT failure's message with it. */
+  const newestChange = useRef(new Map<number, { change: unknown; cell: CellBefore | null; message?: string | number }>())
 
   // Answer update mutation with optimistic update
   const answerMutation = useMutation({
     mutationFn: ({ answerId, valueText }: { answerId: number; valueText: string | null }) =>
       datasetsApi.updateValue(pid, iid, answerId, { value_text: valueText }),
-    onMutate: async ({ answerId, valueText }) => {
+    onMutate: async (change) => {
+      const { answerId, valueText } = change
       await queryClient.cancelQueries({ queryKey: ['dataset-data', pid, iid] })
       const previous = queryClient.getQueryData<DatasetDataResponse>(dataPageKey)
+      const before = newestChange.current.get(answerId)
+      const cell = cellOf(previous, answerId) ?? before?.cell ?? null  // *Try again* from another page of records
+      if (before?.message !== undefined) toast.dismiss(before.message)
+      newestChange.current.set(answerId, { change, cell })
       queryClient.setQueryData<DatasetDataResponse>(dataPageKey, (old) => {
         if (!old) return old
         return {
@@ -918,10 +1100,26 @@ export default function DatasetView() {
           })),
         }
       })
-      return { previous }
+      return { key: dataPageKey, previous, cell }
     },
-    onError: (_err, _vars, context) => {
-      if (context?.previous) queryClient.setQueryData(dataPageKey, context.previous)
+    // #1627 (D441) — the record stays where it is in the list, and the count beside it says that it changed.
+    onSuccess: (_answer, _change, { cell }) => {
+      if (cell) recordChanged(cell.row.id)
+    },
+    // 🔴 #2225 — this handler replaces the app's own message, and said nothing: the typed words were
+    // gone. It stays until it is answered, since the words are nowhere else. Never put them back in
+    // an open editor instead: Enter has opened the next cell, and the two would fight for the keyboard.
+    onError: (err, change, context) => {
+      // Under the key it was taken from: `dataPageKey` is by now the page of records on screen.
+      if (context?.previous) queryClient.setQueryData(context.key, context.previous)
+      const newest = newestChange.current.get(change.answerId)
+      if (newest?.change !== change) return  // newer words were sent
+      newest.message = toast.error(saveFailureMessage(err), {
+        description: whatWasEntered(newest.cell, change.valueText),
+        action: { label: 'Try again', onClick: () => saveAnswer(change) },
+        closeButton: true,
+        duration: Infinity,
+      })
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, iid] })
@@ -946,12 +1144,21 @@ export default function DatasetView() {
     setEditingCell(next)
   }, [])
 
-  const handleCellSave = useCallback((answerId: number, value: string | null) => {
-    answerMutation.mutate({ answerId, valueText: value })
-    setEditingCell(null)
-  }, [answerMutation])
+  /** What took the keyboard as the editor closed; null when a key of the editor's closed it (#2266). */
+  const goingToRef = useRef<Element | null>(null)
 
-  const handleCellCancel = useCallback(() => {
+  const { mutate: saveAnswer } = answerMutation  // stable, as `linkRecord` above
+  // 🔴 A cell left as it was is not sent (#2225). The editor saves on the way out, so *Try again* pressed
+  // over the open cell sent the old value beside the new one, and either could arrive last.
+  const handleCellSave = useCallback((answerId: number, value: string | null, goingTo: Element | null = null) => {
+    const cell = cellOf(queryClient.getQueryData<DatasetDataResponse>(dataPageKey), answerId)
+    if (cellChanged(cell, value)) saveAnswer({ answerId, valueText: value })
+    goingToRef.current = goingTo
+    setEditingCell(null)
+  }, [saveAnswer, queryClient, dataPageKey])
+
+  const handleCellCancel = useCallback((goingTo: Element | null = null) => {
+    goingToRef.current = goingTo
     setEditingCell(null)
   }, [])
 
@@ -1070,12 +1277,19 @@ export default function DatasetView() {
    * ⚠️ Keyed on the TRANSITION, not on `editingCell == null`: the latter is true
    * on every render of an idle grid, and refocusing then would fight the
    * researcher for focus every time anything else re-rendered the page.
+   *
+   * 🔴 **Never when another control took the keyboard (#2266).** The editor also closes on its way out, and
+   * the focus given back then was taken from the find box as it was clicked: what was typed next was lost.
+   * ⚠️ `document.activeElement` cannot say so, being `<body>` until the click's blur is over, so the editor
+   * says where the keyboard went. ⚠️ A click on the empty page goes to `<main>`, which takes focus itself:
+   * something that HOLDS the grid is the page around it, not another control.
    */
   const wasEditingRef = useRef<{ rowId: number; columnId: number } | null>(null)
   useEffect(() => {
     const was = wasEditingRef.current
     wasEditingRef.current = editingCell
-    if (was && !editingCell) focusCell(was)
+    const goingTo = goingToRef.current
+    if (was && !editingCell && (!goingTo || goingTo.contains(tableRef.current))) focusCell(was)
   }, [editingCell, focusCell])
 
   // Create column mutation
@@ -1085,25 +1299,9 @@ export default function DatasetView() {
   // researcher is already looking at.
   const deleteVariable = useDeleteVariable(pid, iid)
 
-  const refreshParticipantsMut = useMutation({
-    mutationFn: () => datasetsApi.refreshParticipantsDataset(pid),
-    onSuccess: (report) => {
-      // Row 45's Decision 4 obliges the rollup to SAY what it excluded, and a
-      // disclosure that reaches no surface discharges nothing — so the counts
-      // ride the toast rather than being dropped on the floor.
-      // ⚠️ PREFIX-match, so this covers every page offset in the key (#800).
-      queryClient.invalidateQueries({ queryKey: ['dataset-data', pid, iid] })
-      queryClient.invalidateQueries({ queryKey: ['dataset-columns', pid, iid] })
-      queryClient.invalidateQueries({ queryKey: ['datasets', pid] })
-      queryClient.invalidateQueries({ queryKey: ['project-columns', pid] })
-      // #1675 D360: while withholding (or before blind mode settles — fail closed) the
-      // every-coder counts are not said; only that the refresh ran.
-      toast.success(refreshToastText(report, coderScope !== undefined || !scopeReady))
-    },
-    onError: (err: Error) => toast.error(
-      extractApiError(err, 'Could not refresh the participant table'),
-    ),
-  })
+  // #2036 — one mutation with the line beside an out-of-date analysis result: the same scope,
+  // the same toast, and every result that reads the table refreshed (`dataset-cache.ts`).
+  const refreshParticipantsMut = useRefreshParticipantTable(pid, variableChanged)
 
   // #1174 — shared with the Variables view, and it refreshes the saved
   // statistics' out-of-date markers the recompute raises.
@@ -1159,14 +1357,17 @@ export default function DatasetView() {
    * `row_position()` helper.
    */
   const { addRecord, isAdding } = useAddRecord(pid, iid, (created) => {
-    setPageOffset(created.offset)
+    // In a sorted, searched or filtered list it goes at the END of the list, not to its own place (D442).
+    if (held?.rowIds) list.add(created.row_id)
+    else setPageOffset(created.offset)
     pendingRevealRef.current = { rowId: created.row_id, columnId: null }
     setRevealRequest(n => n + 1)
   })
 
   const deleteResponseMutation = useMutation({
     mutationFn: (rowId: number) => datasetsApi.deleteRow(pid, iid, rowId),
-    onSuccess: () => {
+    onSuccess: (_answer, rowId) => {
+      dropRecords([rowId])
       // Row 47 — the SHARED row-set helper. This invalidated `dataset-data`
       // alone, so after deleting a record the Datasets list kept its old
       // "Records" count and the Text Coding picker kept its old `N/M responded`
@@ -1232,9 +1433,17 @@ export default function DatasetView() {
    * TOLD the new range while the old rows were still displayed.
    */
   const shownOffset = data?.offset ?? pageOffset
-  const pageStart = totalRows === 0 ? 0 : shownOffset + 1
-  const pageEnd = Math.min(shownOffset + rows.length, totalRows)
-  const hasPaging = totalRows > pageSize
+  // #1627 — the pager, the positions and the empty line count the LIST: how many records it holds, and
+  // while another page loads, how many the one on screen was of.
+  const inList = isPlaceholderData ? data?.listed ?? null : listed
+  const shownRows = inList ?? totalRows
+  const pageStart = shownRows === 0 ? 0 : shownOffset + 1
+  const pageEnd = Math.min(shownOffset + rows.length, shownRows)
+  const hasPaging = shownRows > pageSize
+  /** A sort alone shows every record; one made before somebody else added or removed some does not. */
+  const outOfStep = !narrowed && listed !== null && !isPlaceholderData && listed !== totalRows
+  const listChanged = { records: list.changed.records, variable: list.changed.variable || outOfStep }
+  const everyRecordShown = inList === null || (!narrowed && inList === totalRows)
 
   // ── Pre-compute per-column derived data for stable references ──────────
   const columnDerivedData = useMemo(() => {
@@ -1301,12 +1510,12 @@ export default function DatasetView() {
       // a second one used to race the first into the database. The server now
       // refuses it (409); this spares the request and says why.
       if (refreshParticipantsMut.isPending) {
-        toast.info('The participant scores are already being refreshed.')
+        toast.info('The participant table is already being refreshed.')
         return
       }
       refreshParticipantsMut.mutate()
-    } else recomputeMut.mutate(q.id)
-  }, [recomputeMut, refreshParticipantsMut])
+    } else recomputeMut.mutate(q.id, { onSuccess: () => { if (decides(q.id) || foundWords) variableChanged() } })
+  }, [recomputeMut, refreshParticipantsMut, decides, foundWords, variableChanged])
 
   const handlePopoverOpenChange = useCallback((columnId: number, open: boolean) => {
     if (open) openColumnEditor(columnId)
@@ -1328,9 +1537,20 @@ export default function DatasetView() {
     return <div className="p-8 text-center text-mm-text-muted">Loading dataset data...</div>
   }
 
-  if (isNotFoundAnswer(error)) {
+  // The list's own request can be the one to find that there is no such dataset: a sort that is not in
+  // it was dropped by then (`useRecordList`).
+  if (isNotFoundAnswer(error) || (!data && isNotFoundAnswer(list.load.error))) {
     return <NotFoundState kind="dataset" reason="missing" projectId={pid} />
   }
+
+  /** The list could not be made. The way out is beside *Retry*: every record, as they are. */
+  const listFailed = list.failed && (
+    <div className="p-8 max-w-xl mx-auto flex flex-col gap-3 items-start">
+      <LoadFailedNotice title="The records could not be sorted, searched or filtered." load={list.load} size="panel" />
+      <Button variant="ghost" size="sm" onClick={list.showEveryRecord}>Show every record</Button>
+    </div>
+  )
+  if (!data && listFailed) return listFailed
 
   if (error || !data || !dataset) {
     /**
@@ -1389,7 +1609,14 @@ export default function DatasetView() {
               hand-rolled it: the caption below got it right, this one read
               "1 records". Row 47 made a one-record table the routine state, so
               it is the first thing a researcher sees after adding their first. */}
-          <DatasetSummary source={dataset.source} records={totalRows} />
+          {/* #1627 — *8 of 120 records* while the grid does not show them all. #2237: not once a question
+              has failed, when *8* is the count of the question before it. */}
+          <DatasetSummary source={dataset.source} records={totalRows} shown={everyRecordShown || list.failed ? undefined : shownRows} />
+          <ListNote
+            making={list.making}
+            changed={listChanged}
+            onUpdate={handleUpdateList}
+          />
           {/* 🔴 Row 45 (i) — THE HONEST HALF OF THE FRESHNESS PAIR. The table
               states WHEN it was computed, always, and never that it is up to
               date: MEASURED, eight input classes move a rating score and no
@@ -1428,7 +1655,7 @@ export default function DatasetView() {
                 className="h-6 px-2 text-xs"
                 onClick={() => refreshParticipantsMut.mutate()}
                 disabled={refreshParticipantsMut.isPending}
-                aria-label="Refresh the participant scores from the current coding"
+                aria-label="Refresh the participant table from the current coding"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${refreshParticipantsMut.isPending ? 'animate-spin' : ''}`}
@@ -1469,6 +1696,28 @@ export default function DatasetView() {
             </Button>
           </>
         )}
+        <RecordFind
+          ref={findRef}
+          find={list.asked.find}
+          onFind={list.setFind}
+          active={foundWords !== ''}
+          filters={list.asked.filters.length}
+          open={filterPanel.open}
+          onOpenChange={handleFilterPanel}
+          openedFrom={filterPanel.from}
+        >
+          <FilterPanel
+            projectId={pid}
+            datasetId={iid}
+            coderScope={coderScope}
+            columns={columns}
+            filters={list.asked.filters}
+            shown={filterPanel.shown}
+            onShown={handleFilterShown}
+            onFilter={filterBy}
+            onClear={list.clearFilters}
+          />
+        </RecordFind>
         {/* ── Decision F: the two axes of a table, in one control ──────────
             This row was six buttons across FOUR unrelated axes with no
             separators: two created a variable, one added records, one went to
@@ -1489,6 +1738,7 @@ export default function DatasetView() {
           onAddVariable={() => createVariable.open('manual')}
           onAddComputed={() => createVariable.open('computed')}
           onAddRecoded={() => createVariable.open('recoded')}
+          onCodeVariables={isManagedDataset(dataset) ? () => setCodeVariablesOpen(true) : null}
           onAppendRecords={() => navigate(`/projects/${pid}/datasets/${iid}/append`)}
           appendRefusal={managedDatasetRefusal(dataset, 'append')}
           onAddRecord={addRecord}
@@ -1536,9 +1786,11 @@ export default function DatasetView() {
             <Link
               to={`/projects/${pid}/datasets/text-coding?columns=${openTextColumnIds.join(',')}`}
               aria-label="Code text"
+              title="Code text"
             >
-              <MessageSquareText className="w-4 h-4 mr-1" aria-hidden="true" />
-              Code Text
+              {/* #1627 (D443) — its icon alone below `lg`: that is the room the find button takes. */}
+              <MessageSquareText className="w-4 h-4 lg:mr-1" aria-hidden="true" />
+              <span className="sr-only lg:not-sr-only">Code Text</span>
             </Link>
           </Button>
         ) : (
@@ -1555,8 +1807,8 @@ export default function DatasetView() {
               onActivate: () => {},
             })}
           >
-            <MessageSquareText className="w-4 h-4 mr-1" aria-hidden="true" />
-            Code Text
+            <MessageSquareText className="w-4 h-4 lg:mr-1" aria-hidden="true" />
+            <span className="sr-only lg:not-sr-only">Code Text</span>
           </Button>
         )}
       </div>
@@ -1594,7 +1846,7 @@ export default function DatasetView() {
 
             ⚠️ The pager needs no guard: it already gates on
             `hasPaging = totalRows > pageSize`. */}
-        {columns.length === 0 && totalRows === 0 ? (
+        {listFailed || (columns.length === 0 && totalRows === 0 ? (
           <div className="rounded-lg border border-mm-surface-border bg-mm-surface p-12 text-center">
             <Table2 className="w-8 h-8 mx-auto mb-4 text-mm-text-faint" aria-hidden="true" />
             <h2 className="text-lg font-semibold text-mm-text mb-2">This table is empty</h2>
@@ -1638,7 +1890,7 @@ export default function DatasetView() {
               // and each row's place in it, as `VariablePropertiesGrid` and
               // `ReconciliationGrid` count it. Only when there IS more than one
               // page — a reader counts a set the DOM holds by itself (#758/#772).
-              aria-rowcount={hasPaging ? totalRows + 1 : undefined}
+              aria-rowcount={hasPaging ? shownRows + 1 : undefined}
             >
               {/* HTML requires `<caption>` to be the table's FIRST child — it
                   sat after `<colgroup>`, the only one of the app's caption
@@ -1675,7 +1927,7 @@ export default function DatasetView() {
                     className="px-3 py-2 text-left text-xs font-semibold text-mm-text-secondary sticky left-[96px] top-0 z-30 bg-mm-bg border-r"
                     title="Linked participant"
                   >
-                    Participant
+                    Participant{filteredBy.has('participant') && <>{' '}<FilterMark /></>}
                   </th>
                   <DataGridHead
                     columns={columns}
@@ -1702,6 +1954,13 @@ export default function DatasetView() {
                     setActiveField={setActiveField}
                     goNextColumn={goNextColumn}
                     goPrevColumn={goPrevColumn}
+                    sortedBy={sortedBy}
+                    sortedDown={held?.view.descending ?? false}
+                    handleOrder={handleOrder}
+                    filteredBy={filteredBy}
+                    handleFilter={handleFilter}
+                    isAnyEditorOpen={isAnyEditorOpen}
+                    keepView={search}
                   />
                   {domainScoreCols.map(ds => (
                     <th
@@ -1734,7 +1993,33 @@ export default function DatasetView() {
               {/* An empty table still shows its headers — the researcher needs
                   to see the variables they have made. A second `<tbody>` is
                   valid HTML and keeps `DataGridBody` a pure row renderer. */}
-              {rows.length === 0 && (
+              {/* #1627 — a search or a filter that found nothing is not an empty dataset, and says so only of
+                  an answer that arrived. On the left and sticky: the middle of a wide table is off screen. */}
+              {rows.length === 0 && narrowed && !isPlaceholderData && (
+                <tbody>
+                  <tr>
+                    <td colSpan={2 + columns.length + domainScoreCols.length} className="px-3 py-10 text-sm text-mm-text-muted">
+                      <span className="sticky left-3 inline-block">
+                        {foundWords === '' ? 'No records pass the filter.'
+                          : filteredBy.size === 0 ? `No records match “${foundWords}”.`
+                            : `No records pass the filter and match “${foundWords}”.`}{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (foundWords !== '') list.setFind('')
+                            if (filteredBy.size > 0) list.clearFilters()
+                            findRef.current?.focus()
+                          }}
+                          className="rounded text-mm-blue-text underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {filteredBy.size === 0 ? 'Clear the search' : foundWords === '' ? 'Clear the filter' : 'Clear both'}
+                        </button>
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              )}
+              {totalRows === 0 && !narrowed && (
                 <tbody>
                   <tr>
                     <td
@@ -1773,6 +2058,7 @@ export default function DatasetView() {
               />
             </table>
           </div>
+          {codedCaption && <p className="px-1 pt-2 text-xs text-muted-foreground">{codedCaption}</p>}
           {withheldNotice && (
             <p className="px-1 pt-2 text-xs text-muted-foreground" data-testid="withheld-rating-columns">
               {withheldNotice}
@@ -1791,7 +2077,7 @@ export default function DatasetView() {
               shownOffset={shownOffset}
               pageStart={pageStart}
               pageEnd={pageEnd}
-              totalRows={totalRows}
+              totalRows={shownRows}
               pageSize={pageSize}
               isFetching={isFetching}
               onPageOffsetChange={setPageOffset}
@@ -1810,7 +2096,7 @@ export default function DatasetView() {
             )}
           </DragOverlay>
           </DndContext>
-        )}
+        ))}
       </div>
 
       {/* Status bar */}
@@ -1869,6 +2155,13 @@ export default function DatasetView() {
         </DialogContent>
       </Dialog>
 
+      {isManagedDataset(dataset) && (
+        <CodeVariablesDialog
+          open={codeVariablesOpen} onOpenChange={setCodeVariablesOpen} projectId={pid}
+          observationCount={project?.observation_count}
+        />
+      )}
+
       {/* Decision B Stage 3 — the third kind of new variable. Two dialogs in
           sequence: pick the variable + rule, then the shared derive confirm.
           ⚠️ `onCreated` is deliberately NOT wired here: the new column appears
@@ -1877,7 +2170,7 @@ export default function DatasetView() {
       <PickRuleToDeriveDialog
         open={createVariable.isRecodedPickerOpen}
         columns={columns}
-        variablesHref={variableViewPath(pid, iid)}
+        variablesHref={variableViewPath(pid, iid, null, search)}
         onOpenChange={(o) => { if (!o) createVariable.close() }}
         onPick={(columnId, definition) => {
           createVariable.close()

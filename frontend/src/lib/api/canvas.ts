@@ -274,7 +274,8 @@ export const canvasApi = {
     canvasId: number,
     chartPngs?: Map<number, string>,
     // #1899 — `caption`: a line Word prints under the chart's image as well as its table.
-    chartTables?: Map<number, { headers: string[]; rows: string[][]; note?: string; caption?: string }>,
+    // Row 62 (3c-2) — `message`: why there is no chart, printed in place of the table.
+    chartTables?: Map<number, { headers: string[]; rows: string[][]; note?: string; caption?: string; message?: string }>,
     filename = 'canvas',
     displayTables?: Map<string, DocxDisplayTable>,
   ) => {
@@ -285,7 +286,7 @@ export const canvasApi = {
         chart_images[String(mid)] = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
       }
     }
-    const chart_tables: Record<string, { headers: string[]; rows: string[][]; note?: string; caption?: string }> = {}
+    const chart_tables: Record<string, { headers: string[]; rows: string[][]; note?: string; caption?: string; message?: string }> = {}
     if (chartTables) {
       for (const [mid, table] of chartTables) chart_tables[String(mid)] = table
     }

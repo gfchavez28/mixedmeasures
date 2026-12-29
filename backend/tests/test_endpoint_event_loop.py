@@ -37,22 +37,27 @@ import pathlib
 
 import pytest
 
+from app.routers.audit_trail import get_audit_trail_page, list_audit_trail_people
 from app.routers.auth import archive_coder, unarchive_coder
 from app.routers.backup import backup_create
 from app.routers.code_analysis import (
     code_cooccurrence, code_frequencies, comment_columns, demographic_comparison,
     demographic_comparison_csv, source_frequencies, source_frequencies_csv,
 )
+from app.routers.code_variables import (
+    get_code_variables, preview_code_variables, set_code_variables,
+)
 from app.routers.excerpts import list_quoted_excerpts
 from app.routers.export import export_code_cooccurrence_csv
 from app.routers.codes import list_categories, list_codes
 from app.routers.conversations import list_conversations
 from app.routers.participants import (
-    delete_participant, get_withdrawal_report, list_participants, withdraw_participant,
+    delete_participant, get_participant_code_counts, get_participant_codes,
+    get_withdrawal_report, list_participants, withdraw_participant,
 )
 from app.routers.dataset import (
-    append_import, create_participants_dataset, get_linkable_rows, import_dataset,
-    link_by_column, preview_link_by_column, refresh_participants_dataset,
+    append_import, create_participants_dataset, get_linkable_rows, get_record_filter, get_record_list,
+    import_dataset, link_by_column, preview_link_by_column, refresh_participants_dataset,
     update_manual_column,
 )
 from app.routers.export_excel import export_datasets_excel, export_study_excel
@@ -119,6 +124,12 @@ MUST_BE_SYNC = [
     # every coded target, on BES 843,408 of them. Measured over HTTP against a scratch
     # copy, /health polled every 200 ms: async, worst concurrent /health = the whole
     # call; as def, [in brackets]. Before #1021 each call took HOURS on the loop.
+    (get_code_variables, "6.6s at the service on 225,000 people, 18.4s on 30 open-text "
+                         "questions before its second read went (2026-12-15)"),
+    (preview_code_variables, "5.0s at the service on the same people, once per run of ticks in "
+                             "the setup window (2026-12-15)"),
+    (set_code_variables, "it runs the refresh below: 85.8s at the service writing ten codes "
+                         "on 225,000 people (2026-12-15)"),
     (refresh_participants_dataset, "19.3s frozen for a 19.4s refresh [0.14s]"),
     (create_participants_dataset, "19.9s frozen — it refreshes on EVERY call, idempotent [0.14s]"),
     # #1025, 2026-09-25 — the two request doors that take a whole-install backup, and
@@ -197,6 +208,10 @@ MUST_BE_SYNC = [
     # canvas. Reads the copies once since D362.
     (get_withdrawal_report, "heavy canvas, plaintext: 4.49s (3.98-5.78) on the loop as async, "
                             "two canvas parses; 0.30s light — asked on every panel open"),
+    # Row 63 (2026-12-22) — the participant page, in-process on a migrated PLAINTEXT copy of the
+    # D12 kit (600,300 turns, 225,000 people, 3.6M codings).
+    (get_participant_code_counts, "9.3-9.6s on D12: the comparison's gather over everybody"),
+    (get_participant_codes, "0.015s on D12, 0.2s the first time; the page asks the two together"),
     # #1463 D62 — TopRail reads the summary on EVERY project page. Measured by the
     # 2026-11-02e review on the D12 corpus (1.2M turns, nine coders), encrypted, over
     # HTTP: async, the whole call is the freeze; as def, [/health in brackets]. Its
@@ -239,6 +254,16 @@ MUST_BE_SYNC = [
     # old read walked the install) and 4,957 refused.
     (list_quoted_excerpts, "0.54s for 964 quotes, 1.70s for 4,957, 6.68s for 20,045, 19.9s for "
                            "60,000 (the whole project) — D12 copy, at the call (#1539 review)"),
+    # ROADMAP row 65 (2026-12-23c) — over HTTP on an ENCRYPTED scratch log of 1,000,000 entries,
+    # 8,000 of them merges. A filter that finds little walks the project's whole log.
+    (get_audit_trail_page, "0.2-0.35s a page, 0.7-1.2s for a filter that finds little"),
+    (list_audit_trail_people, "0.6s, one read of every entry"),
+    # #1627 (2026-12-24) — the Data grid's list, at the service on the scale copy's 75,699 GSS
+    # records: every one read, by one variable or searched in all 41.
+    (get_record_list, "encrypted: 1.1s sorted, 1.0s for a word in most records, 2.1-2.5s for one "
+                      "in none; plaintext 0.5s, 0.6s, 1.8s; filtered 0.8s, two filters and a sort 0.95s"),
+    # …and what a filter offers for one variable: the same records, one variable's answers counted.
+    (get_record_filter, "encrypted: 0.56s for a variable of 75,699 records; plaintext 0.15s"),
 ]
 
 # 🔴 NOT here, deliberately: `routers/projects.py::delete_project` (#1035) stays

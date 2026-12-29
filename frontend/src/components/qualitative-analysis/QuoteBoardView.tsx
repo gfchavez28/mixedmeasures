@@ -10,8 +10,10 @@ import {
   useSensor,
   useSensors,
   closestCorners,
+  type Announcements,
   type DragEndEvent,
   type DragStartEvent,
+  type UniqueIdentifier,
 } from '@dnd-kit/core'
 import {
   SortableContext,
@@ -389,8 +391,11 @@ const SortableCard = memo(function SortableCard({
     filter: isCardFocused ? undefined : 'saturate(0.3)',
   }
 
+  // 🔴 #2269 — none of dnd-kit's `attributes` here: they are a drag HANDLE's, and go to the handle below.
+  // On this wrapper their `aria-disabled` (true in every sort but *Custom*) told a reader that every
+  // control in the card was unavailable, and their Tab stop and "press the space bar" did nothing.
   return (
-    <div ref={setNodeRef} style={style} {...attributes}>
+    <div ref={setNodeRef} style={style}>
       <QuoteCard
         excerpt={excerpt}
         projectId={projectId}
@@ -410,6 +415,7 @@ const SortableCard = memo(function SortableCard({
         isDraggable={isDraggable}
         viewerId={viewerId}
         dragHandleRef={setActivatorNodeRef}
+        dragHandleAttributes={attributes}
         dragHandleListeners={listeners}
         isDragging={isDragging}
       />
@@ -580,15 +586,42 @@ export default function QuoteBoardView({
 
   // ── DnD handlers ───────────────────────────────────────────────────
 
-  const handleDragStart = useCallback((event: DragStartEvent) => {
-    const id = event.active.id as number
-    setActiveDragId(id)
-    preDragOrderRef.current = { ...customOrders }
-    const excerpt = filtered.find(e => e.excerpt_id === id)
-    if (excerpt) {
-      setSrAnnouncement(`Picked up quote: "${excerpt.text.slice(0, 40)}${excerpt.text.length > 40 ? '...' : ''}"`)
+  /**
+   * What a drag says, all of it in the live region dnd-kit mounts for the purpose (#2269). Its own words
+   * name bare ids (*"Draggable item 7 was moved over droppable area 6"*), and the board said its own
+   * beside them. It matters now that a keyboard can start a drag: this is all that steers one.
+   */
+  const movedRef = useRef(false)
+  const dragAnnouncements = useMemo<Announcements>(() => {
+    const quotes = sections.flatMap(s => s.items)
+    const position = (id: UniqueIdentifier) =>
+      `position ${quotes.findIndex(e => e.excerpt_id === id) + 1} of ${quotes.length}`
+    const words = (id: UniqueIdentifier) => {
+      const text = quotes.find(e => e.excerpt_id === id)?.text ?? ''
+      return `"${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"`
     }
-  }, [filtered, customOrders, setSrAnnouncement])
+    return {
+      onDragStart: ({ active }) => {
+        movedRef.current = false
+        return `Picked up quote, ${position(active.id)}: ${words(active.id)}`
+      },
+      onDragOver: ({ active, over }) => {
+        // A quote just picked up lies over its own place, and saying so would talk over the line above.
+        if (!over || (over.id === active.id && !movedRef.current)) return undefined
+        movedRef.current = true
+        return `Over ${position(over.id)}`
+      },
+      onDragEnd: ({ active, over }) => over && over.id !== active.id
+        ? `Moved quote to ${position(over.id)}: ${words(active.id)}`
+        : 'Quote left where it was',
+      onDragCancel: () => 'Reorder cancelled',
+    }
+  }, [sections])
+
+  const handleDragStart = useCallback((event: DragStartEvent) => {
+    setActiveDragId(event.active.id as number)
+    preDragOrderRef.current = { ...customOrders }
+  }, [customOrders])
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     setActiveDragId(null)
@@ -640,18 +673,12 @@ export default function QuoteBoardView({
         onClick: () => saveConfigMutation.mutate(previousOrders),
       } : undefined,
     })
-
-    const movedExcerpt = filtered.find(e => e.excerpt_id === active.id)
-    setSrAnnouncement(
-      `Moved quote to position ${newIndex + 1} of ${targetSection.items.length}${movedExcerpt ? `: "${movedExcerpt.text.slice(0, 30)}..."` : ''}`
-    )
-  }, [sections, customOrders, saveConfigMutation, filtered, setSrAnnouncement])
+  }, [sections, customOrders, saveConfigMutation])
 
   const handleDragCancel = useCallback(() => {
     setActiveDragId(null)
     preDragOrderRef.current = null
-    setSrAnnouncement('Reorder cancelled')
-  }, [setSrAnnouncement])
+  }, [])
 
   // Reset custom order for current groupBy
   const handleResetOrder = useCallback(() => {
@@ -904,6 +931,7 @@ export default function QuoteBoardView({
       {/* Sections with DnD */}
       <DndContext
         sensors={dndSensors}
+        accessibility={{ announcements: dragAnnouncements }}
         collisionDetection={closestCorners}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}

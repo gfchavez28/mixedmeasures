@@ -52,6 +52,7 @@ export const PROJECT_PAGE_TITLES: readonly { path: string; title: string }[] = [
   { path: 'coding-import', title: 'Import codings' },
   { path: 'participants', title: 'Participants' },
   { path: 'memos-notes', title: 'Memos & Notes' },
+  { path: 'audit-trail', title: 'Audit Trail' },
 ]
 
 /**

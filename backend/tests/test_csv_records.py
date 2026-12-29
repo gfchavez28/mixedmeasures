@@ -303,7 +303,7 @@ class TestThroughTheEndpoints:
         from app.routers.dataset import preview_dataset
 
         resp = _run(preview_dataset(
-            project_id=983, file=_upload(MALFORMED), encoding="utf-8",
+            project_id=983, file=_upload(MALFORMED),
             sheet_name=None, column_indices=None, user=_user(project), db=project,
         ))
         assert resp.overlong_records.count == 1
@@ -313,7 +313,7 @@ class TestThroughTheEndpoints:
         from app.routers.dataset import import_dataset, preview_dataset
 
         resp = _run(preview_dataset(
-            project_id=983, file=_upload(MALFORMED), encoding="utf-8",
+            project_id=983, file=_upload(MALFORMED),
             sheet_name=None, column_indices="[0, 2]", user=_user(project), db=project,
         ))
         assert resp.overlong_records.count == 1
@@ -327,7 +327,7 @@ class TestThroughTheEndpoints:
         }
         result = _run(import_dataset(
             project_id=983, file=_upload(MALFORMED), import_config=json.dumps(config),
-            encoding="utf-8", user=_user(project), db=project,
+            user=_user(project), db=project,
         ))
         example = result.overlong_records.examples[0]
         assert result.overlong_records.count == 1
@@ -364,7 +364,7 @@ class TestTheAppendReadsTheSameWay:
 
         text = MALFORMED + "\n\nP4,late,6\n"
         preview = _run(append_preview(
-            project_id=983, dataset_id=dataset.id, file=_upload(text), encoding="utf-8",
+            project_id=983, dataset_id=dataset.id, file=_upload(text),
             sheet_name=None, user=_user(project), db=project,
         ))
         assert preview.total_rows == 4                    # the blank lines are not records
@@ -372,7 +372,7 @@ class TestTheAppendReadsTheSameWay:
 
         result = _run(append_import(
             project_id=983, dataset_id=dataset.id, file=_upload(text),
-            import_config=_mapping(project, dataset), encoding="utf-8",
+            import_config=_mapping(project, dataset),
             user=_user(project), db=project,
         ))
         assert result.rows_created == 4
@@ -386,7 +386,7 @@ class TestTheAppendReadsTheSameWay:
         with pytest.raises(HTTPException) as exc:
             _run(append_preview(
                 project_id=983, dataset_id=dataset.id, file=_upload("pid,comment\n\n\n"),
-                encoding="utf-8", sheet_name=None, user=_user(project), db=project,
+                sheet_name=None, user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
         assert exc.value.detail == "This file has no data rows."
@@ -448,7 +448,7 @@ class TestEveryDoorSaysTheSentence:
 
         with pytest.raises(HTTPException) as exc:
             _run(preview_dataset(
-                project_id=983, file=_upload(LONG_QUOTE), encoding="utf-8",
+                project_id=983, file=_upload(LONG_QUOTE),
                 sheet_name=None, column_indices=selection, user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
@@ -467,7 +467,7 @@ class TestEveryDoorSaysTheSentence:
         with pytest.raises(HTTPException) as exc:
             _run(import_dataset(
                 project_id=983, file=_upload(MAC), import_config=json.dumps(config),
-                encoding="utf-8", user=_user(project), db=project,
+                user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
         assert "old Mac line endings" in exc.value.detail
@@ -485,7 +485,7 @@ class TestEveryDoorSaysTheSentence:
         with pytest.raises(HTTPException) as exc:
             _run(import_dataset(
                 project_id=983, file=_upload(LONG_QUOTE), import_config=json.dumps(config),
-                encoding="utf-8", user=_user(project), db=project,
+                user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
         assert exc.value.detail.startswith("Line 3 holds a value longer")
@@ -495,7 +495,7 @@ class TestEveryDoorSaysTheSentence:
 
         with pytest.raises(HTTPException) as exc:
             _run(describe_dataset_columns(
-                project_id=983, file=_upload(MAC), encoding="utf-8", sheet_name=None,
+                project_id=983, file=_upload(MAC), sheet_name=None,
                 user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
@@ -507,7 +507,7 @@ class TestEveryDoorSaysTheSentence:
         with pytest.raises(HTTPException) as exc:
             _run(append_preview(
                 project_id=983, dataset_id=dataset.id, file=_upload(LONG_QUOTE),
-                encoding="utf-8", sheet_name=None, user=_user(project), db=project,
+                sheet_name=None, user=_user(project), db=project,
             ))
         assert exc.value.status_code == 400
         assert exc.value.detail.startswith("Line 3 holds a value longer")

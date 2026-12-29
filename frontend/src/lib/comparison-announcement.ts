@@ -24,7 +24,9 @@ export type ComparisonTestState =
 export function comparisonTestState(
   data: Pick<GroupComparisonResponse, 'rows'> | null | undefined,
 ): ComparisonTestState | null {
-  const row = data?.rows[0]
+  // The variable that forms the groups is never tested (row 62, 3b): reading it for the whole
+  // comparison said "No test was run" over the tests of every other variable.
+  const row = data?.rows.find(r => r.test_omitted_reason !== 'forms_the_groups') ?? data?.rows[0]
   if (!row) return null
   return row.test
     ? { kind: 'test', testType: row.test.test_type }

@@ -162,6 +162,24 @@ def test_export_docx_says_a_refused_table_was_too_large(db_session):
     assert "Chart data unavailable" not in body
 
 
+def test_export_docx_says_why_there_is_no_chart(db_session):
+    """Row 62 (3c-2): Markdown and HTML gave the reason and Word said "Chart data unavailable"."""
+    p, canvas = _canvas_with_chart(db_session)
+    why = "None of these records has a value for the grouping variable."
+    tables = _decode_chart_tables({"5": {"message": why}})
+    doc = Document(export_canvas_docx(canvas, p.id, None, tables))
+    assert len(doc.tables) == 0
+    body = [par.text for par in doc.paragraphs]
+    assert why in body and "Chart data unavailable" not in body
+
+
+def test_a_message_the_client_could_not_have_written_is_no_message():
+    assert _decode_chart_tables({str(i): {"message": m} for i, m in enumerate(
+        ["", 3, None, ["x"], "x" * 20_001])}) == {}
+    # A table beside an unusable message is still the table.
+    assert _decode_chart_tables({"5": {"message": 3, "headers": ["A"], "rows": [["1"]]}})[5].rows == [["1"]]
+
+
 # ── #1406 D5: the router's table guard ───────────────────────────────────────
 
 

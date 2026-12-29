@@ -172,8 +172,8 @@ export const NO_PARTICIPANT_MATCHES_VALUES = 'No participant has all of these va
 export function withheldRatingFiltersNotice(count: number): string | null {
   if (!count) return null
   return count === 1
-    ? '1 variable worked out from participant scores is hidden while blind.'
-    : `${count} variables worked out from participant scores are hidden while blind.`
+    ? '1 variable worked out from coding is hidden while blind.'
+    : `${count} variables worked out from coding are hidden while blind.`
 }
 
 /** D125 — the analysis area's notice (and the reason every blocked door names). */

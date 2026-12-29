@@ -53,8 +53,8 @@ const SAVED = {
 }
 const COMPARISON = { ...SAVED, tab: 'relationships', rel_view: 'comparisons', comparison_chart_mode: 'table', group_by: 'Score group' }
 const BAR = { ...SAVED, tab: 'descriptives', chart_type: 'bar', group_by: 'Score group' }
-const REFUSAL = '“Score group” cannot form groups while blind: it comes from participant scores, '
-  + "which combine every coder's ratings, so its groups would show your colleagues' judgements."
+const REFUSAL = '“Score group” cannot form groups while blind: it is worked out from coding that '
+  + "includes your colleagues', so its groups would show their judgements."
 
 function mount(content: Record<string, unknown>) {
   const onFigure = vi.fn<(f: FigureFingerprint | null) => void>()

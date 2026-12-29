@@ -121,7 +121,7 @@ const CI_DESCRIPTORS = {
   newcombe_hybrid_score: {
     qualifier: '(unadjusted)',
     caveat:
-      'Newcombe’s interval for the difference between the two groups’ shares of participants who used the code. It is not adjusted for the number of codes compared, so across many codes some intervals will leave out zero by chance alone.',
+      'Newcombe’s interval for the difference between the two groups’ shares of participants the code was applied to. It is not adjusted for the number of codes compared, so across many codes some intervals will leave out zero by chance alone.',
   },
   // The joint display (D168.3) — a survey strand's Cohen's d between two groups. An
   // effect size's own interval, approximate, and the display tests nothing (D172).

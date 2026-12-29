@@ -40,6 +40,7 @@ const CodebookView = lazy(() => import('./pages/CodebookView'))
 const RatingSweep = lazy(() => import('./pages/RatingSweep'))
 const CodingImport = lazy(() => import('./pages/CodingImport'))
 const MergeProject = lazy(() => import('./pages/MergeProject'))
+const AuditTrailPage = lazy(() => import('./pages/AuditTrailPage'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   // Local-first: there is no login. AuthProvider auto-authenticates via /status
@@ -151,6 +152,7 @@ function AppRoutes() {
         {/* #1898 — the Quote Board tab, keeping whatever else the old address held. */}
         <Route path="starred" element={<LegacyRedirect to="analysis/qualitative" params={{ tab: 'quoteboard' }} />} />
         <Route path="memos-notes" element={<MemosNotesPage />} />
+        <Route path="audit-trail" element={<AuditTrailPage />} />
       </Route>
 
       {/* Legacy redirects for old bookmarked URLs */}

@@ -38,8 +38,9 @@ afterEach(() => {
   auth.user = null
 })
 
-const fileCoder = (originalId: number, username: string, apps: number, match: null | { id: number; basis: 'identity' | 'name' }) => ({
+const fileCoder = (originalId: number, username: string, apps: number, match: null | { id: number; basis: 'identity' | 'name' }, marks = 0) => ({
   original_id: originalId, username, coder_type: 'human', archived: false, file_app_count: apps,
+  file_mark_count: marks,
   local_match: match && { id: match.id, username, archived: false, local_app_count: 0, basis: match.basis },
   name_in_use: null, match_options: [], machine_provenance: null, create_username: username,
 })
@@ -121,8 +122,22 @@ describe('D2 — "Which of these people is you?" before a coding copy', () => {
     expect(within(group).getByRole('radio', { name: 'Researcher — 2 codings' })).toBeInTheDocument()
     expect(within(group).getByRole('radio', { name: 'Ana — 1 coding' })).toBeInTheDocument()
     expect(within(group).getByRole('radio', { name: 'None of them' })).toBeInTheDocument()
-    expect(group).toHaveAccessibleDescription(/choose yourself: that coding becomes yours, as Researcher\./)
+    expect(group).toHaveAccessibleDescription(/choose yourself: what you did there becomes yours, as Researcher\./)
     expect(screen.queryByText(/will be\s+shown as yours/)).not.toBeInTheDocument()
+  })
+
+  it('🔴 #2017 — a person who coded nothing is listed, with the marks they bring, and can be you', async () => {
+    // A lead who only marked sources fully coded, moving their project to a new computer.
+    auth.user = { id: ME, username: 'Researcher' }
+    api.importProject.mockResolvedValue(done)
+    await open({ file_coders: [fileCoder(1, 'Ana', 4, null), fileCoder(2, 'Lead', 0, null, 13)] })
+    const group = screen.getByRole('group', { name: 'Which of these people is you?' })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Lead — 0 codings · 13 “fully coded” marks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+    await waitFor(() => expect(api.importProject).toHaveBeenCalledWith(expect.anything(), {
+      mode: 'copy_for_coding', targetProjectId: undefined,
+      coderMapping: { '2': { action: 'match', target_user_id: ME } },
+    }))
   })
 
   it('*Import* is aria-disabled, described by a visible sentence, and its handler refuses — never native disabled', async () => {
@@ -185,9 +200,20 @@ describe('D2 — "Which of these people is you?" before a coding copy', () => {
       expect.anything(), { mode: 'copy_for_coding', targetProjectId: undefined }))
   })
 
-  it('is skipped when nobody in the file coded (no gate either)', async () => {
+  it('🔴 #2017 — asks about a person who coded nothing: the copy would make them a person of their own', async () => {
+    // This was "skipped when nobody in the file coded". Since #2017 a file names a person
+    // who only marked, wrote a meta-inference or was a chart's coder, and that person may
+    // be you: unasked, you would arrive as a second person.
     auth.user = { id: ME, username: 'Researcher' }
     await open({ file_coders: [fileCoder(1, 'Researcher', 0, { id: ME, basis: 'name' })] })
+    const group = screen.getByRole('group', { name: 'Which of these people is you?' })
+    expect(within(group).getByRole('radio', { name: 'Researcher — 0 codings' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('is skipped when the file names no person (no gate either)', async () => {
+    auth.user = { id: ME, username: 'Researcher' }
+    await open({ file_coders: [] })
     expect(screen.queryByRole('group')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Import' })).not.toHaveAttribute('aria-disabled')
   })

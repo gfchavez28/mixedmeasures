@@ -83,8 +83,10 @@ export function excerptAttributionLine(
  * be inert in every export, and a clip embed would keep exporting as an empty
  * blockquote with no attribution. Composing into `sourceContext` gets all four
  * exports right for free, and matches the field's existing posture: like
- * `displayText`, it is a preformatted SNAPSHOT taken at insert time, not live
- * data. `observationId` is a real attr because the source LINK must resolve.
+ * `displayText`, it is stored as printed, and the server keeps it true (#2128,
+ * #2133: `services/canvas_quote_sources.py` reads both, so a change to either
+ * format is a change there). `observationId` is a real attr because the source
+ * LINK must resolve.
  */
 export function excerptEmbedAttrs(e: ExcerptResponse): Record<string, unknown> {
   return {

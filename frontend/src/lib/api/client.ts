@@ -98,7 +98,10 @@ function buildUrl(path: string, params?: object): string {
   if (!params) return url
   const sp = new URLSearchParams()
   for (const [key, val] of Object.entries(params)) {
-    if (val !== undefined && val !== null) sp.append(key, String(val))
+    if (val === undefined || val === null) continue
+    // #2023: a list goes as one parameter per item. `String(list)` joined it with commas,
+    // and a name that holds a comma came apart on the other side.
+    for (const item of Array.isArray(val) ? val : [val]) sp.append(key, String(item))
   }
   const qs = sp.toString()
   return qs ? `${url}?${qs}` : url

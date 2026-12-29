@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
+import { Link } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { SELECTED_TINT } from '@/lib/selection'
 import { optionPositionAria } from '@/lib/listbox-aria'
-import { Quote, Paperclip, Check } from 'lucide-react'
+import { Quote, Paperclip, Check, Plus } from 'lucide-react'
 import { type Segment, type SegmentExcerptInfo, type Code, type Coder, type Speaker, segmentsApi, speakersApi } from '@/lib/api'
 import type { ListStatus } from '@/lib/list-status'
+import { keyboardToOpenScale } from '@/lib/rating-strip-focus'
 import { isWholeExcerpt } from '@/lib/excerpt-shape'
 import InlineCodeActions from '@/components/qualitative-analysis/InlineCodeActions'
 import { highlightText } from '@/components/qualitative-analysis/highlight-text'
@@ -48,12 +50,20 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useDialogFromSelectItem } from '@/hooks/useDialogFromSelectItem'
 import { sliceByCodePoints, codePointLength } from '@/lib/text-offsets'
 import { quoteRuns, quoteRunClass, quoteLabel, compareQuotesInPassageOrder } from '@/lib/quote-runs'
 import { mergeSelectedLabel, ROW_MENU } from '@/lib/row-menu-vocabulary'
+import { REJOIN_SAYS, UNMERGE_SAYS } from '@/lib/segment-undo-copy'
+import { aboutPerson, personPagePath } from '@/lib/person-page'
+import { participantName } from '@/lib/participant-naming'
+
+/** The speaker list's last item (#2053). Not a number, so it can never be a speaker's id. */
+const NEW_SPEAKER = '__new__'
 
 // Speaker background colors using mm-* tokens (dark mode aware)
 const SPEAKER_BG_TOKENS = [
@@ -89,6 +99,26 @@ function getSpeakerHoverColor(colorIndex: number, isFacilitator: boolean): strin
   return SPEAKER_HOVER_TOKENS[colorIndex % SPEAKER_HOVER_TOKENS.length]
 }
 
+/**
+ * *About <name>* (row 63, D422): opens the page of the person speaking. A speaker nobody linked, and
+ * a joined turn's, has nobody to open, so the item is absent. A component of its own because it is
+ * mounted only while the menu is open: every row would otherwise search the speakers as it draws.
+ */
+function AboutSpeakerItem({ projectId, speakerId, speakers }: {
+  projectId: number
+  speakerId: number | null
+  speakers: Speaker[] | undefined
+}) {
+  const person = speakers?.find(s => s.id === speakerId)?.participant
+  if (!person) return null
+  return (
+    <ContextMenuItem asChild>
+      <Link to={personPagePath(projectId, person.id)}>
+        <span className="truncate max-w-64">{aboutPerson(participantName(person))}</span>
+      </Link>
+    </ContextMenuItem>
+  )
+}
 
 
 interface SegmentRowProps {
@@ -135,6 +165,8 @@ interface SegmentRowProps {
   onStartEdit?: (segmentId: number, field: 'text' | 'speaker') => void
   onCancelEdit?: () => void
   onSaveEdit?: (segmentId: number, update: { text?: string; speaker_id?: number }) => void
+  /** #2053 — *New speaker…*, the last item of the speaker list. Absent, it is not offered. */
+  onNewSpeaker?: (segmentId: number) => void
   speakers?: Speaker[]
   // Excerpt toggle (quote)
   onToggleQuote?: (segmentId: number) => void
@@ -211,6 +243,7 @@ function SegmentRow({
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
+  onNewSpeaker,
   onToggleQuote,
   onSaveExcerpt,
   onDeleteExcerpt,
@@ -259,6 +292,10 @@ function SegmentRow({
   const [editSpeakerId, setEditSpeakerId] = useState(segment.speaker_id)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const editContainerRef = useRef<HTMLDivElement>(null)
+
+  // #2053 — *New speaker…* is an item of the speaker list, so its dialog opens only once the
+  // list has closed (#1994). Closing it ends the edit, which takes the trigger with it.
+  const newSpeakerFromList = useDialogFromSelectItem(() => onNewSpeaker?.(segment.id))
 
   // Derived: does the current text differ from the original?
   const hasTextChanges = isEditing && editField === 'text' && editText !== segment.text
@@ -569,6 +606,10 @@ function SegmentRow({
                   <Select
                     value={String(editSpeakerId || '')}
                     onValueChange={(value) => {
+                      if (value === NEW_SPEAKER) {
+                        newSpeakerFromList.request()
+                        return
+                      }
                       const newSpeakerId = parseInt(value)
                       setEditSpeakerId(newSpeakerId)
                       onSaveEdit?.(segment.id, { speaker_id: newSpeakerId })
@@ -579,6 +620,8 @@ function SegmentRow({
                     }}
                   >
                     <SelectTrigger
+                      ref={newSpeakerFromList.triggerRef}
+                      aria-label="Speaker"
                       className="h-7 text-xs w-full"
                       onKeyDown={(e) => {
                         e.stopPropagation()
@@ -593,7 +636,7 @@ function SegmentRow({
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent onCloseAutoFocus={newSpeakerFromList.onCloseAutoFocus}>
                       {speakers.map((speaker) => (
                         <SelectItem key={speaker.id} value={String(speaker.id)}>
                           <span className={cn(
@@ -603,6 +646,17 @@ function SegmentRow({
                           </span>
                         </SelectItem>
                       ))}
+                      {onNewSpeaker && (
+                        <>
+                          {speakers.length > 0 && <SelectSeparator />}
+                          <SelectItem value={NEW_SPEAKER} className="font-medium">
+                            <span className="flex items-center gap-1">
+                              <Plus className="w-3 h-3" />
+                              New speaker…
+                            </span>
+                          </SelectItem>
+                        </>
+                      )}
                     </SelectContent>
                   </Select>
                 ) : (
@@ -783,7 +837,7 @@ function SegmentRow({
             </div>
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent onCloseAutoFocus={keyboardToOpenScale}>
           {/* ── Primary coding actions ── */}
           {onContextCodeApply && (
             <ContextMenuSub>
@@ -934,6 +988,9 @@ function SegmentRow({
           )}
           <ContextMenuSeparator />
           {/* ── Speaker ── */}
+          {projectId && !segment.is_facilitator && (
+            <AboutSpeakerItem projectId={projectId} speakerId={segment.speaker_id} speakers={speakers} />
+          )}
           <ContextMenuItem
             onClick={() => updateSpeakerMutation.mutate(!segment.is_facilitator)}
           >
@@ -1013,18 +1070,8 @@ function SegmentRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Unmerge Segment</AlertDialogTitle>
             <AlertDialogDescription className="space-y-2">
-              <p>This will restore the original segments from before the merge.</p>
-              {segment.applied_codes.length > 0 && (
-                <p className="font-medium text-amber-600">
-                  Warning: This segment has {new Set(segment.applied_codes).size} code(s) applied.
-                  Any codes, notes, or memos added to this merged segment will be lost.
-                </p>
-              )}
-              {segment.applied_codes.length === 0 && (
-                <p className="text-mm-text-muted">
-                  Any notes or memos added to the merged segment will be lost.
-                </p>
-              )}
+              <p>{UNMERGE_SAYS.keeps}</p>
+              <p className="font-medium text-mm-text">{UNMERGE_SAYS.removes}</p>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1046,10 +1093,8 @@ function SegmentRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Rejoin Segment</AlertDialogTitle>
             <AlertDialogDescription className="space-y-2">
-              <p>This will restore the original segment from before the split, removing all split parts.</p>
-              <p className="text-mm-text-muted">
-                Any codes or notes added to the split segments will be lost. The original segment&apos;s codes and notes will be restored.
-              </p>
+              <p>{REJOIN_SAYS.keeps}</p>
+              <p className="font-medium text-mm-text">{REJOIN_SAYS.removes}</p>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1091,6 +1136,7 @@ export default React.memo(SegmentRow, (prevProps, nextProps) => {
     prevProps.onStartEdit === nextProps.onStartEdit &&
     prevProps.onCancelEdit === nextProps.onCancelEdit &&
     prevProps.onSaveEdit === nextProps.onSaveEdit &&
+    prevProps.onNewSpeaker === nextProps.onNewSpeaker &&
     prevProps.speakers === nextProps.speakers &&
     prevProps.onToggleQuote === nextProps.onToggleQuote &&
     prevProps.onSaveExcerpt === nextProps.onSaveExcerpt &&

@@ -27,7 +27,7 @@ function result(withoutA: number, withoutB: number, scope = 'every'): Demographi
       test: { method: 'fisher_exact', statistic: null, p_value: 1, p_adjusted: 1, significant: false,
               effect_size: null, effect_size_label: null, min_attainable_p: 0.5, can_reach_significance: false },
     }],
-    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_reachable: 0,
+    basis: { unit: 'participant', correction: 'discrete_holm', family_size: 1, family_shown: 1, grouping_codes: [], family_reachable: 0,
              tarone_family_size: 0, alpha: 0.05, tested_groups: ['Board', 'Staff'], test_omitted_reason: null },
     scope: { conversations: 1, documents: 0, text_columns: 0, observations_left_out: 0,
              unassigned_passages: 0, participants_without_group: 0, no_coding_scope: scope },

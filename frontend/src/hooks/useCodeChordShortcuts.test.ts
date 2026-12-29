@@ -625,6 +625,21 @@ describe('#870 (a) — the focused rating strip claims its keys, so the chord la
     view.unmount()
   })
 
+  // #2168 — the 1 of 10 closed the strip, and the 0 then toggled the universal code 0 on the passage.
+  it('🔴 10 typed into the strip is one rating, and applies no code', () => {
+    const { view, onToggleCode } = setup()
+    const onCommit = vi.fn(() => strip.unmount())
+    const strip = render(createElement(MagnitudeStrip, {
+      codeName: 'Joy', scale: { ...SCALE, max: 10 }, value: null, onCommit, onSkip: vi.fn(),
+    }))
+    pressOnFocused('1')
+    pressOnFocused('0')
+    expect(onCommit.mock.calls).toEqual([[10]])
+    expect(onToggleCode).not.toHaveBeenCalled()
+    expect(view.result.current.chordPrefix).toBeNull()
+    view.unmount()
+  })
+
   it('a letter verb typed into the strip does not fire', () => {
     const { view, onCreateNote, onCreateCode, onToggleQuote } = setup()
     mountStrip()

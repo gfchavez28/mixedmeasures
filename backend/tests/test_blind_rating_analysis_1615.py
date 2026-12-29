@@ -299,7 +299,7 @@ class TestTheComparisonAndCorrelations:
                                          exclude_groups=None, nonparametric=False,
                                          user=_user(db), db=db, coder_ids=SCOPE))
         text = _body(resp).decode()
-        assert "Scope: 1 rating variable(s) left out. " + RATING_COLUMNS_WITHHELD_NOTE in text
+        assert "Scope: 1 variable(s) left out. " + RATING_COLUMNS_WITHHELD_NOTE in text
         assert "Shared theme" not in text
         assert _filename(resp).endswith("_coder-Alice.csv")
 

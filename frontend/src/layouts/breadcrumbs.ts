@@ -46,6 +46,7 @@ export function deriveBreadcrumbs(pathname: string, projectName: string | undefi
     'memos-notes': 'Memos & Notes',
     // Matches the page's own <h1>; the capitalised slug read "Coding-import".
     'coding-import': 'Import codings',
+    'audit-trail': 'Audit Trail',
   }
 
   // Workspace-level breadcrumb

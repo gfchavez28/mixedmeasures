@@ -2,6 +2,7 @@ import * as React from "react"
 import * as SelectPrimitive from "@radix-ui/react-select"
 import { Check, ChevronDown } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { overlayKeyDown } from "@/lib/keyboard-scope"
 
 const Select = SelectPrimitive.Root
 const SelectGroup = SelectPrimitive.Group
@@ -35,6 +36,7 @@ function SelectContent({
   children,
   position = "popper",
   ref,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   return (
@@ -42,12 +44,16 @@ function SelectContent({
       <SelectPrimitive.Content
         ref={ref}
         className={cn(
-          "relative z-[201] min-w-[8rem] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md animate-in fade-in-80",
+          // No taller than the room beside the trigger, and it scrolls (#2132): a list longer
+          // than the window ran off its edge, where neither the wheel nor the eye could follow.
+          "relative z-[201] max-h-[var(--radix-select-content-available-height)] min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md border bg-popover text-popover-foreground shadow-md animate-in fade-in-80",
           position === "popper" && "translate-y-1",
           className
         )}
         position={position}
         {...props}
+        // #2016: a bare key pressed in an open select is not one for the page behind it.
+        onKeyDown={overlayKeyDown(onKeyDown)}
       >
         <SelectPrimitive.Viewport
           className={cn(

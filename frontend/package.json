@@ -1,8 +1,8 @@
 {
   "name": "mixedmeasures-frontend",
   "private": true,
-  "version": "1.9.0",
-  "releaseDate": "2026-12-14",
+  "version": "1.10.0",
+  "releaseDate": "2026-12-29",
   "type": "module",
   "engines": {
     "node": ">=24"

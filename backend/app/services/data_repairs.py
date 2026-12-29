@@ -19,7 +19,9 @@ exactly that reason; #1799's is one query for the managed columns holding a rule
 writes only where a read found something; #1546's is one query per kind of edit entry,
 returning only the leftovers (200 ms at 100,000 live hand edits, measured), and writes
 only what they found; #1313's is one query over the variable-group metrics' stored
-results.
+results, and the grouping repair's one over the grouped metrics'; #2104's is one query over
+the passages of text documents; #2128's asks the database whether it has run; #2183's and #2185's
+read the documents' rows and the jottings.
 """
 
 import logging
@@ -157,6 +159,51 @@ def repair_leftover_audit_words(session_factory) -> None:
         db.close()
 
 
+def repair_logged_names(session_factory) -> None:
+    """#2091 — the names of people an older build wrote into the audit trail.
+
+    Through 1.9.0 a speaker's role change and a participant's *created* and *updated* entries
+    held the name, so one replaced with an ID stayed there and the Excel *Audit Trail* printed
+    it. `audit.clear_logged_names` owns the rule; its ONE read is the gate. After a restore it
+    clears a backup's. The log says how many, never a name. Never raises.
+    """
+    from .audit import clear_logged_names
+
+    db = session_factory()
+    try:
+        cleared = clear_logged_names(db)
+        db.commit()
+        if cleared:
+            logger.info("Audit repair (#2091): cleared the names from %d entries", cleared)
+    except Exception:
+        db.rollback()
+        logger.exception("Audit repair (#2091) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_logged_prose(session_factory) -> None:
+    """#2094 — the words of memos and notes an older build wrote into the audit trail.
+
+    Through 1.9.0 each edit logged the whole new text, which outlived the memo and was printed by
+    the Excel *Audit Trail*. `audit.clear_logged_prose` owns the rule; its ONE read is the gate.
+    After a restore it clears a backup's. The log says how many, never a word. Never raises.
+    """
+    from .audit import clear_logged_prose
+
+    db = session_factory()
+    try:
+        cleared = clear_logged_prose(db)
+        db.commit()
+        if cleared:
+            logger.info("Audit repair (#2094): cleared a memo's or a note's words from %d entries", cleared)
+    except Exception:
+        db.rollback()
+        logger.exception("Audit repair (#2094) failed; skipping")
+    finally:
+        db.close()
+
+
 def repair_material_rc_keys(session_factory) -> None:
     """#1315 — the Relationships & Comparisons keys an older saver wrote on every tab.
 
@@ -178,6 +225,30 @@ def repair_material_rc_keys(session_factory) -> None:
     except Exception:
         db.rollback()
         logger.exception("R&C key repair (#1315) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_saved_chart_types(session_factory) -> None:
+    """#1823 — a chart saved with its default type stored none, so a Canvas drew another.
+
+    Writes the type the page drew (the material's own `material_type`) into the material,
+    each canvas embed's copy and each canvas snapshot.
+    `material_config.stamp_drawn_chart_types` owns the rule; `chart_types_need_repair` is
+    the gate — ONE query over `materials`. After a restore it repairs a backup taken
+    before the fix. Never raises.
+    """
+    from .material_config import RcRepairScope, chart_types_need_repair, stamp_drawn_chart_types
+
+    db = session_factory()
+    try:
+        if not chart_types_need_repair(db):
+            return
+        stamp_drawn_chart_types(db, scope=RcRepairScope.everything())
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Chart type repair (#1823) failed; skipping")
     finally:
         db.close()
 
@@ -215,9 +286,160 @@ def repair_record_scores(session_factory) -> None:
         db.close()
 
 
+def repair_grouped_results(session_factory) -> None:
+    """Row 62's 3c — grouped results an older build stored, which this one would group differently.
+
+    A variable group's chart by a nominal variable two surveys share drew the first survey only,
+    and nothing marked it. `metrics.repair_grouping_rule` owns the rule;
+    `metrics_lacking_grouping_rule` is the gate, ONE query that finds nothing once every grouped
+    result is recomputed or stamped. Marks only. After a restore it repairs a backup taken before
+    the fix. Never raises.
+    """
+    from .metrics import metrics_lacking_grouping_rule, repair_grouping_rule
+
+    db = session_factory()
+    try:
+        metric_ids = metrics_lacking_grouping_rule(db)
+        if not metric_ids:
+            return
+        marked = repair_grouping_rule(db, metric_ids)
+        db.commit()
+        if marked:
+            logger.info("Grouping repair: %d grouped metric(s) marked out of date", len(marked))
+    except Exception:
+        db.rollback()
+        logger.exception("Grouping repair failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_unused_combined_speakers(session_factory) -> None:
+    """#2057 — the "Maria & Sam" a join made, left behind when its turns were separated.
+
+    1.9.0 renamed people and not these, so one can hold a name the researcher replaced, and
+    neither a rename nor a withdrawal can tell whose it was.
+    `combined_speakers.delete_unused_combined_speakers` owns the rule. ONE query over the
+    speakers, with an indexed probe for each unlinked "&" name. It runs at every start, so it
+    also takes the ones a join leaves today. The log says how many, never a name. Never raises.
+    """
+    from .combined_speakers import delete_unused_combined_speakers
+
+    db = session_factory()
+    try:
+        gone = delete_unused_combined_speakers(db)
+        db.commit()
+        if gone:
+            logger.info("Speaker repair (#2057): removed %d unused joined speaker(s)", len(gone))
+    except Exception:
+        db.rollback()
+        logger.exception("Speaker repair (#2057) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_windows_text(session_factory) -> None:
+    """#2104 — the quotation marks and dashes a Windows text document lost at import.
+
+    Through 1.9.0 they were stored as invisible characters. `windows_text_repair` owns the rule
+    and reaches the document's quotes on a Canvas too. Its ONE read is the gate: it looks through
+    the text documents' passages (0.2 s for 100,000 of them, encrypted). After a restore it
+    repairs a backup's. The log says how many, never a word. Never raises.
+    """
+    from .windows_text_repair import repair_text_documents
+
+    db = session_factory()
+    try:
+        done = repair_text_documents(db)
+        db.commit()
+        if done.passages:
+            logger.info(
+                "Text repair (#2104): %d document(s), %d passage(s), %d canvas section(s), "
+                "%d saved version(s)", done.documents, done.passages, done.sections, done.versions)
+    except Exception:
+        db.rollback()
+        logger.exception("Text repair (#2104) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_quote_sources(session_factory) -> None:
+    """#2128 — a source's old name under its quotes on a Canvas, in a section or a saved version.
+
+    Through 1.9.0 a rename left it there. `canvas_quote_sources` owns the rule. It reads every
+    Canvas ONCE per database and marks it (`PRAGMA user_version`); after that, one short query.
+    After #2104's repair, which corrects words this compares. The log says how many, never a name.
+    Never raises.
+    """
+    from .canvas_quote_sources import settle_older_projects
+
+    db = session_factory()
+    try:
+        done = settle_older_projects(db)
+        db.commit()
+        if done.sections or done.versions or done.unread:
+            logger.info("Quote sources (#2128): %d canvas section(s) and %d saved version(s) corrected, "
+                        "%d unread", done.sections, done.versions, done.unread)
+    except Exception:
+        db.rollback()
+        logger.exception("Quote sources (#2128) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_kept_names(session_factory) -> None:
+    """#2183, #2185 — a replaced name in a document's file name and in where a jotting was made, and
+    the jottings already made into memos.
+
+    `kept_names` owns the rule. Its reads are of two small tables. The log says how many, never a
+    name. Never raises.
+    """
+    from .kept_names import settle
+
+    db = session_factory()
+    try:
+        done = settle(db)
+        db.commit()
+        if done.file_names or done.places or done.converted:
+            logger.info("Kept names (#2183, #2185): %d document file name(s) and %d jotting place(s) "
+                        "corrected, %d converted jotting(s) removed",
+                        done.file_names, done.places, done.converted)
+    except Exception:
+        db.rollback()
+        logger.exception("Kept names (#2183, #2185) failed; skipping")
+    finally:
+        db.close()
+
+
+def repair_chart_names(session_factory) -> None:
+    """#2248 — a renamed dataset's old name in the names the app gave saved charts, and over those
+    charts on a Canvas.
+
+    `chart_names` owns the rule. It reads the saved charts, and the Canvases of a project only where a
+    chart's name changed. After #2128's, which writes the same sections. The log says how many, never a
+    name. Never raises.
+    """
+    from ..models.materials import MaterialCollection
+    from .canvas_quote_sources import settle_chart_names
+
+    db = session_factory()
+    try:
+        done = sum(settle_chart_names(db, project_id) for (project_id,) in db.query(
+            MaterialCollection.project_id).distinct().all())
+        db.commit()
+        if done:
+            logger.info("Chart names (#2248): %d saved chart(s) corrected", done)
+    except Exception:
+        db.rollback()
+        logger.exception("Chart names (#2248) failed; skipping")
+    finally:
+        db.close()
+
+
 def run_data_repairs(session_factory) -> None:
-    """Every repair, in order. Blocking (the media backfill opens files), so an
-    async caller runs it in a worker thread."""
+    """Every repair, in order. Blocking, so an async caller runs it in a worker thread.
+
+    The last one, the lengths of recordings, opens files. It runs here for a restore only: at a
+    start `main.py` runs it beside the app, which nobody waits for (#2195)."""
     from .media_backfill import run_media_duration_backfill
 
     repair_reverse_recodes(session_factory)
@@ -225,6 +447,15 @@ def run_data_repairs(session_factory) -> None:
     repair_tool_column_rules(session_factory)
     repair_deleted_project_audit(session_factory)
     repair_leftover_audit_words(session_factory)
+    repair_logged_names(session_factory)
+    repair_logged_prose(session_factory)
     repair_material_rc_keys(session_factory)
+    repair_saved_chart_types(session_factory)
     repair_record_scores(session_factory)
+    repair_grouped_results(session_factory)
+    repair_unused_combined_speakers(session_factory)
+    repair_windows_text(session_factory)
+    repair_quote_sources(session_factory)
+    repair_kept_names(session_factory)
+    repair_chart_names(session_factory)
     run_media_duration_backfill(session_factory)

@@ -26,7 +26,7 @@ function Harness({ dataSegMax }: { dataSegMax: number }) {
       cb={cb} searchMatchCount={0} diagnostics={{} as never} totalCodes={1} totalCategories={0}
       treeData={undefined} isEmpty={false} hidePanelOpen={false} onToggleHidePanel={noop}
       hiddenCount={0} hiddenTooltip="" projectId={1} onCreateCode={noop} onCreateCategory={noop}
-      onManageCodeSets={noop} onTreeExport={noop} onOverviewExport={noop} dataSegMax={dataSegMax}
+      onManageCodeSets={noop} onTreeExport={noop} onOverviewExport={noop} dataSegMax={dataSegMax} blindToggle={null}
     />
   )
 }

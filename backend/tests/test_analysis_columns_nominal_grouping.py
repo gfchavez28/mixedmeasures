@@ -14,7 +14,8 @@ os.environ["MM_DATABASE_PATH"] = ":memory:"
 import asyncio
 
 from app.models.project import Project
-from app.models.dataset import Dataset, DatasetColumn
+from app.models.dataset import Dataset, DatasetColumn, DatasetRow
+from app.models.participant import Participant
 from app.models.user import User
 from app.routers.metrics import get_analysis_columns
 
@@ -96,3 +97,27 @@ def test_a_stale_computed_column_says_so(db_session):
     # arrive as False, not None, or the client's `=== true` test is the only
     # thing standing between a null and a warning about healthy data.
     assert by_id[9002].stale is False
+
+
+def test_each_dataset_says_whether_a_record_is_linked_to_a_participant(db_session):
+    """#1357 LIVE-07 — the Qualitative page's grouping picker lists only datasets whose records
+    are linked to participants: a dataset of unlinked records (students, in the Ferncrest
+    example) groups nobody, so its variables were a dead end (\"No comparison data
+    available\"). One linked record is enough; unlinked records beside it do not matter."""
+    user = _seed(db_session)
+    db_session.add(Dataset(id=901, project_id=900, name="Roster"))
+    db_session.add(Participant(id=9101, project_id=900, identifier="P1"))
+    db_session.flush()
+    db_session.add(DatasetColumn(id=9011, dataset_id=901, column_code="Team", column_name="Team",
+                                 column_text="Team", column_type="nominal",
+                                 sequence_order=0, display_order=0))
+    db_session.add_all([
+        DatasetRow(dataset_id=900, row_identifier="R1"),                       # unlinked
+        DatasetRow(dataset_id=901, row_identifier="R1", participant_id=9101),  # linked
+        DatasetRow(dataset_id=901, row_identifier="R2"),                       # unlinked, beside it
+    ])
+    db_session.flush()
+
+    resp = _run(get_analysis_columns(project_id=900, user=user, db=db_session))
+    linked = {ds.id: ds.participant_linked for ds in resp.datasets}
+    assert linked == {900: False, 901: True}

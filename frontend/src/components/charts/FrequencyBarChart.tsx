@@ -56,6 +56,8 @@ interface FrequencyBarChartProps {
   categoryOrder?: CategoryOrder
   labelMap?: Map<number, string>
   hiddenGroupValues?: string[]
+  /** Whether bars grow in. A Canvas embed is photographed, so it says no (#2082). */
+  isAnimationActive?: boolean | 'auto'
 }
 
 function CustomTooltip({ active, payload }: RechartsTooltipProps) {
@@ -115,6 +117,7 @@ function SingleFrequencyChart({
   sectionLabel,
   fullLabel,
   responseLabels,
+  isAnimationActive,
   onLayout,
 }: {
   metric: MetricDefinitionResponse
@@ -127,6 +130,7 @@ function SingleFrequencyChart({
   sectionLabel: string
   fullLabel: string
   responseLabels: string[]
+  isAnimationActive: boolean | 'auto'
   /** What this section's value labels showed — the figure says it once, under every section. */
   onLayout?: (layout: BarLabelLayout) => void
 }) {
@@ -278,6 +282,7 @@ function SingleFrequencyChart({
             dataKey="displayValue"
             radius={[0, 2, 2, 0]}
             barSize={fmt.barSize - 4}
+            isAnimationActive={isAnimationActive}
           >
             {sorted.map(entry => (
               <Cell
@@ -335,6 +340,7 @@ function GroupedSingleFrequencyChart({
   chartN,
   fmt,
   responseLabels: responseLabelsFromParent,
+  isAnimationActive,
   onLayout,
 }: {
   section: GroupedFrequencySection
@@ -346,6 +352,7 @@ function GroupedSingleFrequencyChart({
   chartN?: number
   fmt: ChartFormatting
   responseLabels: string[]
+  isAnimationActive: boolean | 'auto'
   /** What this section's value labels showed — the figure says it once, under every section. */
   onLayout?: (layout: BarLabelLayout) => void
 }) {
@@ -517,6 +524,7 @@ function GroupedSingleFrequencyChart({
               {...outlineProps(groupFills[gv])}
               radius={[0, 2, 2, 0]}
               barSize={barSize}
+              isAnimationActive={isAnimationActive}
             />
           ))}
           {/* Every value label of the section at once (Phase 3 step 3). */}
@@ -550,6 +558,7 @@ export default function FrequencyBarChart({
   categoryOrder,
   labelMap,
   hiddenGroupValues,
+  isAnimationActive = 'auto',
 }: FrequencyBarChartProps) {
   const fmt = mergeFormatting(fmtProp)
 
@@ -661,6 +670,7 @@ export default function FrequencyBarChart({
             chartN={chartN}
             fmt={fmt}
             responseLabels={rl}
+            isAnimationActive={isAnimationActive}
             onLayout={labels.reporters[String(section.metricId)]}
           />
         ))}
@@ -684,6 +694,7 @@ export default function FrequencyBarChart({
           sectionLabel={sectionLabel}
           fullLabel={fullLabel}
           responseLabels={unifiedLabels}
+          isAnimationActive={isAnimationActive}
           onLayout={labels.reporters[String(metric.id)]}
         />
       ))}

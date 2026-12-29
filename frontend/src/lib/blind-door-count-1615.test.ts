@@ -19,9 +19,9 @@ describe('#1615 D295 — the door’s own count', () => {
   it('says the door’s number, in the selection line’s words, only when it is MORE than that line said', () => {
     expect(withheldDoorNotice(2, 0)).toBe(withheldSelectionNotice(2))
     expect(withheldDoorNotice(3, 1)).toBe(
-      "3 selected variables are rating scores, left out while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
+      "3 selected variables are worked out from coding, and left out while blind. They include your colleagues' work, so they would show their judgements.")
     expect(withheldDoorNotice(1, 0)).toBe(
-      "1 selected variable is a rating score, left out while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
+      "1 selected variable is worked out from coding, and left out while blind. It includes your colleagues' work, so it would show their judgements.")
   })
 
   it('says nothing when the door left out no more than the selection line already said', () => {

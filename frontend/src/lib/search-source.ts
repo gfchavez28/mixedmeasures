@@ -31,6 +31,7 @@
  * `conversation_id`, which until the v1.3.0 beat expired was overloaded with the
  * DOCUMENT id on doc hits and null on observation hits. That field is gone.
  */
+import { placeOfNote } from './note-passage-hidden'
 
 /** The source kinds this build can render and route. Anything else fails closed. */
 export const ROUTABLE_SOURCE_KINDS = ['conversation', 'document', 'observation'] as const
@@ -53,6 +54,7 @@ interface SegmentHit extends RoutableHit {
 
 interface NoteHit extends RoutableHit {
   segment_id?: number | null
+  shown_segment_id?: number | null
 }
 
 /**
@@ -98,7 +100,8 @@ export function noteHitPath(projectId: number | string, hit: NoteHit): string | 
 
   switch (kind) {
     case 'observation': {
-      const suffix = hit.segment_id != null ? `?clip=${hit.segment_id}` : ''
+      const clip = placeOfNote(hit)
+      const suffix = clip != null ? `?clip=${clip}` : ''
       return `/projects/${projectId}/observations/${sourceId}${suffix}`
     }
     case 'document':

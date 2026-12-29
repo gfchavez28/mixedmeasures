@@ -146,6 +146,15 @@ describe('extractQualComputeParams — the mapping traps', () => {
     expect(heatmap.request.group_by_subtype).toBeUndefined()
   })
 
+  it('#1357 LIVE-07: a bar chart saved grouped by a COLUMN sends the column, and only the column', () => {
+    const bar = extractQualComputeParams(qualConfig({ chart_type: 'bar', group_by: null, group_by_column_id: 91 }))
+    expect(bar.request.group_by_column_id).toBe(91)
+    expect('group_by_subtype' in bar.request).toBe(false)
+    expect(bar.grouping).toEqual({ kind: 'column', columnId: 91 })
+    const heatmap = extractQualComputeParams(qualConfig({ chart_type: 'heatmap', group_by_column_id: 91 }))
+    expect('group_by_column_id' in heatmap.request).toBe(false)
+  })
+
   it('carries the custom code order onto the canvas (#675)', () => {
     // The #675 entry said the canvas would get this "free once the shaping
     // honours it, since sort_order and custom_order are already in the config".
@@ -306,6 +315,10 @@ describe('qualChartHasEnoughToFetch — the gate differs per kind', () => {
       extractQualComputeParams(qualConfig({ tab: 'relationships', rel_view: 'comparisons', group_by }))
     expect(qualChartHasEnoughToFetch(comparison('role'))).toBe(true)
     expect(qualChartHasEnoughToFetch(comparison(null))).toBe(false)
+    // #1357 LIVE-07: a column alone is a grouping.
+    expect(qualChartHasEnoughToFetch(extractQualComputeParams(
+      qualConfig({ tab: 'relationships', rel_view: 'comparisons', group_by: null, group_by_column_id: 91 }),
+    ))).toBe(true)
 
     // Co-occurrence is all-codes by design — its filter params carry no
     // `code_ids` at all, so an empty selection is not a blocker.
@@ -336,6 +349,15 @@ describe('the slab-2 request builders each mirror their own live caller', () => 
   it('the comparison request is null without a grouping variable', () => {
     const none = extractQualComputeParams(qualConfig({ tab: 'relationships', rel_view: 'comparisons' }))
     expect(buildQualComparisonRequest(none)).toBeNull()
+  })
+
+  it('#1357 LIVE-07: a comparison saved grouped by a column sends `group_by_column_id`, never a subtype', () => {
+    const params = extractQualComputeParams(
+      qualConfig({ tab: 'relationships', rel_view: 'comparisons', group_by: null, group_by_column_id: 91 }),
+    )
+    const req = buildQualComparisonRequest(params)! as unknown as Record<string, unknown>
+    expect(req.group_by_column_id).toBe(91)
+    expect('group_by_subtype' in req).toBe(false)
   })
 
   it('the comparison request sends exactly the saved selection, every kind (#1297/#1298)', () => {

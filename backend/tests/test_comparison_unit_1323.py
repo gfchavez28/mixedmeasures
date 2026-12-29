@@ -544,7 +544,7 @@ def _csv(db, **params):
 def test_the_csv_names_the_unit_and_carries_both_p_values(four_codes):
     rows = _csv(four_codes.db)
     header, body = rows[0], {r[0]: dict(zip(rows[0], r)) for r in rows[1:]}
-    assert "Board (Participants who used it)" in header
+    assert "Board (Participants with this code)" in header
     # The correction is NAMED, from the result's basis — never the wire key.
     assert "p-value (adjusted, discrete Holm)" in header
     y = body["Y"]
@@ -566,8 +566,8 @@ def test_an_empty_source_list_in_the_csv_means_none_of_that_kind(b):
     b.answer(1, "about Y", code=Y); b.answer(4, "something else")
     rows = _csv(b.db, conversation_ids="", document_ids="", text_column_ids=str(TEXT_COL))
     body = {r[0]: dict(zip(rows[0], r)) for r in rows[1:]}
-    assert body["X"]["Board (Participants who used it)"] == "0"
-    assert body["Y"]["Board (Participants who used it)"] == "1"
+    assert body["X"]["Board (Participants with this code)"] == "0"
+    assert body["Y"]["Board (Participants with this code)"] == "1"
 
 
 CI_LO = "Delta 95% CI lower (Newcombe, unadjusted)"

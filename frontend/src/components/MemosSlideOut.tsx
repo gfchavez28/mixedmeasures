@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { useFocusTrap } from '@/hooks/useFocusTrap'
+import { keepKeyInTrap, useFocusTrap } from '@/hooks/useFocusTrap'
 import { useNavigate } from 'react-router'
 import { X, ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -93,6 +93,7 @@ export default function MemosSlideOut({ projectId, onClose, defaultEntityType, d
       ref={panelRef}
       role="complementary"
       aria-label="Memos"
+      onKeyDown={keepKeyInTrap}
       tabIndex={-1}
       className="fixed top-0 right-0 h-screen bg-mm-surface border-l border-mm-border-subtle shadow-xl flex flex-col animate-in slide-in-from-right duration-200"
       style={{ width, zIndex: zIndex ?? 50 }}

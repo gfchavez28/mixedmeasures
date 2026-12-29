@@ -1,7 +1,9 @@
 import { useEffect, useRef, useCallback, useState, useMemo } from 'react'
-import { FolderInput, Merge, EyeOff, ExternalLink, Eye, CheckSquare, FolderPlus } from 'lucide-react'
+import { FolderInput, Merge, EyeOff, ExternalLink, Eye, CheckSquare, FolderPlus, Pencil, Scale, Trash2 } from 'lucide-react'
+import { offersDelete, offersRename, type CodeEdit } from '@/lib/code-edit-doors'
+import { COMPARE_BY_CODE_LABEL, compareByCodeBlocked } from '@/lib/code-variables'
 import { codesToHideInCategory, type SelectionAnalysis } from './codebook-selection'
-import type { CodebookTreeResponse, CodebookCategoryNode } from '@/lib/api'
+import type { CodebookTreeResponse, CodebookCategoryNode, CodebookCodeNode } from '@/lib/api'
 
 interface CodebookNodeMenuProps {
   x: number
@@ -20,6 +22,10 @@ interface CodebookNodeMenuProps {
   onHideCategoryDescendants: (catId: number) => void
   onSelectAllInCategory: (catId: number) => void
   onViewSegments: (codeId: number) => void
+  onCompareScores: (code: { id: number; name: string }) => void
+  /** A blind viewer may not compare by a code that holds colleagues' coding. */
+  compareHidden: boolean
+  onEditCode: (kind: CodeEdit, code: { id: number; name: string }) => void
   onViewInPeek: (nodeId: string) => void
   onClose: () => void
 }
@@ -31,7 +37,12 @@ interface MenuItem {
   action: () => void
   danger?: boolean
   disabled?: boolean
+  /** Why it cannot act here: it stays reachable, its name says so, and a press does nothing. */
+  blockedReason?: string | null
 }
+
+/** One node menu is open at a time. */
+const itemDomId = (key: string) => `codebook-node-menu-${key}`
 
 function getCategoryCodeCount(catId: number, treeData: CodebookTreeResponse): number {
   function walk(nodes: CodebookCategoryNode[]): number | null {
@@ -43,6 +54,13 @@ function getCategoryCodeCount(catId: number, treeData: CodebookTreeResponse): nu
     return null
   }
   return walk(treeData.tree) ?? 0
+}
+
+function findCode(treeData: CodebookTreeResponse, codeId: number): CodebookCodeNode | null {
+  const inCategories = (nodes: CodebookCategoryNode[]): CodebookCodeNode[] =>
+    nodes.flatMap(cat => [...cat.codes, ...inCategories(cat.children)])
+  return [...treeData.uncategorized_codes, ...treeData.universal_codes, ...inCategories(treeData.tree)]
+    .find(c => c.id === codeId) ?? null
 }
 
 function getCategoryName(catId: number, treeData: CodebookTreeResponse): string {
@@ -73,6 +91,9 @@ export default function CodebookNodeMenu({
   onHideCategoryDescendants,
   onSelectAllInCategory,
   onViewSegments,
+  onCompareScores,
+  compareHidden,
+  onEditCode,
   onViewInPeek,
   onClose,
 }: CodebookNodeMenuProps) {
@@ -88,6 +109,7 @@ export default function CodebookNodeMenu({
   const codeSegCount = isCode
     ? analysis.codes.find(c => c.id === entityId)?.segmentCount ?? 0
     : 0
+  const codeNode = useMemo(() => (isCode ? findCode(treeData, entityId) : null), [isCode, treeData, entityId])
 
   // Build menu items
   const items = useMemo(() => {
@@ -190,6 +212,16 @@ export default function CodebookNodeMenu({
       })
     }
 
+    if (codeNode) {
+      result.push({
+        key: 'compare-scores',
+        label: COMPARE_BY_CODE_LABEL,
+        icon: <Scale className="w-3.5 h-3.5" />,
+        blockedReason: compareByCodeBlocked(codeNode, compareHidden),
+        action: () => { onCompareScores({ id: codeNode.id, name: codeNode.name }); onClose() },
+      })
+    }
+
     result.push({
       key: 'peek',
       label: 'View in Peek Panel',
@@ -197,8 +229,30 @@ export default function CodebookNodeMenu({
       action: () => { onViewInPeek(nodeId); onClose() },
     })
 
+    // About the ONE code that was clicked, so not offered over a selection of several.
+    if (codeNode && analysis.codes.length <= 1) {
+      const code = { id: codeNode.id, name: codeNode.name }
+      if (offersRename(codeNode)) {
+        result.push({
+          key: 'rename',
+          label: 'Rename\u2026',
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          action: () => { onEditCode('rename', code); onClose() },
+        })
+      }
+      if (offersDelete(codeNode, codeNode.segment_count)) {
+        result.push({
+          key: 'delete',
+          label: 'Delete\u2026',
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          action: () => { onEditCode('delete', code); onClose() },
+        })
+      }
+    }
+
     return result
-  }, [analysis, isCategory, isCode, entityId, codeSegCount, nodeId, treeData, hiddenCodeIds, onDirectMove, onMove, onMerge, onMergeCategories, onGroupInto, onSelectAllInCategory, onHide, onHideCategoryDescendants, onViewSegments, onViewInPeek, onClose])
+  }, [analysis, isCategory, isCode, entityId, codeSegCount, codeNode, compareHidden, nodeId, treeData, hiddenCodeIds, onDirectMove, onMove, onMerge, onMergeCategories, onGroupInto, onSelectAllInCategory, onHide, onHideCategoryDescendants, onViewSegments, onCompareScores, onEditCode, onViewInPeek, onClose])
 
   const actionItems = items.filter(i => !i.disabled)
 
@@ -249,7 +303,7 @@ export default function CodebookNodeMenu({
       case ' ': {
         e.preventDefault()
         const item = items[focusedIdx]
-        if (item && !item.disabled) item.action()
+        if (item && !item.disabled && !item.blockedReason) item.action()
         break
       }
       case 'Escape': {
@@ -273,9 +327,16 @@ export default function CodebookNodeMenu({
     }
   }, [focusedIdx, items, onClose])
 
-  // Auto-focus menu on mount
+  // The menu takes the keyboard as it opens and gives it back to what had it (the tree, or its own menu key
+  // could be pressed once only, #2272 c), unless the item chosen, or a click elsewhere, has taken it.
+  // ⚠️ `??=`: StrictMode runs this twice, and the second time the menu itself has it.
+  const openerRef = useRef<Element | null>(null)
   useEffect(() => {
+    openerRef.current ??= document.activeElement
     menuRef.current?.focus()
+    return () => {
+      if (document.activeElement === document.body && openerRef.current instanceof HTMLElement) openerRef.current.focus()
+    }
   }, [])
 
   return (
@@ -283,6 +344,8 @@ export default function CodebookNodeMenu({
       ref={menuRef}
       role="menu"
       tabIndex={-1}
+      // Focus stays on the menu, so the item its arrows are on is said by this; it was only drawn.
+      aria-activedescendant={items[focusedIdx] ? itemDomId(items[focusedIdx].key) : undefined}
       onKeyDown={handleKeyDown}
       data-exclude-export
       className="fixed z-50 min-w-[180px] py-1 rounded-lg border border-mm-border-subtle bg-mm-surface shadow-xl outline-none"
@@ -297,11 +360,14 @@ export default function CodebookNodeMenu({
         return (
           <button
             key={item.key}
+            id={itemDomId(item.key)}
             role="menuitem"
             tabIndex={-1}
-            onClick={item.action}
+            onClick={() => { if (!item.blockedReason) item.action() }}
             disabled={item.disabled}
-            className={`flex items-center gap-2 w-full px-3 py-1.5 text-xs text-left transition-colors ${
+            aria-disabled={item.blockedReason ? true : undefined}
+            aria-label={item.blockedReason ? `${item.label} — ${item.blockedReason}` : undefined}
+            className={`aria-disabled:cursor-not-allowed flex items-center gap-2 w-full px-3 py-1.5 text-xs text-left transition-colors ${
               item.danger
                 ? 'text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/20'
                 : 'text-mm-text-secondary hover:text-mm-text'
@@ -309,7 +375,11 @@ export default function CodebookNodeMenu({
             onMouseEnter={() => setFocusedIdx(idx)}
           >
             {item.icon}
-            <span>{item.label}</span>
+            <span>
+              <span className={item.blockedReason ? 'opacity-50' : undefined}>{item.label}</span>
+              {/* On screen, undimmed: a greyed item with no reason in sight looks broken. */}
+              {item.blockedReason && <span className="block max-w-56 first-letter:uppercase">{item.blockedReason}.</span>}
+            </span>
           </button>
         )
       })}

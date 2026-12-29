@@ -36,6 +36,7 @@ from .text_analysis import substantive_text_clause, treat_as_empty_for_project
 from ..models.text_coding_config import is_empty_text
 from .undefined_stats import NO_SEGMENTS, finite_or_none
 from .participant_scores import withheld_rating_columns_in_project
+from .code_variables import codes_behind
 from . import comparison_basis as cmp_basis
 from .multiplicity import (
     CORRECTIONS, DEFAULT_CORRECTION, adjust_p_values, best_case_adjusted, tarone_family_size,
@@ -1465,7 +1466,7 @@ def get_demographic_filter_options(
             })
         filters.append({
             "subtype": subtype,
-            "label": subtype.replace("_", " ").title(),
+            "label": _subtype_label(subtype),
             "values": values_list,
         })
 
@@ -1996,6 +1997,8 @@ def get_coded_comments_with_context(
 
         ds_groups[v.ds_id]["texts"].append({
             "dataset_value_id": v.id,
+            "dataset_row_id": v.row_id,
+            "column_id": v.col_id,
             "value_text": text,
             "word_count": word_count,
             "row_identifier": row_map.get(v.row_id),
@@ -2161,13 +2164,12 @@ class GroupingColumnError(ValueError):
 
 
 #: #1615 — why a variable worked out from participant scores forms no groups while blind.
-#: The participant table's words (#1608 D198: *"A participant score combines every coder's
-#: ratings, so it would show your colleagues' judgements."*), said of a GROUPING: a band of
-#: a score tells a blind coder which band each person's every-coder score fell in.
+#: The participant table's words (`RATING_COLUMNS_WITHHELD_NOTE`, true of a code variable too
+#: since row 62), said of a GROUPING: a band of a score tells a blind coder which band each
+#: person's every-coder score fell in.
 def rating_grouping_refusal(name: str) -> str:
-    return (f"“{name}” cannot form groups while blind: it comes from participant scores, "
-            "which combine every coder's ratings, so its groups would show your "
-            "colleagues' judgements.")
+    return (f"“{name}” cannot form groups while blind: it is worked out from coding that "
+            "includes your colleagues', so its groups would show their judgements.")
 
 
 def grouping_column(
@@ -2239,6 +2241,31 @@ def _participant_groups_by_column(db: Session, column: DatasetColumn) -> dict[in
     return mapping
 
 
+def _subtype_columns(db: Session, project_id: int, subtype: str) -> list[DatasetColumn]:
+    """The demographic columns, in every dataset, that one subtype name groups by."""
+    demo_cols = (
+        db.query(DatasetColumn)
+        .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
+        .filter(
+            Dataset.project_id == project_id,
+            DatasetColumn.column_type == ColumnType.DEMOGRAPHIC,
+        )
+        .all()
+    )
+    return [c for c in demo_cols if (c.demographic_subtype or c.column_text) == subtype]
+
+
+def comparison_grouping_columns(
+    db: Session, project_id: int, group_by_subtype: str | None, group_by_column_id: int | None,
+) -> list[DatasetColumn]:
+    """The columns a qualitative comparison's groups are read from (D166): the one chosen, or
+    every demographic column the subtype names. One list, asked by #1607's `codes_behind`
+    (`get_demographic_comparison`) and by #2036's freshness (`routers/code_analysis.py`)."""
+    if group_by_column_id is not None:
+        return [db.get(DatasetColumn, group_by_column_id)]
+    return _subtype_columns(db, project_id, group_by_subtype)
+
+
 def _build_participant_group_map(
     db: Session,
     project_id: int,
@@ -2286,19 +2313,7 @@ def _build_participant_group_map(
             mapping[pid] = role
 
     # Overlay dataset-based demographics
-    demo_cols = (
-        db.query(DatasetColumn)
-        .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
-        .filter(
-            Dataset.project_id == project_id,
-            DatasetColumn.column_type == ColumnType.DEMOGRAPHIC,
-        )
-        .all()
-    )
-    target_cols = [
-        c for c in demo_cols
-        if (c.demographic_subtype or c.column_text) == subtype
-    ]
+    target_cols = _subtype_columns(db, project_id, subtype)
     # #1615: a subtype is ONE grouping, so one rating-derived column in it withholds it
     # whole (fail closed) — the Filters list leaves the same subtype out
     # (`get_demographic_filter_options`), so the two cannot disagree.
@@ -2659,11 +2674,17 @@ def get_source_frequencies(
     observation_ids: list[int] | None = None,
     *,
     blind_scope=None,
+    group_by_column_id: int | None = None,
 ) -> dict:
     """Compute per-source, per-code frequencies with word counts.
 
     #1615: ``blind_scope`` (the viewer while blind mode withholds) reaches the subtype
     grouping — a rating-derived subtype is refused (`_build_participant_group_map`).
+
+    #1357 LIVE-07: the bar chart's groups are a subtype or ONE categorical column named by id
+    (``group_by_column_id``, D166) — at most one. A column goes through the comparison's own
+    gate (`grouping_column`: 404 / 400 / 409), so the chart and the comparison beside it
+    cannot form different groups from one choice.
 
     ⚠️ **#749 — this reads an empty id list DIFFERENTLY from its sibling
     `get_code_frequencies` (above, ~line 462). Read that one before changing
@@ -2701,7 +2722,12 @@ def get_source_frequencies(
 
     # Build participant→group mapping if grouping requested
     part_group_map: dict[int, str] | None = None
-    if group_by_subtype:
+    if group_by_subtype and group_by_column_id is not None:
+        raise ValueError("group by a subtype or by a column id, not both")
+    if group_by_column_id is not None:
+        part_group_map = _build_participant_group_map(
+            db, project_id, column_id=group_by_column_id, blind_scope=blind_scope)
+    elif group_by_subtype:
         part_group_map = _build_participant_group_map(
             db, project_id, group_by_subtype, blind_scope=blind_scope)
 
@@ -3699,8 +3725,30 @@ def get_source_frequencies(
             "total_records": total_records,
             "unlinked_speaker_count": unlinked_speaker_count,
         },
-        "group_by": group_by_subtype,
+        "group_by": group_by_subtype if group_by_column_id is None else None,
+        "group_by_column_id": group_by_column_id,
+        **_grouping_said(db, project_id, group_by_subtype, group_by_column_id),
     }
+
+
+def _subtype_label(subtype: str) -> str:
+    """A participant attribute as every menu names it: `years_teaching` is *Years Teaching*."""
+    return subtype.replace("_", " ").title()
+
+
+def _grouping_said(
+    db: Session, project_id: int, subtype: str | None, column_id: int | None,
+) -> dict:
+    """What a grouped chart says it is grouped by, and whether a CODE decides who is in a group
+    (#2169): a person whose material is not all marked fully coded is then in none, and the
+    chart has to say that beside the count of what it leaves out."""
+    from .code_variables import codes_behind   # it reaches the rating rollup, which imports this
+
+    if column_id is not None:
+        column = db.get(DatasetColumn, column_id)
+        return {"group_by_name": column.column_name or column.column_text or "",
+                "group_by_code": bool(codes_behind(db, project_id, [column]))}
+    return {"group_by_name": _subtype_label(subtype) if subtype else None, "group_by_code": False}
 
 
 # ── Source-Level Co-occurrence ────────────────────────────────────────────
@@ -3873,7 +3921,7 @@ class ParticipantGather:
     carries a coding under the request's coder AND layer scope — J-A's "coded" (a
     NON-universal code, a visible passage), over EVERY code, never narrowed by the code
     selection: a person coded only with other codes is coded. A person with material and
-    NO coding counts as "did not use" every code, which is true only once their material
+    NO coding counts as "not applied" for every code, which is true only once their material
     has been coded, so both consumers SAY how many there are per group. It follows the
     coder scope on purpose: a blind coder's shares are over the people she has coded, and
     a count over every coder would tell her how far her colleagues have got (#964).
@@ -3887,7 +3935,7 @@ class ParticipantGather:
     coded_people: set[int]
 
 
-def gather_participant_codes(
+def passage_arms(
     db: Session,
     project_id: int,
     *,
@@ -3895,29 +3943,14 @@ def gather_participant_codes(
     document_ids: list[int] | None,
     text_column_ids: list[int] | None,
     exclude_facilitator: bool,
-    participant_ids: list[int] | None,
-    code_ids: list[int] | None,
-    coder_ids: list[int] | None,
-    layer_scope: str | None,
-) -> ParticipantGather:
-    """Steps 1–2 of ``get_demographic_comparison`` — see its docstring for the rules.
+) -> list[tuple]:
+    """How each source kind reaches a person, and which of its passages count: the ONE scope
+    behind every "who has this code" (#1548 (a)).
 
-    Per source kind, ``None`` = every source of that kind and a list = exactly those
-    (``[]`` = none, #1297). Every keyword is REQUIRED, so a second caller decides each
-    scope rather than inheriting the comparison's.
+    Two readers: `gather_participant_codes`, over everybody, and `participant_codes.person_codes`,
+    one person in SQL (row 63). Two copies of these scopes would be two answers to one question.
+    A source list reads as the gather's: ``None`` = every one, ``[]`` = none.
     """
-    # ── 1. Every passage in scope, folded per PERSON (None = nobody) as it is read ──
-    # Rows of (participant id | None, source id, passages, words) — one per person and
-    # source, never one per passage (#1548 (a): the per-passage dicts and their second
-    # pass cost seconds on 1.5M passages). Filtered by the SOURCE selection and the
-    # project; never by a participant-id list built from the data (SQLite's
-    # 250,000-parameter ceiling, `sql-id-sets.md`).
-    sources: dict[str, set[int]] = {"conv": set(), "doc": set(), "col": set()}
-    wanted = set(participant_ids) if participant_ids else None
-    person_passages: dict[int, int] = defaultdict(int)
-    person_words: dict[int, int] = defaultdict(int)
-    unassigned = 0
-
     # #1548 (b): both scopes reach a segment through its PARENT, so the visibility test
     # is `from_parent=True` (#1463 D62): with the default form SQLite started every arm
     # at `ix_segments_merged_into_id` — every visible segment on the INSTALL — and
@@ -3973,6 +4006,42 @@ def gather_participant_codes(
         arms.append(("col", DatasetRow.participant_id, DatasetValue.column_id, DatasetValue.id,
                      DatasetValue.word_count, CodeApplication.dataset_value_id, DatasetValue,
                      _scope_text, False))
+    return arms
+
+
+def gather_participant_codes(
+    db: Session,
+    project_id: int,
+    *,
+    conversation_ids: list[int] | None,
+    document_ids: list[int] | None,
+    text_column_ids: list[int] | None,
+    exclude_facilitator: bool,
+    participant_ids: list[int] | None,
+    code_ids: list[int] | None,
+    coder_ids: list[int] | None,
+    layer_scope: str | None,
+) -> ParticipantGather:
+    """Steps 1–2 of ``get_demographic_comparison`` — see its docstring for the rules.
+
+    Per source kind, ``None`` = every source of that kind and a list = exactly those
+    (``[]`` = none, #1297). Every keyword is REQUIRED, so a second caller decides each
+    scope rather than inheriting the comparison's.
+    """
+    # ── 1. Every passage in scope, folded per PERSON (None = nobody) as it is read ──
+    # Rows of (participant id | None, source id, passages, words) — one per person and
+    # source, never one per passage (#1548 (a): the per-passage dicts and their second
+    # pass cost seconds on 1.5M passages). Filtered by the SOURCE selection and the
+    # project; never by a participant-id list built from the data (SQLite's
+    # 250,000-parameter ceiling, `sql-id-sets.md`).
+    sources: dict[str, set[int]] = {"conv": set(), "doc": set(), "col": set()}
+    wanted = set(participant_ids) if participant_ids else None
+    person_passages: dict[int, int] = defaultdict(int)
+    person_words: dict[int, int] = defaultdict(int)
+    unassigned = 0
+    arms = passage_arms(
+        db, project_id, conversation_ids=conversation_ids, document_ids=document_ids,
+        text_column_ids=text_column_ids, exclude_facilitator=exclude_facilitator)
 
     for kind, person, source, unit_id, word_count, _target, table, scope, grouped in arms:
         if grouped:
@@ -4080,10 +4149,19 @@ def get_demographic_comparison(
 
     **The test.** Per code, over the groups that HAVE participants with material
     (an empty group stays a column, marked, and leaves the test — #591's rule):
-    Fisher's exact test for two, Freeman–Halton for three or more. The p-values of
-    the codes tested in THIS result are corrected together (``correction``, discrete
-    Holm by default — `services/multiplicity.py`); stars and ``significant`` read
-    the ADJUSTED p.
+    Fisher's exact test for two, Freeman–Halton for three or more. The p-values are
+    corrected together (``correction``, discrete Holm by default —
+    `services/multiplicity.py`); stars and ``significant`` read the ADJUSTED p.
+
+    🔴 **The family is every active code that could be tested (#1607, D414), and
+    ``code_ids`` only chooses the rows.** Corrected over the ticked codes alone, ticking
+    just the best-looking of 28 codes starred it in 36% of simulated studies with no
+    difference anywhere, against 5% now (2026-12-16). So nothing below may read
+    ``code_ids`` before the correction is done.
+
+    **A code that forms the groups is not compared (D411)** — nor its synonyms, nor when
+    the grouping was made from its variable (`code_variables.codes_behind`). It has no row
+    and no test, and the basis names it (``grouping_codes``).
     """
     if unit not in cmp_basis.COMPARISON_UNITS:
         raise ValueError(f"unknown comparison unit: {unit!r}")
@@ -4109,7 +4187,8 @@ def get_demographic_comparison(
         db, project_id,
         conversation_ids=conversation_ids, document_ids=document_ids,
         text_column_ids=text_column_ids, exclude_facilitator=exclude_facilitator,
-        participant_ids=participant_ids, code_ids=code_ids,
+        participant_ids=participant_ids,
+        code_ids=None,  # #1607: every code is tested, whatever is ticked
         coder_ids=coder_ids, layer_scope=layer_scope,
     )
     sources = gathered.sources
@@ -4173,7 +4252,7 @@ def get_demographic_comparison(
         "no_coding_scope": cmp_basis.no_coding_scope(coder_ids, layer_scope),
     }
     # #1626 (D243): the group's participants with material and NO coding in scope. They
-    # count as "did not use" every code — true only once their material has been coded —
+    # count as "not applied" for every code — true only once their material has been coded —
     # so the result SAYS how many there are; the denominator and the test stay D5's.
     coded_people = gathered.coded_people
     group_totals = {
@@ -4199,13 +4278,16 @@ def get_demographic_comparison(
         .order_by(Code.is_universal.desc(), Code.numeric_id)
     )
     all_codes = code_query.all()
-    if code_ids:
-        code_id_set = set(code_ids)
-        all_codes = [c for c in all_codes if c.id in code_id_set]
+    # #1607 (D411): a code compared with itself is 100% against 0%.
+    grouping_columns = comparison_grouping_columns(
+        db, project_id, group_by_subtype, group_by_column_id)
+    behind = codes_behind(db, project_id, grouping_columns)
 
-    # Build comparison entries; the tests are corrected TOGETHER below.
+    # Build every code's entry, ticked or not; the tests are corrected TOGETHER below.
     entries = []
     for code in all_codes:
+        if code.id in behind:
+            continue
         by_group = {}
         for g in groups:
             count = _count(g, code.id)
@@ -4256,7 +4338,7 @@ def get_demographic_comparison(
             "test_omitted_reason": omitted,
         })
 
-    # 🔴 The family is the codes TESTED in this result — a code with no test (no
+    # 🔴 The family is every code TESTED, ticked or not (#1607) — a code with no test (no
     # variance, a universal code) cannot be rejected and must not widen it.
     family = [e for e in entries if e["test"] is not None]
     supports = [e["test"].pop("support") for e in family]
@@ -4280,24 +4362,37 @@ def get_demographic_comparison(
     else:
         entries.sort(key=lambda e: (e["test"] is None, e["test"]["p_adjusted"] if e["test"] else 1.0))
 
+    # Only now, with every p corrected, do the ticks choose the rows (#1607, D414).
+    if code_ids:
+        ticked = set(code_ids)
+        entries = [e for e in entries if e["code_id"] in ticked]
+
     return {
         "groups": groups,
         "group_totals": group_totals,
         "codes": entries,
-        "basis": _comparison_basis(unit, correction, len(family), tested_groups, test_omitted,
-                                   n_reachable, tarone_family_size(mins, cmp_basis.COMPARISON_ALPHA)),
+        "basis": _comparison_basis(
+            unit, correction, len(family), tested_groups, test_omitted,
+            n_reachable, tarone_family_size(mins, cmp_basis.COMPARISON_ALPHA),
+            family_shown=sum(1 for e in entries if e["test"] is not None),
+            grouping_codes=[c.name for c in all_codes if c.id in behind]),
         "scope": scope,
     }
 
 
 def _comparison_basis(unit: str, correction: str, family_size: int,
                       tested_groups: list[str], test_omitted: str | None,
-                      family_reachable: int = 0, tarone_family: int = 0) -> dict:
+                      family_reachable: int = 0, tarone_family: int = 0,
+                      family_shown: int = 0, grouping_codes: list[str] | None = None) -> dict:
     """The comparison's stated basis — every field present on every response."""
     return {
         "unit": unit,
         "correction": correction,
         "family_size": family_size,
+        # How many of the family have a row here, and the codes left out because their
+        # coding forms the groups (#1607).
+        "family_shown": family_shown,
+        "grouping_codes": grouping_codes or [],
         # How many of the family could reach significance with these group sizes
         # under THIS correction, and Tarone's effective family — both from margins.
         "family_reachable": family_reachable,

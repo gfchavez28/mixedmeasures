@@ -8,7 +8,7 @@
  * the SVG tree view never renders.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, act, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
@@ -29,10 +29,13 @@ vi.mock('@/lib/api', async () => {
   }
 })
 
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
+vi.mock('@/hooks/useBlindMode', () => ({ useBlindMode: () => ({ blind: false, withholding: false, settled: true }) }))
 vi.mock('@/layouts/ProjectLayout', () => ({
   useProjectLayout: () => ({ projectId: 1, project: { id: 1, name: 'P', codebook_frozen_at: null } }),
 }))
 
+import CodebookGuardProvider from '@/components/codebook/CodebookGuardProvider'
 import CodebookView from './CodebookView'
 
 let store: Record<string, string> = {}
@@ -51,12 +54,12 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-function renderPage() {
+function renderPage(frozen = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/projects/1/analysis/codebook']}>
-        <CodebookView />
+        <CodebookGuardProvider frozen={frozen}><CodebookView /></CodebookGuardProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -99,6 +102,17 @@ describe('#1203 — one codebook import at a time', () => {
     pick(new File(['{}'], 'codes.mmcodebook'))
     await flush()
     expect(toast.success).toHaveBeenCalledWith('2 codes created. 1 code set created')
+  })
+
+  it('#1213 — on a frozen codebook it asks first, as creating a code does', async () => {
+    importCodebook.mockResolvedValue({ codes_created: 1, scales_imported: 0, categories_created: 0, codes_skipped: 0, codes_uncategorized: 0 })
+    const pick = renderPage(true)
+    pick(new File(['{}'], 'codes.mmcodebook'))
+    await flush()
+    expect(importCodebook).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('This will add to the frozen codebook')
+    fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }))
+    await waitFor(() => expect(importCodebook).toHaveBeenCalledTimes(1))
   })
 
   it('a refused import rests the button too', async () => {

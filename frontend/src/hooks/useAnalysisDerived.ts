@@ -12,22 +12,16 @@ import {
   detectDivergingCenter,
   metricsHaveMixedScales,
   responseLabelsOf,
-  getMetricSortValue,
   metricTypeTakesGrouping,
   selectionHasOrderedScale as hasOrderedScale,
   type ChartType,
   type SortOrder,
   type LabelMode,
 } from '@/lib/chart-data'
+import { canGroupAcrossDatasets, type ChartedSelection, type SharedGrouping } from '@/lib/chart-groupings'
+import { orderMetrics, shortMetricLabels } from '@/lib/chart-options'
 import { metricDisplayLabel } from '@/lib/metric-label'
 import { CATEGORICAL_GROUPING_TYPES, CONTINUOUS_TYPES } from '@/lib/dataset-constants'
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-/** Get the display label for a metric (used for alphabetical sorting). */
-function getMetricLabel(m: MetricDefinitionResponse): string {
-  return (m.input_source_label ?? m.name).toLowerCase()
-}
 
 // ── Hook ─────────────────────────────────────────────────────────────────────
 
@@ -88,45 +82,11 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     )
   }, [analysisColumnsData, selectedColumnIds, selectedDomainIds])
 
-  // Reorder metrics based on sort mode
-  const orderedMetrics = useMemo(() => {
-    if (sortOrder === 'custom' && customOrder.length > 0) {
-      // Metrics in customOrder that still exist, in that order
-      const ordered: MetricDefinitionResponse[] = []
-      for (const id of customOrder) {
-        const m = selectedMetrics.find(mm => mm.id === id)
-        if (m) ordered.push(m)
-      }
-      // New metrics not in customOrder — appended at end
-      for (const m of selectedMetrics) {
-        if (!customOrder.includes(m.id)) ordered.push(m)
-      }
-      return ordered
-    }
-    if (sortOrder === 'asc' || sortOrder === 'desc') {
-      const copy = [...selectedMetrics]
-      copy.sort((a, b) => {
-        const aLabel = getMetricLabel(a)
-        const bLabel = getMetricLabel(b)
-        return sortOrder === 'asc' ? aLabel.localeCompare(bLabel) : bLabel.localeCompare(aLabel)
-      })
-      return copy
-    }
-    if (sortOrder === 'data_desc' || sortOrder === 'data_asc') {
-      const copy = [...selectedMetrics]
-      copy.sort((a, b) => {
-        const aVal = getMetricSortValue(a)
-        const bVal = getMetricSortValue(b)
-        // Null values sort to end
-        if (aVal == null && bVal == null) return 0
-        if (aVal == null) return 1
-        if (bVal == null) return -1
-        return sortOrder === 'data_desc' ? bVal - aVal : aVal - bVal
-      })
-      return copy
-    }
-    return selectedMetrics
-  }, [selectedMetrics, customOrder, sortOrder])
+  // The order drawn (*Variable sort*) — a Canvas embed of the saved chart asks the same function (#1442).
+  const orderedMetrics = useMemo(
+    () => orderMetrics(selectedMetrics, sortOrder, customOrder),
+    [selectedMetrics, customOrder, sortOrder],
+  )
 
   // Labels for the DnD reorder list in ChartOptionsPanel
   const metricLabelsMap = useMemo(() => {
@@ -137,31 +97,11 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     return map
   }, [selectedMetrics])
 
-  // Build short label lookup: metricId → column_name or bare column_text (no dataset prefix)
-  const shortLabelMap = useMemo(() => {
-    const map = new Map<number, string>()
-    const datasets = analysisColumnsData?.datasets ?? []
-    // Build columnId → {column_name, column_text} lookup
-    const colLookup = new Map<number, { column_name: string | null; column_text: string }>()
-    for (const ds of datasets) {
-      for (const q of ds.columns) {
-        colLookup.set(q.id, { column_name: q.column_name, column_text: q.column_text })
-      }
-    }
-    for (const m of selectedMetrics) {
-      if (m.input_source_type === 'dataset_column') {
-        const col = colLookup.get(m.input_source_id)
-        if (col) {
-          map.set(m.id, col.column_name || col.column_text)
-        }
-      } else if (m.input_source_type === 'dataset_domain' && m.config?.decompose_label) {
-        // Decomposed domain metrics use their decompose_label as short label
-        map.set(m.id, m.config.decompose_label as string)
-      }
-      // Non-decomposed domain metrics keep their default label (input_source_label) — no short form available
-    }
-    return map
-  }, [selectedMetrics, analysisColumnsData])
+  // Short labels (no dataset prefix); a Canvas embed reads the same function.
+  const shortLabelMap = useMemo(
+    () => shortMetricLabels(selectedMetrics, analysisColumnsData?.datasets.flatMap(ds => ds.columns) ?? []),
+    [selectedMetrics, analysisColumnsData],
+  )
 
   // Available scale values for proportion "values" mode picker — union of scale_labels from selected questions
   const availableScaleValues = useMemo(() => {
@@ -360,15 +300,15 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
       const anySpansMultiple = selectedDomains.some(d => d.datasets.length >= 2)
 
       if (anySpansMultiple) {
-        // Multi-dataset domain → "By Dataset" only (no demographics)
+        // Multi-dataset domain → by dataset, a shared variable, or one that answers for a person
         return { enabled: true, datasetGroupingAvailable: true, reason: '' }
       }
       // Single-dataset domain → demographic columns from that dataset
       return { enabled: true, datasetGroupingAvailable: false, reason: '' }
     }
 
-    // Column metrics only
-    if (relevantDatasetIds.size !== 1) {
+    // Variables of several datasets: only a variable that answers for a person covers them all.
+    if (relevantDatasetIds.size !== 1 && !canGroupAcrossDatasets(analysisColumnsData, relevantDatasetIds)) {
       return {
         enabled: false,
         datasetGroupingAvailable: false,
@@ -384,10 +324,17 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
   // Decompose: show individual variables within a domain
   const canDecompose = selectedDomainIds.size > 0 && metricType !== 'domain_aggregate'
 
-  // Shared demographics across datasets in multi-dataset domains
-  const sharedDemographics = useMemo(() => {
+  // What is charted, for the menus that group it.
+  const charted = useMemo<ChartedSelection>(
+    () => ({ datasetIds: relevantDatasetIds, columnIds: selectedColumnIds, domainIds: selectedDomainIds }),
+    [relevantDatasetIds, selectedColumnIds, selectedDomainIds],
+  )
+
+  // The variables the datasets of a charted variable group share, paired as the server pairs them
+  // (`SHARED_GROUPING_TYPES`, the types its `demographics` list holds).
+  const sharedGroupings = useMemo<SharedGrouping[]>(() => {
     if (!groupByAvailability.datasetGroupingAvailable) return []
-    const allDemographics = analysisColumnsData?.demographics ?? []
+    const candidates = analysisColumnsData?.demographics ?? []
     const domains = analysisColumnsData?.domains ?? []
     const selectedDomains = domains.filter(d => selectedDomainIds.has(d.id))
 
@@ -400,30 +347,30 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     }
     if (relevantDsNames.size < 2) return []
 
-    // Group demographics by match key: subtype (primary) > column_name lowercase (fallback)
-    const groups = new Map<string, typeof allDemographics>()
-    for (const demo of allDemographics) {
-      if (!relevantDsNames.has(demo.dataset_name)) continue
-      const key = demo.subtype
-        ? `subtype:${demo.subtype.toLowerCase()}`
-        : demo.column_name
-          ? `name:${demo.column_name.trim().toLowerCase()}`
+    // Grouped by match key: subtype (primary) > column_name lowercase (fallback)
+    const groups = new Map<string, typeof candidates>()
+    for (const item of candidates) {
+      if (!relevantDsNames.has(item.dataset_name)) continue
+      const key = item.subtype
+        ? `subtype:${item.subtype.toLowerCase()}`
+        : item.column_name
+          ? `name:${item.column_name.trim().toLowerCase()}`
           : null
       if (!key) continue
       if (!groups.has(key)) groups.set(key, [])
-      groups.get(key)!.push(demo)
+      groups.get(key)!.push(item)
     }
 
     // Keep groups covering at least 2 relevant datasets
-    const result: Array<{ anchor: typeof allDemographics[0]; label: string; datasetNames: string[] }> = []
-    for (const [, demos] of groups) {
-      const coveredDs = new Set(demos.map(d => d.dataset_name))
-      if (coveredDs.size >= 2) {
-        // Use first as anchor, derive a clean label
-        const anchor = demos[0]
-        const label = anchor.column_name || anchor.column_text
-        result.push({ anchor, label, datasetNames: Array.from(coveredDs) })
-      }
+    const people = analysisColumnsData?.people_dataset_id ?? null
+    const result: SharedGrouping[] = []
+    for (const [, items] of groups) {
+      const datasetNames = Array.from(new Set(items.map(d => d.dataset_name)))
+      // 🔴 Never the participant table's own: the server gives that one no partner, since it
+      // answers for a person in every linked survey, and the menu lists it under the table.
+      const anchor = items.find(d => d.dataset_id !== people)
+      if (datasetNames.length < 2 || !anchor) continue
+      result.push({ anchor, label: anchor.column_name || anchor.column_text, datasetNames })
     }
     return result
   }, [groupByAvailability.datasetGroupingAvailable, analysisColumnsData, selectedDomainIds])
@@ -454,14 +401,14 @@ export function useAnalysisDerived(params: UseAnalysisDerivedParams) {
     hasMixedTypes,
     selectionHasOrderedScale,
     divergingCenterAuto,
-    relevantDatasetIds,
     selectedColumnIdsKey,
     crossTabEligibleColumns,
     groupByAvailability,
     canGroupBy,
     groupByDisabledReason,
     canDecompose,
-    sharedDemographics,
+    sharedGroupings,
+    charted,
     availableGroupValues,
   }
 }

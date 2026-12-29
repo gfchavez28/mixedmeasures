@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { X, ChevronRight, ChevronDown, ExternalLink, Power, PowerOff, FolderInput, Trash2, StickyNote, Merge, FolderPlus, Gauge } from 'lucide-react'
+import { X, ChevronRight, ChevronDown, ExternalLink, Pencil, Power, PowerOff, FolderInput, Trash2, StickyNote, Merge, FolderPlus, Gauge, Scale } from 'lucide-react'
 import { toast } from 'sonner'
 import { codesApi, categoriesApi, codeAnalysisApi, memosApi } from '@/lib/api'
 import { invalidateDerivedCounts } from '@/lib/coding-cache'
@@ -20,7 +20,11 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
+import { COMPARE_BY_CODE_LABEL, compareByCodeBlocked } from '@/lib/code-variables'
+import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import { ColorSwatchPicker } from '@/components/ColorSwatchPicker'
 import { ColorDotButton } from '@/components/ColorDotButton'
 import CategoryTreePicker from './CategoryTreePicker'
@@ -29,7 +33,8 @@ import MagnitudeScaleDialog from '@/components/MagnitudeScaleDialog'
 import MagnitudeScaleMarker from '@/components/MagnitudeScaleMarker'
 import { formatMagnitude, scaleRange } from '@/lib/magnitude'
 import { offersScaleDoor, scaleDoorProps, scaleDoorVerb } from '@/lib/rating-scale-door'
-import { MODE_DISABLED_CLASS } from '@/lib/mode-disabled'
+import { offersDelete, offersRename, type CodeEdit } from '@/lib/code-edit-doors'
+import CodeDescription, { type DescriptionDrafts } from './CodeDescription'
 
 interface UndoMoveCode {
   type: 'move-code'
@@ -104,6 +109,11 @@ interface CodebookPeekPanelProps {
   onMerge?: () => void
   onMergeCategories?: () => void
   onGroupInto?: () => void
+  onCompareScores: (code: { id: number; name: string }) => void
+  /** A blind viewer may not compare by a code that holds colleagues' coding. */
+  compareHidden: boolean
+  onEditCode: (kind: CodeEdit, code: { id: number; name: string }) => void
+  descriptionDrafts: DescriptionDrafts
 }
 
 interface CodeLookup {
@@ -213,6 +223,10 @@ export default function CodebookPeekPanel({
   onMerge,
   onMergeCategories,
   onGroupInto,
+  onCompareScores,
+  compareHidden,
+  onEditCode,
+  descriptionDrafts,
 }: CodebookPeekPanelProps) {
   const isMultiSelectMode = (multiSelect?.size ?? 0) > 1
   const queryClient = useQueryClient()
@@ -286,13 +300,15 @@ export default function CodebookPeekPanel({
 
   // ── Local state ────────────────────────────────────────────────────────
 
-  const [editingDesc, setEditingDesc] = useState(false)
-  const [descValue, setDescValue] = useState('')
+  // ⚠️ This panel outlives the code or category it shows, and so does its state. What is typed or set for ONE of
+  // them is kept by its id, or *Save* writes it onto the next (#2274).
   const [showMoveTo, setShowMoveTo] = useState(false)
   const [deletingCategory, setDeletingCategory] = useState<CodebookCategoryNode | null>(null)
   const [colorPickerOpen, setColorPickerOpen] = useState(false)
-  // #1946 (a): the selected code's rating-scale dialog.
-  const [scaleOpen, setScaleOpen] = useState(false)
+  // #1946 (a): the code whose rating-scale dialog is open. The dialog reads the scale once, as it opens, and the
+  // browser's Back can change the code under it (#2274): then it closes, and does not come back with its code.
+  const [scaleOpenFor, setScaleOpenFor] = useState<number | null>(null)
+  if (scaleOpenFor !== null && !(isCodeSelection && scaleOpenFor === entityId)) setScaleOpenFor(null)
 
   // ── Invalidation ──────────────────────────────────────────────────────
 
@@ -337,12 +353,6 @@ export default function CodebookPeekPanel({
   })
 
   // ── Handlers ──────────────────────────────────────────────────────────
-
-  const handleSaveDesc = useCallback(() => {
-    if (!codeLookup) return
-    updateCodeMut.mutate({ codeId: codeLookup.code.id, data: { description: descValue || null } })
-    setEditingDesc(false)
-  }, [codeLookup, descValue, updateCodeMut])
 
   const handleToggleActive = useCallback(() => {
     if (!codeLookup) return
@@ -599,6 +609,7 @@ export default function CodebookPeekPanel({
     const { code, categoryChain } = codeLookup
     const parentCat = categoryChain.length > 0 ? categoryChain[categoryChain.length - 1] : null
     const color = getCodeColor(code, parentCat?.color ?? null)
+    const compareBlocked = compareByCodeBlocked(code, compareHidden)
 
     return (
       <div className="p-3 space-y-3">
@@ -638,7 +649,21 @@ export default function CodebookPeekPanel({
             </PopoverContent>
           </Popover>
           <div className="flex-1 min-w-0">
-            <h3 className="text-sm font-semibold text-mm-text truncate">{code.name}</h3>
+            <div className="flex items-center gap-1">
+              <h3 className="text-sm font-semibold text-mm-text truncate">{code.name}</h3>
+              {offersRename(code) && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 shrink-0"
+                  onClick={() => onEditCode('rename', code)}
+                  aria-label={`Rename ${code.name}`}
+                  title="Rename code"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
             {code.is_universal && (
               <span className="text-[10px] text-mm-text-faint uppercase">Universal</span>
             )}
@@ -659,6 +684,39 @@ export default function CodebookPeekPanel({
           { label: 'Quoted', value: code.excerpt_count },
         ]} />
 
+        {/* What can be done with the code's coding (row 62, mockup 4 B). Items act by `onClick`
+            alone, never `onSelect` beside it (`AddVariableMenu`'s note: both would fire). */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" className="h-8 w-full text-xs">
+              Analyze
+              <ChevronDown className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-w-[calc(100vw-1rem)]">
+            {code.segment_count > 0 && (
+              <DropdownMenuItem className="text-xs" onClick={handleViewSegments}>
+                <ExternalLink className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                {code.segment_count === 1 ? 'View the segment' : `View all ${code.segment_count} segments`}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              {...modeDisabledProps<HTMLDivElement>({
+                label: COMPARE_BY_CODE_LABEL, blockedReason: compareBlocked,
+                onActivate: () => onCompareScores({ id: code.id, name: code.name }),
+              })}
+              className="max-w-64 items-start text-xs aria-disabled:cursor-not-allowed"
+            >
+              <Scale className={`mr-2 mt-px h-3.5 w-3.5 flex-none ${compareBlocked ? 'opacity-50' : ''}`} aria-hidden="true" />
+              <span>
+                <span className={compareBlocked ? 'opacity-50' : undefined}>{COMPARE_BY_CODE_LABEL}</span>
+                {/* On screen, undimmed: a greyed item with its reason in a hover title looks broken. */}
+                {compareBlocked && <span className="mt-0.5 block text-mm-text-secondary first-letter:uppercase">{compareBlocked}.</span>}
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         {/* Breadcrumb */}
         {categoryChain.length > 0 && (
           <div>
@@ -670,44 +728,13 @@ export default function CodebookPeekPanel({
         {/* Description */}
         <div>
           <div className="text-[10px] text-mm-text-faint uppercase tracking-wide mb-1">Description</div>
-          {editingDesc ? (
-            <div className="space-y-1.5">
-              <textarea
-                value={descValue}
-                onChange={e => setDescValue(e.target.value)}
-                aria-label="Code description"
-                className="w-full text-xs rounded-md border border-mm-border-subtle bg-mm-bg text-mm-text p-2 focus:outline-none focus:ring-1 focus:ring-mm-blue/50 resize-y min-h-[60px]"
-                placeholder="Add a description..."
-                autoFocus
-              />
-              <div className="flex gap-1.5">
-                <button
-                  onClick={handleSaveDesc}
-                  className="text-[11px] px-2 py-0.5 rounded bg-mm-blue-fill text-mm-on-fill hover:bg-mm-blue-fill/90"
-                >
-                  Save
-                </button>
-                <button
-                  onClick={() => setEditingDesc(false)}
-                  className="text-[11px] px-2 py-0.5 rounded text-mm-text-muted hover:text-mm-text-secondary"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p
-              className={`text-xs cursor-pointer rounded px-1.5 py-1 -mx-1.5 hover:bg-mm-surface-hover transition-colors ${
-                code.description ? 'text-mm-text' : 'text-mm-text-faint italic'
-              }`}
-              onClick={() => {
-                setDescValue(code.description || '')
-                setEditingDesc(true)
-              }}
-            >
-              {code.description || 'Click to add description...'}
-            </p>
-          )}
+          <CodeDescription
+            key={code.id}
+            codeId={code.id}
+            description={code.description}
+            drafts={descriptionDrafts}
+            onSave={description => updateCodeMut.mutate({ codeId: code.id, data: { description } })}
+          />
         </div>
 
         {/* #1946 (a): the rating scale is declared where the code is defined.
@@ -739,17 +766,17 @@ export default function CodebookPeekPanel({
             <button
               type="button"
               className={`mt-1 flex items-center gap-1.5 text-xs text-mm-blue-text hover:underline ${MODE_DISABLED_CLASS} aria-disabled:no-underline`}
-              {...scaleDoorProps<HTMLButtonElement>(code, () => setScaleOpen(true))}
+              {...scaleDoorProps<HTMLButtonElement>(code, () => setScaleOpenFor(code.id))}
             >
               <Gauge className="w-3 h-3" aria-hidden="true" />
               {scaleDoorVerb(code)}…
             </button>
-            {scaleOpen && (
+            {scaleOpenFor === code.id && (
               <MagnitudeScaleDialog
                 projectId={projectId}
                 code={code}
                 open
-                onOpenChange={setScaleOpen}
+                onOpenChange={open => { if (!open) setScaleOpenFor(null) }}
               />
             )}
           </div>
@@ -857,15 +884,14 @@ export default function CodebookPeekPanel({
             }
           </button>
         </div>
-
-        {/* View segments link */}
-        {code.segment_count > 0 && (
+        {offersDelete(code, code.segment_count) && (
           <button
-            onClick={handleViewSegments}
-            className="flex items-center gap-1.5 text-xs text-mm-blue-text hover:underline"
+            type="button"
+            onClick={() => onEditCode('delete', code)}
+            className="flex min-h-6 items-center gap-1.5 text-xs text-red-600 dark:text-red-400 hover:underline"
           >
-            <ExternalLink className="w-3 h-3" />
-            View all {code.segment_count} segments
+            <Trash2 className="w-3 h-3" aria-hidden="true" />
+            Delete code…
           </button>
         )}
       </div>

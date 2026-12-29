@@ -6,10 +6,18 @@ import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, C
 import { useProjectLayout } from '@/layouts/ProjectLayout'
 import MaterialsTagInline from '../MaterialsTagInline'
 
+/**
+ * A picture's name, as the upload makes it: `services/canvas_export.py::IMAGE_NAME`. The name is whatever
+ * the section or a project file says, and it goes into an address: `../export-project` asked for a whole
+ * project export, and logged one nobody made (#2209).
+ */
+const IMAGE_NAME = /^[a-zA-Z0-9_-]+\.[a-z]+$/
+
 export default function ImageEmbedView({ node, updateAttributes, deleteNode, selected, editor }: NodeViewProps) {
   const { projectId } = useProjectLayout()
   const { imageId, alt, width: storedWidth, materialTag, tagNote } = node.attrs
-  const src = imageId ? `/api/projects/${projectId}/canvas-images/${imageId}` : ''
+  const src = typeof imageId === 'string' && IMAGE_NAME.test(imageId)
+    ? `/api/projects/${projectId}/canvas-images/${imageId}` : ''
   const isEditable = editor?.isEditable ?? true
 
   const [editingAlt, setEditingAlt] = useState(false)
@@ -67,13 +75,15 @@ export default function ImageEmbedView({ node, updateAttributes, deleteNode, sel
   }, [liveWidth, updateAttributes])
 
   const displayWidth = resizing ? liveWidth : (Number(storedWidth) || 100)
+  // See ChartEmbedView (#2271 b).
+  const embedName = `Image${alt ? `: ${String(alt).slice(0, 60)}` : ''}`
 
   return (
     <NodeViewWrapper
       className={`group/material relative my-3 ${selected ? 'ring-2 ring-mm-blue/30' : ''}`}
       data-type="image-embed"
       role="figure"
-      aria-label={`Image${alt ? `: ${String(alt).slice(0, 60)}` : ''}${materialTag ? ` (${materialTag})` : ''}`}
+      aria-label={`${embedName}${materialTag ? ` (${materialTag})` : ''}`}
     >
       <ContextMenu>
         <ContextMenuTrigger asChild>
@@ -94,13 +104,14 @@ export default function ImageEmbedView({ node, updateAttributes, deleteNode, sel
                     type="button"
                     onClick={deleteNode}
                     className="opacity-0 group-hover/material:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded text-mm-text-faint hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30"
-                    aria-label="Remove from canvas"
+                    aria-label={`Remove from canvas, ${embedName}`}
                     title="Remove from canvas"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
                 <MaterialsTagInline
+                  embedName={embedName}
                   tag={materialTag ?? null}
                   tagNote={tagNote ?? null}
                   onTagChange={tag => updateAttributes({ materialTag: tag })}

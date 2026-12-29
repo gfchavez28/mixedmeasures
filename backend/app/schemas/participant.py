@@ -145,6 +145,63 @@ class ParticipantListResponse(BaseModel):
     total: int
 
 
+# ── The codes on one person's words (row 63, D420) ───────────────────────────
+
+
+class PassageCounts(BaseModel):
+    """Passages by kind. REQUIRED, all three: a kind left out reads as none."""
+    turns: int
+    document_segments: int
+    answers: int
+
+
+class PersonCode(BaseModel):
+    code_id: int
+    code_name: str
+    category_name: str | None
+    applied_to: PassageCounts
+
+
+class ParticipantCodesResponse(BaseModel):
+    #: Everything they said that a code could be applied to. Not narrowed by a coder scope.
+    material: PassageCounts
+    coded: PassageCounts
+    codes: list[PersonCode]
+    #: Their role as the comparison groups by it, or None: compared with everyone.
+    role: str | None
+    #: The codes all of their material is marked fully coded for. 🔴 While blind, by the
+    #: viewer's own marks only (`services/participant_codes.py::_finished`).
+    finished_code_ids: list[int]
+
+
+class CodePeople(BaseModel):
+    code_id: int
+    people: int
+
+
+class CodeGroupCounts(BaseModel):
+    #: None = everyone with material.
+    role: str | None
+    people: int
+    #: Of those, how many have nothing coded: they count as *not applied* for every code (#1626).
+    without_coding: int
+    codes: list[CodePeople]
+
+
+class CodeName(BaseModel):
+    code_id: int
+    code_name: str
+
+
+class ParticipantCodeCountsResponse(BaseModel):
+    codes: list[CodeName]
+    #: None when fewer than two people have material: nobody to compare with.
+    everyone: CodeGroupCounts | None
+    roles: list[CodeGroupCounts]
+    #: #2036 — the roles were read from a participant table its last refresh no longer matches.
+    participant_table_out_of_date: bool
+
+
 # ── Withdrawal report (#702(2)) ──────────────────────────────────────────────
 
 
@@ -289,6 +346,10 @@ class WithdrawalReportResponse(BaseModel):
     # #1674 D357 — REQUIRED (#1123's rule), NOT part of `total_items`: the drift stamps the
     # withdrawal clears (`canvas_embed_scrub.count_drift_stamps`).
     canvas_drift_stamps: int
+    # Row 63 (D421) — REQUIRED (#1123's rule): memos about them, which the withdrawal deletes
+    # (in `total_items`), and the canvas copies of those memos it clears (not in it).
+    memos_about: int
+    canvas_memo_copies: int
     # #1606 D234/D235 — REQUIRED (#1123's rule), NOT part of `total_items`: where their
     # data still is that this withdrawal does not reach.
     other_projects_with_identifier: WithdrawalOtherProjects

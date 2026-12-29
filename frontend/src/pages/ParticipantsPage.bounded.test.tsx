@@ -30,6 +30,7 @@ vi.mock('@/lib/api', () => ({
   retryUnanswered: () => false,
 }))
 vi.mock('@/layouts/ProjectLayout', () => ({ useProjectLayout: () => ({ projectId: 1 }) }))
+vi.mock('@/components/participant-page', async () => await import('@/test-support/participant-page-stub'))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 // A table row here is a checkbox, three icon buttons and a popover: at the real
 // limit the "Show more" case (200 rows, then 400) took 7.0 s in jsdom, past the

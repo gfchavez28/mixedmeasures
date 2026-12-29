@@ -52,6 +52,13 @@ describe('describeManagedColumn', () => {
     expect(words).not.toContain('mean')
   })
 
+  it('says what a code column holds and whose coding it is (ROADMAP row 62)', () => {
+    expect(describeManagedColumn({ kind: 'code_applied', code_id: 3, basis: 'team_decision' })).toBe(
+      'Whether this code was applied to this person’s material — the team’s coding, agreed where two or more people coded a passage.')
+    expect(describeManagedColumn({ kind: 'fully_coded', basis: 'one_coder' })).toBe(
+      'Whether all of this person’s material is fully coded — one coder’s own coding.')
+  })
+
   it('says a kind it does not know is tool-maintained, rather than nothing', () => {
     expect(describeManagedColumn({ kind: 'magnitude_spread', code_id: 3 }))
       .toContain('maintains')

@@ -5,7 +5,7 @@
  *   - confident:  cross-dataset cluster with `members_paired` populated.
  *                 Amber accent. Shows pair-pill list grouped by EG.
  *   - unpaired:   cross-dataset cluster where auto-pair couldn't decide.
- *                 Greyed accent. "Manual pairing required after creation."
+ *                 Greyed accent. No Accept: the server makes no such group (#2192).
  *   - single:     single-dataset cluster (no pairing needed).
  *                 Green accent. Standard list of members.
  *
@@ -31,7 +31,7 @@ import type { DomainSuggestion } from '@/lib/api/analysis-domains'
 import { Button } from '@/components/ui/button'
 import { Sparkles, Check, Pencil, X, AlertTriangle, Link2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getGhostState } from './ghost-state'
+import { canAccept, getGhostState } from './ghost-state'
 
 interface SuggestionGhostRowProps {
   suggestion: DomainSuggestion
@@ -112,7 +112,7 @@ export function SuggestionGhostRow({
       aria-label={ariaLabel}
       data-testid={`suggestion-ghost-${index}`}
       data-state={state}
-      className="mb-5 flex items-stretch gap-[10px]"
+      className="mb-5 flex flex-wrap items-stretch gap-[10px]"
     >
       {/* Label gutter — matches Bracket's 210px column */}
       <div
@@ -147,10 +147,11 @@ export function SuggestionGhostRow({
         )}
       </div>
 
-      {/* Frame — member preview + actions */}
+      {/* Frame — member preview + actions. Beside the open Unassigned panel at 640 px the label leaves
+          it 54 px, where its words ran over the label: with no room for 280 it goes below (#2192). */}
       <div
         className={cn(
-          'flex-1 min-w-0 flex flex-col px-4 py-3 rounded-r-md border-2 border-dashed',
+          'grow basis-[280px] min-w-0 flex flex-col px-4 py-3 rounded-r-md border-2 border-dashed',
           accentClasses.frame,
         )}
       >
@@ -194,7 +195,12 @@ export function SuggestionGhostRow({
         </div>
 
         {/* Actions */}
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {!canAccept(suggestion) && (
+            <p className="mr-auto text-xs text-mm-text-muted">
+              These could not be matched one to one. Group them yourself from Unassigned.
+            </p>
+          )}
           {onEdit && (
             <Button
               variant="ghost"
@@ -217,16 +223,17 @@ export function SuggestionGhostRow({
             <X className="w-3.5 h-3.5 mr-1" aria-hidden />
             Dismiss
           </Button>
-          <Button
-            variant={state === 'unpaired' ? 'outline' : 'default'}
-            size="sm"
-            onClick={() => onAccept(suggestion)}
-            disabled={isAccepting}
-            aria-label={`Accept suggestion ${suggestion.name}`}
-          >
-            <Check className="w-3.5 h-3.5 mr-1" aria-hidden />
-            Accept
-          </Button>
+          {canAccept(suggestion) && (
+            <Button
+              size="sm"
+              onClick={() => onAccept(suggestion)}
+              disabled={isAccepting}
+              aria-label={`Accept suggestion ${suggestion.name}`}
+            >
+              <Check className="w-3.5 h-3.5 mr-1" aria-hidden />
+              Accept
+            </Button>
+          )}
         </div>
       </div>
     </section>

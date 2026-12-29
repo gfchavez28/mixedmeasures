@@ -8,7 +8,8 @@ import type { QueryClient } from '@tanstack/react-query'
  * client stopped waiting for may still have finished), a create, a duplicate, a
  * delete, a merge. Call it BEFORE `navigate`, so the page being opened finds
  * nothing cached and asks the server. #1226: and whenever a SOURCE is deleted —
- * source ids are reused too (below).
+ * source ids are reused too (below). #2199: and whenever a person or a source is
+ * RENAMED — nearly every page says the name.
  *
  * 🔴 **Why every INACTIVE query, and not "the queries keyed on this project id".**
  * SQLite reuses ids (no AUTOINCREMENT), measured on a scratch copy (2026-10-14b):

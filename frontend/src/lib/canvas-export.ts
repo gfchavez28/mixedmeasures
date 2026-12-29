@@ -5,6 +5,7 @@
  * and fetches chart metric data via quickCompute for table rendering.
  */
 
+import { excludedGroupsSentence } from '@/lib/groupings-tried'
 import {
   metricsApi,
   codeAnalysisApi,
@@ -63,8 +64,9 @@ import {
   type ChartType,
 } from '@/lib/chart-data'
 import {
-  comparisonMethodNote, correctionName, deltaIntervalVisual, describeOmittedTest, unitCount,
+  comparisonMethodNote, correctionName, deltaIntervalVisual, describeOmittedTest, groupingCodesNote, unitCount,
 } from '@/lib/comparison-basis'
+import { drawsCounts, drawsGroupOrganization, orderMetrics, shapeOptionsOf, shortMetricLabels } from '@/lib/chart-options'
 import { noCodingNote, noCodingScope } from '@/lib/coding-completeness'
 import { ciLabel } from '@/lib/ci-label'
 import { COOCCURRENCE_RULE } from '@/lib/cooccurrence-rule'
@@ -79,7 +81,10 @@ import {
   qualChartHasEnoughToFetch,
   extractComparisonParams,
   extractCrossTabParams,
-  extractGroupDisplayOptions,
+  savedChartType,
+  savedDescriptivesChart,
+  needsVariableList,
+  drawnCategoryOrder,
   quantChartKind,
   qualChartRefusal,
   type QualChartKind,
@@ -88,11 +93,15 @@ import {
 import { isQualitativeMaterialConfig } from '@/lib/material-kind'
 import { describeUndefined, formatStat, NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 import {
-  effectSizeText, groupStatHeaders, groupStatTexts, hasDifferenceColumn, meanDifference,
-  pCellText, testStatisticText,
+  adjustedPCellText, adjustedPHeader, comparisonListNote, effectSizeText, groupStatHeaders, groupStatTexts,
+  hasDifferenceColumn, meanDifference, pCellText, testStatisticText,
 } from '@/lib/group-comparison-display'
+import { isAdjusted } from '@/lib/list-correction'
 import { untestedGroupsNote } from '@/lib/untested-groups'
-import { describeUnavailable } from '@/lib/comparison-unavailable'
+import { chartGroupNotes, chartWithheldLine, groupedByLine, groupsUnavailableLine } from '@/lib/chart-groups'
+import { noGroupsLine, qualBarGroupsSaid, qualGroupCodeCount, qualGroupNames } from '@/lib/qual-chart-groups'
+import { unavailableLine } from '@/lib/comparison-unavailable'
+import { recordsLeftOutNote } from '@/lib/records-left-out'
 import { computeRequest, displayCoderScope, JOINT_DISPLAY_NODE, readDisplay, type JointDisplay } from '@/lib/joint-display'
 import {
   buildJointDisplayReport, computeFailureText, NO_GROUPING_TEXT, reportToDocx, reportToHtml, reportToMarkdown,
@@ -224,11 +233,12 @@ const QUAL_KINDS_ASKING_THE_VIEWER: ReadonlySet<QualChartKind> = new Set<QualCha
   'heatmap', 'bar', 'stacked_bar', 'summary', 'comparison_table', 'comparison_bar',
 ])
 
-/** A chart exported as ONE sentence in place of its table (Markdown, HTML; Word reads no table,
- *  so it prints its own "Chart data unavailable"). The sentence may name a user's variable, so
- *  it is escaped as it enters (#1422 / #1339) — a plain paragraph, as a table's note is. */
+/** A chart exported as ONE sentence in place of its table, in every format (Word printed its own
+ *  "Chart data unavailable" until #1637). The sentence may name a user's variable, so it
+ *  is escaped as it enters Markdown and HTML (#1422 / #1339) — a plain paragraph, as a table's
+ *  note is. */
 function sentenceExport(materialId: number, why: string) {
-  return { materialId, md: mdBlock(why), html: `<p><em>${esc(why)}</em></p>` }
+  return { materialId, md: mdBlock(why), html: `<p><em>${esc(why)}</em></p>`, message: why }
 }
 
 /** Fetch chart data for all chart-embeds and convert to tables. */
@@ -240,16 +250,28 @@ export async function fetchChartTables(
   const charts = collectChartEmbeds(themes)
   if (charts.length === 0) return new Map()
 
-  const results = await Promise.allSettled(charts.map(chart => shapeChartTable(projectId, chart, timelineLens)))
+  // The project's variables, for the charts that need them: asked once, however many do.
+  let variables: ReturnType<typeof readVariables> | undefined
+  const sharedVariables = () => (variables ??= readVariables(projectId))
+  const results = await Promise.allSettled(
+    charts.map(chart => shapeChartTable(projectId, chart, timelineLens, sharedVariables)),
+  )
 
   const map = new Map<number, ChartExportTable>()
   for (const r of results) {
     if (r.status === 'fulfilled' && r.value.md) {
-      map.set(r.value.materialId, { md: r.value.md, html: r.value.html, table: r.value.table ?? null })
+      map.set(r.value.materialId, {
+        md: r.value.md, html: r.value.html, table: r.value.table ?? null,
+        ...(r.value.message ? { message: r.value.message } : {}),
+      })
     }
   }
   return map
 }
+
+/** Every variable of the project, or `null` when they cannot be read (full names, Natural order: the embed's rule). */
+const readVariables = (projectId: number) =>
+  metricsApi.analysisColumns(projectId).then(r => r.datasets.flatMap(d => d.columns)).catch(() => null)
 
 /**
  * ONE saved chart's table, shaped as its chart embed exports it — the dispatch below is the
@@ -261,7 +283,8 @@ export async function shapeChartTable(
   projectId: number,
   chart: ChartInfo,
   timelineLens: TimelineExportLens,
-): Promise<{ materialId: number; md: string; html: string; table?: ExportTable }> {
+  variablesOf: () => ReturnType<typeof readVariables> = () => readVariables(projectId),
+): Promise<{ materialId: number; md: string; html: string; table?: ExportTable; message?: string }> {
   // #652 slab 1: a qualitative embed reads a different endpoint. Without
   // this branch `extractComputeParams` finds no columns or domains and the
   // chart exports as an EMPTY table in Markdown, HTML, PDF and the docx
@@ -279,7 +302,7 @@ export async function shapeChartTable(
     if (viewer == null && QUAL_KINDS_ASKING_THE_VIEWER.has(qualChartKind(qualParams)!)) {
       return sentenceExport(chart.materialId, NO_VIEWER_SENTENCE)
     }
-    let table: ExportTable | null
+    let table: ExportTable | string | null
     try {
       table = await qualChartTable(projectId, qualParams, timelineLens, ratingsViewerField(viewer?.coderIds ?? null))
     } catch (e) {
@@ -287,6 +310,7 @@ export async function shapeChartTable(
       if (refusal == null) throw e
       return sentenceExport(chart.materialId, refusal)
     }
+    if (typeof table === 'string') return sentenceExport(chart.materialId, table)
     if (!table || table.rows.length === 0) return { materialId: chart.materialId, md: '', html: '' }
     return tableExport(chart.materialId, table)
   }
@@ -304,7 +328,7 @@ export async function shapeChartTable(
   const scope = analysisScope(timelineLens.blind, timelineLens.self)
   if (scope == null) {
     const why = NO_VIEWER_SENTENCE
-    return { materialId: chart.materialId, md: `*[${why}]*`, html: `<p><em>${why}</em></p>` }
+    return { materialId: chart.materialId, md: `*[${why}]*`, html: `<p><em>${why}</em></p>`, message: why }
   }
   const coderIds = scope.coderIds
 
@@ -337,12 +361,12 @@ export async function shapeChartTable(
     if (cmp.request == null) return { materialId: chart.materialId, md: '', html: '' }
     const data = await comparisonsApi.groupComparison(projectId, { ...cmp.request, ...coderIdsField(coderIds) })
     // #1423: the table's own mean-or-median switch, from the same saved config.
-    const table = comparisonExportTable(data, cmp.nonparametric)
+    const table = comparisonExportTable(data, cmp.nonparametric, cmp.excludedGroups, cmp.groupingsTried)
     if (!table) {
       // #1615 (lead, from r6's found-beside): a comparison the server answered with a
       // reason (D275's rating score while blind, or any other) says it in the file as the
       // embed says it on screen — never the generic "not available".
-      const why = describeUnavailable(data.unavailable_reason)?.title
+      const why = unavailableLine(data.unavailable_reason, data.left_out)
       return why ? sentenceExport(chart.materialId, why) : { materialId: chart.materialId, md: '', html: '' }
     }
     return tableExport(chart.materialId, table)
@@ -380,12 +404,28 @@ export async function shapeChartTable(
   const metrics = result.metrics ?? []
   if (metrics.length === 0) return { materialId: chart.materialId, md: '', html: '' }
 
-  const chartType = (chart.config.chart_type as ChartType) ?? detectChartType(metrics)
+  const chartType = savedChartType(chart.config) ?? detectChartType(metrics)
   const metricType = params.metricType
-  // #1406 — the groups the embed shows, from the function the renderer reads.
-  const groupOpts = extractGroupDisplayOptions(chart.config)
   const binWidth = (chart.config.formatting as { binWidth?: number | null } | undefined)?.binWidth
-  const table = convertMetrics(metrics, chartType, metricType, groupOpts, binWidth)
+  // #2030: no group to draw, and why, as the embed says it.
+  const noGroups = chartWithheldLine(metrics) ?? groupsUnavailableLine(metrics, chartType)
+  if (noGroups) return sentenceExport(chart.materialId, noGroups)
+  // The answers, groups, order and names the embed draws, from the function it reads (#1406, #1442, #1489).
+  const saved = savedDescriptivesChart(chart.config)
+  const variables = needsVariableList(saved) ? await variablesOf() : null
+  const table = convertMetrics(
+    orderMetrics(metrics, saved.options.sortOrder, saved.customOrder),
+    chartType, metricType,
+    shapeOptionsOf({
+      ...saved.options,
+      categoryOrder: drawnCategoryOrder(saved.options.categoryOrder, variables, params, chartType),
+      // The page keeps the choice when the chart type changes; only two types draw it.
+      groupOrganization: drawsGroupOrganization(chartType) ? saved.options.groupOrganization : 'variable-first',
+    }),
+    saved.labelMode === 'short' ? shortMetricLabels(metrics, variables ?? []) : undefined,
+    drawsCounts(chartType, saved.options),
+    binWidth,
+  )
   // A table the shapers could not build still says so in the Markdown and
   // HTML; the `.docx` then reads "Chart data unavailable" for it.
   if (!table) {
@@ -395,7 +435,11 @@ export async function shapeChartTable(
       html: '<p><em>Chart data could not be converted to table</em></p>',
     }
   }
-  return tableExport(chart.materialId, table)
+  // Row 62 (3c): what the picture says of its groups, under the table that stands in for it.
+  const about = [groupedByLine(metrics, chartType), ...chartGroupNotes(metrics, chartType)]
+    .filter((n): n is string => n != null)
+    .map(n => (n.endsWith('.') ? n : `${n}.`))
+  return tableExport(chart.materialId, about.length ? { ...table, note: about.join(' ') } : table)
 }
 
 // ── Joint displays (ROADMAP row 56, D174) ────────────────────────────────────────
@@ -559,12 +603,13 @@ interface ExportTables {
  * image. The server derives none of its own (its `_get_chart_table_data` read
  * a grouped metric's missing-group bucket, and ignored the embed's grouping,
  * proportion settings and exclusions), so a Word table is the one the Markdown
- * and HTML exports print.
+ * and HTML exports print — or the sentence they print where there is none.
  */
 export function docxChartTables(tables: Map<number, ChartExportTable>): Map<number, ExportTable> {
   const out = new Map<number, ExportTable>()
   for (const [materialId, t] of tables) {
     if (t.table) out.set(materialId, t.table)
+    else if (t.message) out.set(materialId, { headers: [], rows: [], message: t.message })
   }
   return out
 }
@@ -638,7 +683,8 @@ function crossTabExportTable(
  * - `Δ (A − B)` where the table shows its Difference column (two groups, a
  *   variance-based test);
  * - `Test` — the strip's `F(2, 15) = 42.35`; `p` — the table's `.002` / `<.001`, with
- *   the method the data chose (#1326 D58); `Effect size` — the strip's
+ *   the method the data chose (#1326 D58); then `p adjusted (Holm)` where the list of
+ *   variables was corrected (#1859); `Effect size` — the strip's
  *   `ω² = 0.82 (large)`, with d's interval.
  * ⚠️ No significance stars (their legend would have to ride the note) and no post-hoc
  * block: the image carries both where there is one.
@@ -648,9 +694,13 @@ function crossTabExportTable(
 function comparisonExportTable(
   data: GroupComparisonResponse,
   nonparametric: boolean,
+  // #1607 session E: the groups left out by choice, and the saved visit's line, as the picture says them.
+  excluded: readonly string[] = [],
+  tried: string | null = null,
 ): ExportTable | null {
   if (data.rows.length === 0) return null
   const delta = hasDifferenceColumn(data.groups, nonparametric)
+  const adjusted = isAdjusted(data)
   const statHeaders = groupStatHeaders(nonparametric)
   const headers = [
     'Variable',
@@ -658,6 +708,7 @@ function comparisonExportTable(
     ...(delta ? [`Δ (${data.groups[0]} − ${data.groups[1]})`] : []),
     'Test',
     'p',
+    ...(adjusted ? [adjustedPHeader(data)] : []),
     'Effect size',
   ]
   const rows = data.rows.map(row => {
@@ -669,18 +720,27 @@ function comparisonExportTable(
     // The table's Difference cell is a dash when the row's test did not run.
     if (delta) cells.push(test ? formatStat(meanDifference(row, data.groups)) : NO_VALUE)
     if (test) {
-      cells.push(testStatisticText(test), pCellText(test), effectSizeText(test))
+      cells.push(
+        testStatisticText(test), pCellText(test), ...(adjusted ? [adjustedPCellText(test)] : []), effectSizeText(test),
+      )
     } else {
-      cells.push(describeUndefined(row.test_omitted_reason) ?? 'Not computed', NO_VALUE, NO_VALUE)
+      cells.push(
+        describeUndefined(row.test_omitted_reason) ?? 'Not computed', NO_VALUE, ...(adjusted ? [NO_VALUE] : []), NO_VALUE,
+      )
     }
     return cells
   })
   // #1329 (D51): the rendered table says which groups its tests left out, so
-  // the exported one does too — under it, as the figure's own words (#1323).
+  // the exported one does too — under it, as the figure's own words (#1323). #1859: and
+  // what was done about the number of variables tested.
   const several = data.rows.length > 1
-  const notes = data.rows
-    .map(r => untestedGroupsNote(r.untested_groups, several ? (r.full_label || r.label) : undefined))
-    .filter((n): n is string => n != null)
+  const notes = [
+    ...data.rows.map(r => untestedGroupsNote(r.untested_groups, several ? (r.full_label || r.label) : undefined)),
+    recordsLeftOutNote(data.left_out),
+    excludedGroupsSentence(excluded),
+    comparisonListNote(data, 'all', 'column'),
+    tried,
+  ].filter((n): n is string => n != null)
   return notes.length ? { headers, rows, note: notes.join(' ') } : { headers, rows }
 }
 
@@ -699,7 +759,7 @@ async function qualChartTable(
   timelineLens: TimelineExportLens,
   /** #1615 — `ratingsViewerField(…)`, spread into the two grouping reads only. */
   viewer: { ratings_viewer_id?: number },
-): Promise<ExportTable | null> {
+): Promise<ExportTable | string | null> {   // a string: why there is no chart (#2169)
   switch (qualChartKind(params)) {
     case 'timeline':
       return qualTimelineTable(projectId, params, timelineLens)
@@ -709,6 +769,17 @@ async function qualChartTable(
     case 'stacked_bar':
     case 'summary': {
       const data = await codeAnalysisApi.sourceFrequencies(projectId, { ...params.request, ...viewer })
+      // #2169: grouped bars are a table of their GROUPS, saying what the picture says of them.
+      const groups = qualBarGroupsSaid(data, qualChartKind(params) === 'bar' && params.grouping != null)
+      if (groups.unavailable) return noGroupsLine(groups.unavailable)
+      if (groups.by) {
+        const names = qualGroupNames(data)
+        return {
+          headers: ['Code', ...names],
+          rows: data.codes.map(c => [c.name, ...names.map(g => String(qualGroupCodeCount(data, c.id, g)))]),
+          note: [`${groups.by}.`, ...groups.notes].join(' '),
+        }
+      }
       return qualFrequenciesToTable(data, params.orientation === 'codes-rows')
     }
 
@@ -794,9 +865,12 @@ async function qualChartTable(
             : []),
         ]),
         // #1626 (D244): the participants with no coding in scope, after the method
-        // note, as the figure prints them beneath itself.
+        // note, as the figure prints them beneath itself. #1607: the code left out first.
         note: [
+          groupingCodesNote(data),
           comparisonMethodNote(data),
+          // #1607 session E (D416): the saved visit's line, where the figure prints it.
+          params.groupingsTried,
           noCodingNote(
             groups.map(g => [g, data.group_totals?.[g]?.without_coding ?? 0] as const),
             noCodingScope(data.scope?.no_coding_scope),
@@ -999,6 +1073,8 @@ export interface ExportTable {
    * `note` is printed under a table only — Word sets none under an image, which carries its own.
    */
   caption?: string
+  /** Word only, with no headers and no rows: why there is no chart (`docxChartTables`). */
+  message?: string
 }
 
 /**
@@ -1010,6 +1086,8 @@ export interface ChartExportTable {
   md: string
   html: string
   table: ExportTable | null
+  /** Why there is no table, the one sentence the other two print in its place (`sentenceExport`). */
+  message?: string
 }
 
 function tableExport(materialId: number, table: ExportTable) {
@@ -1098,17 +1176,18 @@ export function exportableHref(href: unknown): string | null {
 const EXPORT_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`
 
-type GroupDisplayOptions = ReturnType<typeof extractGroupDisplayOptions>
-
 /**
  * A metric chart's table, shaped ONCE — the Markdown, HTML and `.docx` exports
  * each render it (#1406 D5) — or `null` when the shapers could not build it.
+ * `metrics` come in the order drawn.
  */
 function convertMetrics(
   metrics: MetricDefinitionResponse[],
   chartType: ChartType | null,
   metricType: string,
-  groupOpts: GroupDisplayOptions,
+  shapeOpts: ReturnType<typeof shapeOptionsOf>,
+  labelMap: Map<number, string> | undefined,
+  counts: boolean,
   binWidth?: number | null,
 ): ExportTable | null {
   const table = (headers: string[], rows: string[][]): ExportTable => ({ headers, rows })
@@ -1124,18 +1203,18 @@ function convertMetrics(
       // #1406 — ONE grouped distribution is a row per group, the heatmap's
       // shape; `shapeFrequencyBars` read `results[0]`, the missing-group bucket.
       if (chartType === 'heatmap' || metrics.length > 1 || isGroupedMetrics(metrics)) {
-        const data = shapeHeatmapRows(metrics, groupOpts)
+        const data = shapeHeatmapRows(metrics, shapeOpts, labelMap)
         const headers = ['Variable', ...data.columnLabels, 'N']
-        // #1412: a row nobody answered is `—` and why in every cell, never `0%`.
+        // #1412: a row nobody answered is `—` and why in every cell, never `0%`. Its COUNT is a real 0.
         const rows = data.rows.map(r => [
           r.label,
-          ...r.cells.map(c => c ? fmtFrequencyShare(c.percentage, c.undefinedReason) : ''),
+          ...r.cells.map(c => c ? (counts ? String(c.count) : fmtFrequencyShare(c.percentage, c.undefinedReason)) : ''),
           String(r.totalN ?? ''),
         ])
         return table(headers, rows)
       }
       // Single frequency distribution
-      const bars = shapeFrequencyBars(metrics[0])
+      const bars = shapeFrequencyBars(metrics[0], shapeOpts)
       const headers = ['Response', '%', 'Count']
       const rows = bars.map(b => [b.label, fmtFrequencyShare(b.value, b.undefinedReason), String(b.count ?? '')])
       return table(headers, rows)
@@ -1144,7 +1223,7 @@ function convertMetrics(
     // Scalar metrics
     if (chartType === 'dumbbell') {
       // #1406 — the embed hides the saved hidden groups; so must its table.
-      const data = shapeDumbbellRows(metrics, undefined, groupOpts)
+      const data = shapeDumbbellRows(metrics, labelMap, shapeOpts)
       const headers = ['Metric', ...data.groupValues.map(g => g ?? 'Overall'), 'N']
       // One cell per HEADER, looked up by group — `r.dots.map` shifted every
       // later column left under a metric that has no result for some group.
@@ -1154,14 +1233,15 @@ function convertMetrics(
           const d = r.dots.find(dd => dd.groupValue === g)
           return d ? fmtScalar(d.value, d.undefinedReason) : ''
         }),
-        String(r.dots[0]?.n ?? ''),
+        // #2032: everyone the row draws; this was its first group's n.
+        r.dots.length ? String(r.dots.reduce((sum, d) => sum + d.n, 0)) : '',
       ])
       return table(headers, rows)
     }
 
     if (chartType === 'line') {
       // #1479 — the hidden groups' series are dropped, as the embed drops them.
-      const data = shapeLineChart(metrics, undefined, undefined, groupOpts)
+      const data = shapeLineChart(metrics, undefined, labelMap, shapeOpts)
       // Grouped by `LineChart`'s own rule: ONE series left visible is still a
       // group and keeps its name as the column — the old `length <= 1` test
       // printed group A's numbers under "Value", saying nothing of A.
@@ -1188,7 +1268,7 @@ function convertMetrics(
     // Default: scalar bars (and the summary table) — through THE decision the
     // embed draws by (#1406), so a grouped figure exports a row per group, each
     // with its own n, an undefined group as `—` and a real 0 as `0`.
-    const figure = shapeScalarBarFigure(metrics, groupOpts)
+    const figure = shapeScalarBarFigure(metrics, { ...shapeOpts, labelMap })
     if (figure.kind === 'grouped') {
       const rows = figure.sections.flatMap(s => s.groups.map(g => [
         s.metricName, g.groupValue, fmtScalar(g.value, g.undefinedReason), String(g.n),
@@ -1347,7 +1427,8 @@ function nodeToMd(node: TiptapNode, tables: ExportTables): string {
       const title = (node.attrs?.title as string) ?? ''
       const preview = (node.attrs?.preview as string) ?? ''
       const tag = (node.attrs?.materialTag as string) ?? ''
-      let md = `${mdWrap('**', `Memo M-${mdLine(numId)}${title ? `: ${mdLine(title)}` : ''}`)}\n\n`
+      // A memo a withdrawal removed has no number left (row 63, D421); so in HTML and Word.
+      let md = `${mdWrap('**', `Memo${numId === '' ? '' : ` M-${mdLine(numId)}`}${title ? `: ${mdLine(title)}` : ''}`)}\n\n`
       if (preview) md += `${mdBlock(preview)}\n\n`
       if (tag) md += `Tag: ${mdLine(tag)}\n\n`
       return md
@@ -1597,11 +1678,11 @@ function nodeToHtml(node: TiptapNode, tables: ExportTables, chartPngs: Map<numbe
     }
 
     case 'memo-embed': {
-      const numId = esc(node.attrs?.numericId)
+      const numId = node.attrs?.numericId == null ? '' : ` M-${esc(node.attrs.numericId)}`
       const title = esc((node.attrs?.title as string) ?? '')
       const preview = (node.attrs?.preview as string) ?? ''
       const tag = (node.attrs?.materialTag as string) ?? ''
-      return `<div class="memo"><strong>Memo M-${numId}${title ? `: ${title}` : ''}</strong>${preview ? htmlParagraphs(preview) : ''}${tag ? `<p class="tag">Tag: ${esc(tag)}</p>` : ''}</div>\n`
+      return `<div class="memo"><strong>Memo${numId}${title ? `: ${title}` : ''}</strong>${preview ? htmlParagraphs(preview) : ''}${tag ? `<p class="tag">Tag: ${esc(tag)}</p>` : ''}</div>\n`
     }
 
     case 'callout-stat': {

@@ -14,15 +14,24 @@ import { useCodebookState } from '@/hooks/useCodebookState'
 import { analyzeSelection, codesToHideInCategory, collectCategoryCodeIds, parseCodeNodeId } from '@/components/codebook/codebook-selection'
 import { computeCodebookDiagnostics } from '@/lib/codebook-utils'
 import CodebookToolbar from '@/components/codebook/CodebookToolbar'
-import CodebookFrozenWarningDialog from '@/components/codebook/CodebookFrozenWarningDialog'
-import { useFreezeGuard } from '@/hooks/useFreezeGuard'
+import { useCodebookGuard } from '@/lib/codebook-guard'
+import type { CodeEdit } from '@/lib/code-edit-doors'
+import { withoutCode } from '@/components/codebook/codebook-undo'
+import DeleteCodeDialog from '@/components/codebook/DeleteCodeDialog'
+import RenameCodeDialog from '@/components/codebook/RenameCodeDialog'
 import CodebookHidePanel from '@/components/codebook/CodebookHidePanel'
 import CodebookTreeView from '@/components/codebook/CodebookTreeView'
 import CodebookPeekPanel from '@/components/codebook/CodebookPeekPanel'
 import type { UndoEntry } from '@/components/codebook/CodebookPeekPanel'
+import type { DescriptionDrafts } from '@/components/codebook/CodeDescription'
 import CodebookOverviewView from '@/components/codebook/CodebookOverviewView'
 import CodebookActionBar from '@/components/codebook/CodebookActionBar'
 import CodebookNodeMenu from '@/components/codebook/CodebookNodeMenu'
+import CompareByCodeDialog from '@/components/code-variables/CompareByCodeDialog'
+import { useCompareByCode } from '@/hooks/useCompareByCode'
+import { useBlindMode } from '@/hooks/useBlindMode'
+import { useCoders } from '@/hooks/useCoders'
+import BlindModeToggle from '@/components/BlindModeToggle'
 import CreateCodePanel from '@/components/codebook/CreateCodePanel'
 import { CodeSetsPanel } from '@/components/codebook/CodeSetsPanel'
 import { mergedToast } from '@/lib/code-merge-toast'
@@ -38,7 +47,7 @@ import { isBareKey } from '@/lib/keyboard-scope'
 const MAX_UNDO_STACK = 10
 
 export default function CodebookView() {
-  const { projectId, project } = useProjectLayout()
+  const { projectId } = useProjectLayout()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const cb = useCodebookState()
@@ -99,11 +108,20 @@ export default function CodebookView() {
   // Undo stack
   const undoStackRef = useRef<UndoEntry[]>([])
 
+  // Held here, not in the panel, which goes whenever nothing is selected (#2274).
+  const [descriptionDrafts] = useState<DescriptionDrafts>(() => new Map())
+
   // ── Multi-select + targeting state ─────────────────────────────────────
 
   const [multiSelect, setMultiSelect] = useState<Set<string>>(new Set())
   const [targetingMode, setTargetingMode] = useState(false)
   const [menuState, setMenuState] = useState<{ x: number; y: number; nodeId: string } | null>(null)
+  const compareByCode = useCompareByCode(
+    projectId, Boolean(menuState?.nodeId.startsWith('code-') || cb.selection?.startsWith('code:')))
+  // #2077 — *Compare scores by this code* and the panel's sample passages both follow blind mode
+  // here, so the page carries the switch, as every other page that hides colleagues does.
+  const { multiHumanCoder } = useCoders()
+  const { blind, toggleReveal } = useBlindMode(projectId)
   const lastSelectedRef = useRef<string | null>(null)
 
   // "Last viewed" on mount
@@ -933,8 +951,20 @@ export default function CodebookView() {
     clearSpotlight()
   }, [clearSpotlight])
 
-  // Track J · J3-1: warn before adding codes/categories to a frozen codebook (soft).
-  const freezeGuard = useFreezeGuard(!!project?.codebook_frozen_at)
+  // Track J · J3-1: warn before changing a frozen codebook (soft; `ProjectLayout` mounts it).
+  const guardCodebook = useCodebookGuard()
+
+  // #1774 / #2061 — one dialog each, for the panel's buttons and the right-click menu alike.
+  const [codeEdit, setCodeEdit] = useState<{ kind: CodeEdit; code: { id: number; name: string } } | null>(null)
+  const handleEditCode = useCallback((kind: CodeEdit, code: { id: number; name: string }) => {
+    guardCodebook(kind === 'rename' ? 'rename' : 'remove', () => setCodeEdit({ kind, code }))
+  }, [guardCodebook])
+
+  const handleCodeDeleted = (codeId: number) => {
+    if (cb.selection === `code:${codeId}`) cb.setSelection(null)
+    setMultiSelect(new Set())
+    undoStackRef.current = undoStackRef.current.flatMap(entry => withoutCode(entry, codeId) ?? [])
+  }
 
   // Toggle: open one panel, close the other
   const handleToggleCreateCode = useCallback(() => {
@@ -1092,22 +1122,17 @@ export default function CodebookView() {
         hiddenCount={cb.hiddenCodeIds.size + cb.hiddenConvIds.size + cb.hiddenColIds.size}
         hiddenTooltip={hiddenTooltip}
         projectId={projectId}
-        onCreateCode={() => (showCreateCode ? handleToggleCreateCode() : freezeGuard.guard(handleToggleCreateCode))}
-        onCreateCategory={() => (showCreateCategory ? handleToggleCreateCategory() : freezeGuard.guard(handleToggleCreateCategory))}
+        onCreateCode={() => (showCreateCode ? handleToggleCreateCode() : guardCodebook('add', handleToggleCreateCode))}
+        onCreateCategory={() => (showCreateCategory ? handleToggleCreateCategory() : guardCodebook('add', handleToggleCreateCategory))}
         onManageCodeSets={() => setShowCodeSets(prev => !prev)}
         onTreeExport={() => handleExport('codebook-tree')}
         onOverviewExport={() => handleExport('codebook-overview')}
         onExportCodebook={handleExportCodebook}
-        onImportCodebook={handleImportCodebook}
+        onImportCodebook={(file) => guardCodebook('add', () => { void handleImportCodebook(file) })}
         isExportingCodebook={isExportingCodebook}
         isImportingCodebook={isImportingCodebook}
         dataSegMax={dataSegMax}
-      />
-
-      <CodebookFrozenWarningDialog
-        open={freezeGuard.warnOpen}
-        onProceed={freezeGuard.onProceed}
-        onCancel={freezeGuard.onCancel}
+        blindToggle={multiHumanCoder && <BlindModeToggle blind={blind} onToggle={toggleReveal} surface="codebook" />}
       />
 
       {/* Content area: 3-panel layout */}
@@ -1266,6 +1291,9 @@ export default function CodebookView() {
               onHideCategoryDescendants={(catId) => { handleHideCategoryDescendants(catId); setMenuState(null) }}
               onSelectAllInCategory={handleSelectAllInCategory}
               onViewSegments={(codeId) => navigate(`/projects/${projectId}/analysis/qualitative?tab=content&contentMode=by-code&codes=${codeId}`)}
+              onCompareScores={compareByCode.start}
+              compareHidden={compareByCode.hidden}
+              onEditCode={handleEditCode}
               onViewInPeek={(nodeId) => {
                 const sel = nodeId.replace('code-', 'code:').replace('cat-', 'cat:')
                 cb.setSelection(sel)
@@ -1317,10 +1345,28 @@ export default function CodebookView() {
               onMerge={handleRequestMerge}
               onMergeCategories={handleRequestMergeCategories}
               onGroupInto={handleRequestGroupInto}
+              onCompareScores={compareByCode.start}
+              compareHidden={compareByCode.hidden}
+              onEditCode={handleEditCode}
+              descriptionDrafts={descriptionDrafts}
             />
           </div>
         )}
       </div>
+
+      {codeEdit?.kind === 'rename' && (
+        <RenameCodeDialog projectId={projectId} code={codeEdit.code} onClose={() => setCodeEdit(null)} />
+      )}
+      {codeEdit?.kind === 'delete' && (
+        <DeleteCodeDialog
+          projectId={projectId}
+          code={codeEdit.code}
+          onClose={() => setCodeEdit(null)}
+          onDeleted={() => handleCodeDeleted(codeEdit.code.id)}
+        />
+      )}
+
+      <CompareByCodeDialog projectId={projectId} compare={compareByCode} />
 
       {/* Status bar */}
       <div className="px-4 py-1.5 border-t border-mm-border-subtle text-xs text-mm-text-faint flex items-center gap-3 shrink-0">

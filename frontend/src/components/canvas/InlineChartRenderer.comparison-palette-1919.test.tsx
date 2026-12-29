@@ -56,11 +56,11 @@ function comparisonResponse() {
     rows: [{
       label: 'Post', full_label: 'Post_Score', source_id: 1, source_type: 'column',
       group_stats: GROUPS.map((g, i) => ({ group: g, n: 30, mean: 60 + i * 5, sd: 8, median: 60, ci_lower: 55 + i * 5, ci_upper: 65 + i * 5 })),
-      test: { test_type: 'one_way_anova', statistic: 9.1, df: 2, p: 0.001, effect_size: 0.2, effect_size_type: 'eta_squared', omega_squared: 0.18 },
+      test: { test_type: 'one_way_anova', statistic: 9.1, df: 2, p: 0.001, p_adjusted: 0.001, effect_size: 0.2, effect_size_type: 'eta_squared', omega_squared: 0.18 },
       test_omitted_reason: null,
     }],
-    bonferroni_warning: false,
-    bonferroni_threshold: null,
+    correction: 'holm',
+    family_size: 1,
     unavailable_reason: null,
   }
 }

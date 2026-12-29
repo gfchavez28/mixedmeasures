@@ -2,8 +2,11 @@ import api from './client'
 import type { BulkCodeResponse } from '../bulk-code-result'
 import type { MagnitudeScale } from '../magnitude'
 
+/** The Ratings page's three views (#1949): the walk, and two lists. */
+export type RatingView = 'unrated' | 'rated' | 'all'
+
 /**
- * One outstanding rating act on the sweep surface (#35 variant B).
+ * One rating act on the Ratings page, waiting or made (#35 variant B, #1949).
  *
  * ⚠️ `scale` is REQUIRED, not nullable. An entry only reaches the queue
  * because its code declares an instrument, so a client branch for "no scale"
@@ -21,27 +24,56 @@ export interface RatingQueueEntry {
   source_type: 'conversation' | 'document' | 'observation' | 'column'
   source_id: number
   source_label: string
+  /** All of it (#2116): a group's is every segment's words, one per line. */
   text: string
   start_time: number | null
   end_time: number | null
   record_identifier: string | null
   /** Segments this ONE rating covers — >1 only for a coded segment group. */
   n_targets: number
+  /**
+   * ⚠️ Read this, never `rating === null`: a group holding two different numbers
+   * is rated and has no ONE rating.
+   */
+  rated: boolean
+  rating: number | null
+  /** The coder's different numbers on one group, ascending; empty unless there are two or more. */
+  group_ratings: number[]
+  /** What a merged copy of the coder's OWN coding said, ascending. Never a colleague's. */
+  other_copy_ratings: number[]
 }
 
-/** One code's outstanding rating count, NAMED by the server. */
+/** One code's counts, NAMED by the server: waiting for a rating, and holding one. */
 export interface RatingQueueCodeCount {
   code_id: number
   code_name: string
+  /** ⚠️ Can be 0 (#1949): a code whose every segment is rated is listed too. */
   outstanding: number
+  rated: number
+}
+
+/** Ratings that are kept and cannot be read or changed now, by code (D433). */
+export interface NotRatableCodeCount {
+  code_id: number
+  code_name: string
+  ratings: number
+  is_active: boolean
+  has_scale: boolean
 }
 
 export interface RatingQueueResponse {
   entries: RatingQueueEntry[]
   total: number
   truncated: boolean
+  /** Where the next page of a LIST starts; the walk never has one. */
+  next_after: string | null
+  /** Of each view's entries, those that need a second look (D432), under this code and search. */
+  second_looks: Record<RatingView, number>
+  /** The same whatever the code or the search. */
+  not_ratable: NotRatableCodeCount[]
   /**
-   * Per-code coverage, most-outstanding first.
+   * Per-code coverage, most-outstanding first. Its numbers follow the SEARCH, its codes do not;
+   * `lib/rating-tally.ts` reads every count on the page from it.
    *
    * ⚠️ **Each row carries its own NAME — do not look one up in `entries`.**
    * These counts span the whole queue while `entries` is a single batch, so a
@@ -76,16 +108,31 @@ export interface CodeApplyResult {
 // API functions - Coding
 export const codingApi = {
   /**
-   * #35 variant B — this coder's applications that declare a scale and carry
-   * no rating.
+   * #35 variant B, #1949 — this coder's applications that declare a scale, one view of them.
    *
-   * ⚠️ **There is no offset, deliberately.** Entries LEAVE the queue as they
-   * are rated, so paging into it by index skips work. Refetch to advance;
-   * `total` is what a progress indicator reads.
+   * ⚠️ **There is no offset, deliberately.** Entries LEAVE *unrated* as they
+   * are rated, so paging into it by index skips work: ask again to advance.
+   * *Rated* and *all* go on from the last entry seen: `after` is the last
+   * answer's `next_after`, and *unrated* refuses it.
    */
-  getRatingQueue: (projectId: number, params?: { codeId?: number; limit?: number }) =>
+  getRatingQueue: (projectId: number, params?: {
+    view?: RatingView
+    codeId?: number
+    search?: string
+    secondLook?: boolean
+    after?: string
+    limit?: number
+  }, signal?: AbortSignal) =>
     api.get<RatingQueueResponse>(`/projects/${projectId}/rating-queue`, {
-      params: { code_id: params?.codeId, limit: params?.limit },
+      params: {
+        view: params?.view,
+        code_id: params?.codeId,
+        search: params?.search || undefined,
+        second_look: params?.secondLook || undefined,
+        after: params?.after,
+        limit: params?.limit,
+      },
+      signal,
     }).then(res => res.data),
   /**
    * Apply a code; optionally with a rating (#35).

@@ -23,6 +23,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { ScrollableTable } from '@/components/ui/ScrollableTable'
+import { WindowsTextNotice } from '@/components/WindowsTextNotice'
 import { LoadState } from '@/components/LoadStatus'
 import { useListLoad } from '@/hooks/useListLoad'
 import { listStatus } from '@/lib/list-status'
@@ -611,6 +612,7 @@ function MapStep({
             <Stat label="Ids found" value={preview.units_matched} of={preview.units_in_file} />
             <Stat label="Code names found" value={preview.codes_matched} of={preview.codes_in_file} />
           </dl>
+          <WindowsTextNotice files={[{ name: fileName ?? '', words: preview.words_to_check }]} />
           {matchedNoUnit && (
             <p
               role="alert"

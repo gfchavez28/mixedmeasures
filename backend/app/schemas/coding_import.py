@@ -81,6 +81,8 @@ class CodingImportPreviewResponse(BaseModel):
     problems: list[CodingImportProblem]
     #: `{reason: count}` — the summary, so a long problem list is scannable.
     reason_counts: dict[str, int]
+    #: #1233: words to check, when the file was read as Windows text. Empty otherwise.
+    words_to_check: list[str] = []
 
 
 class CodingImportCoderDecision(BaseModel):

@@ -62,14 +62,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Iterator
 
-from sqlalchemy import bindparam, delete, exists, insert, select, update
+from sqlalchemy import bindparam, delete, exists, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..auth import reliability_coder_clause
 from ..models.code import Code
 from ..models.code_application import CodeApplication
-from ..models.dataset import ColumnType, Dataset, DatasetColumn, DatasetRow, DatasetValue
+from ..models.dataset import (
+    TEXT_CODEABLE_TYPES, ColumnType, Dataset, DatasetColumn, DatasetRow, DatasetValue,
+)
 from ..models.user import User
 from . import magnitude
 from .coding_layers import non_consensus_filter
@@ -78,6 +80,16 @@ from .magnitude_rollup import (
     MAGNITUDE_ROLLUP_BASIS_MEAN_OF_TARGET_RATINGS,
     MagnitudeRollup,
     compute_magnitude_rollup,
+)
+from .managed_spec import (  # noqa: F401 — the vocabulary's old address, kept for its readers
+    CODE_SPEC_KINDS,
+    MANAGED_SPEC_KIND_RATED_TARGETS,
+    MANAGED_SPEC_KIND_SCORE,
+    MANAGED_SPEC_KINDS,
+    SCORE_SPEC_KINDS,
+    build_managed_spec,
+    code_column_heading,
+    parse_managed_spec,
 )
 from .participant_dataset import (
     MANAGED_COLUMN_SOURCE,
@@ -88,27 +100,6 @@ from .participant_dataset import (
 from .staleness import mark_metrics_stale
 
 logger = logging.getLogger(__name__)
-
-#: `managed_spec.kind` for the column carrying the participant score itself.
-MANAGED_SPEC_KIND_SCORE = "magnitude_score"
-
-#: ...and for the column carrying that score's *n*. Two kinds rather than a
-#: boolean: a third derived column (a spread, a flagged-target count) is a new
-#: value here, not a second flag to combine.
-MANAGED_SPEC_KIND_RATED_TARGETS = "magnitude_rated_targets"
-
-MANAGED_SPEC_KINDS = frozenset({
-    MANAGED_SPEC_KIND_SCORE,
-    MANAGED_SPEC_KIND_RATED_TARGETS,
-})
-
-#: Suffixes appended to the code's name. They are part of the column HEADING a
-#: researcher reads in a picker, so they say what the number is rather than how
-#: it was made — the basis is a separate, stated field.
-_SUFFIX = {
-    MANAGED_SPEC_KIND_SCORE: "(score)",
-    MANAGED_SPEC_KIND_RATED_TARGETS: "(rated passages)",
-}
 
 #: Decimal places for a score cell. `value_text` and `value_numeric` are written
 #: from the SAME rounded number — a text/numeric pair that disagree is how an
@@ -129,7 +120,7 @@ CELL_WRITE_BATCH = 25_000
 #: The sentence a second, concurrent refresh answers with (409).
 PARTICIPANT_TABLE_BUSY_MESSAGE = (
     "The participant table is already being updated, so a second update was not "
-    "started. Its scores will be current when that one finishes."
+    "started. It will be current when that one finishes."
 )
 
 
@@ -153,7 +144,7 @@ def participant_table_turn(project_id: int) -> Iterator[None]:
     after the other one succeeded. Two creates die on
     `uq_datasets_project_managed_kind` (a 500) despite the endpoint's idempotent
     promise. Both became reachable when #1022 made the endpoints `def`: the event
-    loop had serialised them. The Data view's per-column *Refresh scores* item is
+    loop had serialised them. The Data view's per-column *Refresh the table* item is
     not disabled while a refresh runs, so one researcher can start two.
 
     ⚠️ **Re-entrant for the thread that holds it** — the create endpoint takes the
@@ -189,40 +180,6 @@ def wait_for_participant_table_turn(project_id: int, timeout: float) -> bool:
         return _turns.wait_for(lambda: project_id not in _turn_holders, timeout)
 
 
-def build_managed_spec(kind: str, code_id: int, basis: str | None = None) -> str:
-    """Serialise a managed column's provenance. Fails closed on an unknown kind."""
-    if kind not in MANAGED_SPEC_KINDS:
-        raise ValueError(
-            f"unknown managed column kind {kind!r}; expected one of "
-            f"{sorted(MANAGED_SPEC_KINDS)}"
-        )
-    spec: dict = {"kind": kind, "code_id": code_id}
-    if basis is not None:
-        spec["basis"] = basis
-    return json.dumps(spec)
-
-
-def parse_managed_spec(raw: str | None) -> dict | None:
-    """Read a managed column's provenance, or None if it has none.
-
-    Tolerant on the way OUT and strict on the way IN: a malformed or
-    unrecognised spec reads as "not a managed column" rather than raising, so a
-    hand-edited database or a file from a future build degrades to an ordinary
-    (if read-only) column instead of 500ing every dataset request.
-    """
-    if not raw:
-        return None
-    try:
-        spec = json.loads(raw)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(spec, dict) or spec.get("kind") not in MANAGED_SPEC_KINDS:
-        return None
-    if not isinstance(spec.get("code_id"), int):
-        return None
-    return spec
-
-
 # ── #1608: a blind reader and the shared snapshot ────────────────────────────
 #
 # The score columns are ONE shared snapshot of every coder's ratings (the refresh
@@ -245,12 +202,16 @@ def parse_managed_spec(raw: str | None) -> dict | None:
 # (`withheld_rating_columns_in_project`), mostly through
 # `services/rating_withholding.py`, never a test of their own.
 
-#: The files' line where the rating columns were left out (the workbook's note
+#: The files' line where the tool's columns were left out (the workbook's note
 #: row, `setup.R`'s comment). The Data view and the Participants page say it in
 #: their own words (`frontend/src/lib/blind-rating-columns.ts`).
+#:
+#: ⚠️ True of BOTH families since row 62: a rating score, and a code variable, which
+#: may hold one chosen colleague's coding rather than everyone's. So "includes your
+#: colleagues' work", never "combines every coder's ratings".
 RATING_COLUMNS_WITHHELD_NOTE = (
-    "Rating scores are left out while blind: each combines every coder's "
-    "ratings, so it would show your colleagues' judgements."
+    "Variables worked out from coding are left out while blind: they include your "
+    "colleagues' work, so they would show their judgements."
 )
 
 
@@ -288,8 +249,30 @@ def score_rater_ids(db: Session, project_id: int) -> set[int]:
     return {uid for (uid,) in rows}
 
 
+def code_column_coder_ids(db: Session, project_id: int) -> set[int]:
+    """Row 62 (D409) — `score_rater_ids`' twin for the CODE columns: every person who holds
+    a coding or a "fully coded" mark in this project NOW.
+
+    The answer for a table whose refresh recorded nobody (an import), archived coders
+    counted, for that function's reasons. Marks count beside codings: a person reads *Not
+    applied* because somebody marked their material, so the column tells that coder's
+    progress even where they applied nothing.
+    """
+    from ..models.coding_mark import CodingMark
+    from .coding_coverage import coded_in_project_clause
+
+    marked = (
+        exists()
+        .where(CodingMark.user_id == User.id, CodingMark.project_id == project_id)
+        .correlate(User)
+    )
+    return {uid for (uid,) in db.query(User.id).filter(
+        reliability_coder_clause(), or_(coded_in_project_clause(project_id), marked))}
+
+
 def parse_managed_rater_ids(raw: str | None) -> frozenset[int] | None:
     """The coders a participant table's snapshot records, or None for NO record.
+    Reads `Dataset.managed_coder_ids` too, which has the same form and the same rules.
 
     Tolerant on the way out, like `parse_managed_spec`: a value that is not JSON,
     not a list, or holds anything but integer ids (a bool is not one) reads as NO
@@ -327,6 +310,28 @@ def snapshot_rater_ids(db: Session, dataset: Dataset) -> set[int]:
     return score_rater_ids(db, dataset.project_id)
 
 
+def snapshot_coder_ids(db: Session, dataset: Dataset) -> set[int]:
+    """Whose codings and marks this participant table's CODE cells can hold (D409)."""
+    recorded = parse_managed_rater_ids(dataset.managed_coder_ids)
+    if recorded is not None:
+        return set(recorded)
+    return code_column_coder_ids(db, dataset.project_id)
+
+
+def column_sources(deps_json: str | None, derived_from: int | None) -> set[int]:
+    """The columns one column's answers were made from: a computed one's inputs, a derived
+    one's original. One step; a reader that wants every depth walks it (here, what a blind
+    viewer is kept from; `code_variables.codes_behind`, which codes form the groups)."""
+    try:
+        deps = json.loads(deps_json) if deps_json else []
+    except (ValueError, TypeError):
+        deps = []
+    out = {d for d in deps if isinstance(d, int)} if isinstance(deps, list) else set()
+    if derived_from is not None:
+        out.add(derived_from)
+    return out
+
+
 def withheld_rating_column_ids(
     db: Session, dataset: Dataset | None, coder_ids,
 ) -> frozenset[int]:
@@ -338,6 +343,13 @@ def withheld_rating_column_ids(
     outside it. Then: both managed kinds (the score AND its rated-passage count — the
     count says how many passages colleagues rated), plus every column computed from
     or derived from one, to any depth (a band of a score is a score).
+
+    🔴 **Row 62 (D409): the CODE columns too — despite the name — and by THEIR record.**
+    Each family is asked about the people its own cells hold: the score columns whose
+    RATINGS, the code columns whose CODINGS and marks. One question for both leaks: where
+    nobody has rated, the raters' record is empty, and an empty set is inside every scope.
+    Asked apart, it is also exact — a table stating one coder's own coding stays readable to
+    that coder while the team's scores beside it do not.
 
     ⚠️ A rating added AFTER the refresh is in no cell, so a recorded table does not
     withhold for it — exact, where the live rule over-withheld.
@@ -356,25 +368,23 @@ def withheld_rating_column_ids(
         .filter(DatasetColumn.dataset_id == dataset.id)
         .all()
     )
-    withheld = {cid for cid, spec, _, _ in columns if parse_managed_spec(spec)}
-    if not withheld or snapshot_rater_ids(db, dataset) <= set(coder_ids):
+    scope = set(coder_ids)
+    withheld: set[int] = set()
+    specs = {cid: parsed for cid, spec, _, _ in columns if (parsed := parse_managed_spec(spec))}
+    for kinds, held_by in (
+        (SCORE_SPEC_KINDS, snapshot_rater_ids), (CODE_SPEC_KINDS, snapshot_coder_ids),
+    ):
+        family = {cid for cid, spec in specs.items() if spec["kind"] in kinds}
+        if family and not held_by(db, dataset) <= scope:
+            withheld |= family
+    if not withheld:
         return frozenset()
-
-    def _sources(deps_json, derived_from) -> set[int]:
-        try:
-            deps = json.loads(deps_json) if deps_json else []
-        except (ValueError, TypeError):
-            deps = []
-        out = {d for d in deps if isinstance(d, int)} if isinstance(deps, list) else set()
-        if derived_from is not None:
-            out.add(derived_from)
-        return out
 
     grew = True
     while grew:
         grew = False
         for cid, _, deps_json, derived_from in columns:
-            if cid not in withheld and _sources(deps_json, derived_from) & withheld:
+            if cid not in withheld and column_sources(deps_json, derived_from) & withheld:
                 withheld.add(cid)
                 grew = True
     return frozenset(withheld)
@@ -422,6 +432,10 @@ class RefreshReport:
     #: `{reason: coder judgements not used}`, rating-grained (see the rollup).
     excluded_ratings: dict[str, int] = field(default_factory=dict)
     synced_at: datetime | None = None
+    #: Row 62 — how many people the code columns could fill, or None with no such column
+    #: (`code_variables.Progress`). 🔴 Colleagues' progress: the refresh endpoint does not
+    #: send it, and the one that does asks whether the viewer is blind first.
+    code_progress: object | None = None
 
 
 def mark_participant_scores_stale(db: Session, project_id: int | None = None) -> bool:
@@ -457,6 +471,17 @@ def mark_participant_scores_stale(db: Session, project_id: int | None = None) ->
     return bool(updated)
 
 
+def mark_stale_if_question(db: Session, project_id: int, *column_types) -> None:
+    """D408 — cells were typed, or a variable retyped. ``column_types``: what the variable is,
+    or what it was and what it became.
+
+    Only an open-text answer is something a code can be applied to, so a number typed into a
+    survey must not put a warning on the participant table it cannot have moved.
+    """
+    if any(t in TEXT_CODEABLE_TYPES for t in column_types):
+        mark_participant_scores_stale(db, project_id)
+
+
 def _scaled_codes(db: Session, project_id: int) -> list[Code]:
     """The project's codes that DECLARE a rating scale, in a stable order.
 
@@ -474,8 +499,36 @@ def _scaled_codes(db: Session, project_id: int) -> list[Code]:
     return [c for c in codes if magnitude.has_scale(c)]
 
 
-def _column_heading(code_name: str, kind: str) -> str:
-    return f"{code_name} {_SUFFIX[kind]}".strip()
+def relabel_code_columns(db: Session, code: Code, old_name: str) -> int:
+    """A code was renamed: its columns in the participant table take the new name (#924).
+    Returns how many moved. Flushes nothing; the caller owns the transaction.
+
+    🔴 **Only a heading that still reads as the tool wrote it for ``old_name``.** Renaming one
+    of these columns is allowed, so any other wording is the researcher's and stays. The
+    rename is the one moment the old name is known, which is why this is not the refresh's.
+
+    ⚠️ A column a computed variable is built on keeps its heading: a formula names its
+    columns by their WORDS, so a new heading would stop it at its next recompute.
+    """
+    dataset = get_participant_dataset(db, code.project_id)
+    if dataset is None:
+        return 0
+    columns = db.query(DatasetColumn).filter(DatasetColumn.dataset_id == dataset.id).all()
+    in_a_formula: set[int] = set()
+    for column in columns:
+        in_a_formula |= column_sources(column.depends_on_column_ids, None)
+    moved: list[int] = []
+    for column in columns:
+        spec = parse_managed_spec(column.managed_spec)
+        if spec is None or spec.get("code_id") != code.id or column.id in in_a_formula:
+            continue
+        if column.column_text == code_column_heading(old_name, spec["kind"]):
+            column.column_text = code_column_heading(code.name, spec["kind"])
+            moved.append(column.id)
+    if moved:
+        # As the Data view's own rename does: a saved result carries the names it was made with.
+        mark_metrics_stale(db, code.project_id, column_ids=moved)
+    return len(moved)
 
 
 def sync_score_columns(db: Session, dataset: Dataset) -> tuple[int, int, int]:
@@ -521,7 +574,8 @@ def sync_score_columns(db: Session, dataset: Dataset) -> tuple[int, int, int]:
     metrics_removed = 0
     for column in columns:
         spec = parse_managed_spec(column.managed_spec)
-        if spec is None:
+        # The code columns have their own reconcile (`code_variables.sync_code_columns`).
+        if spec is None or spec["kind"] not in SCORE_SPEC_KINDS:
             continue
         if spec["code_id"] not in live_code_ids:
             # The code is gone. Nothing can ever recompute this column, and
@@ -555,7 +609,7 @@ def sync_score_columns(db: Session, dataset: Dataset) -> tuple[int, int, int]:
         scale = magnitude.read_scale(code)
         for kind in (MANAGED_SPEC_KIND_SCORE, MANAGED_SPEC_KIND_RATED_TARGETS):
             column = existing.get((kind, code_id))
-            heading = _column_heading(code.name, kind)
+            heading = code_column_heading(code.name, kind)
             if column is None:
                 column = DatasetColumn(
                     dataset_id=dataset.id,
@@ -629,7 +683,8 @@ def _plan_cells(db: Session, dataset_id: int, rollup: MagnitudeRollup) -> _CellP
             .where(DatasetColumn.dataset_id == dataset_id)
         )
     ]
-    managed = [(spec, column_id) for spec, column_id in columns if spec is not None]
+    managed = [(spec, column_id) for spec, column_id in columns
+               if spec is not None and spec["kind"] in SCORE_SPEC_KINDS]
     plan = _CellPlan()
     if not managed:
         return plan
@@ -861,6 +916,9 @@ def _mark_moved_metrics_stale(
 
 def _refresh_in_turn(db: Session, project_id: int) -> RefreshReport | None:
     """`refresh_participant_dataset`'s body, with the project's turn held."""
+    # Here, not at the top: it reads the marks, whose module marks this table stale.
+    from . import code_variables
+
     dataset = get_participant_dataset(db, project_id)
     if dataset is None:
         return None
@@ -879,7 +937,21 @@ def _refresh_in_turn(db: Session, project_id: int) -> RefreshReport | None:
         # (2) READ — nothing may write before this returns.
         # #1608 — the snapshot is SHARED: every coder's ratings, never a viewer's
         # scope. A blind reader is kept from it by `withheld_rating_column_ids`.
-        rollup = compute_magnitude_rollup(db, project_id, coder_ids=None)
+        #
+        # Row 62 — the code columns read in the same pass, and the ORDER is the claim: the
+        # marks first, then the codings, then each person's material. A coder codes and then
+        # marks, so a mark read here vouches only for codings the scan below is sure to see;
+        # read after it, a passage coded and marked meanwhile would be written *Not applied*.
+        # Material that arrives late has no mark, so its person stays blank.
+        reading = code_variables.begin_reading(db, dataset)
+        rollup = (
+            compute_magnitude_rollup(db, project_id, coder_ids=None) if reading is None
+            else compute_magnitude_rollup(
+                db, project_id, coder_ids=None, code_scope=reading.scope)
+        )
+        code_cells = (
+            code_variables.finish_reading(db, reading, rollup) if reading is not None else None
+        )
         # D225 — WHOSE ratings the cells can hold while (4) rewrites them. The
         # batches commit one by one before the stamp, so between them the table
         # mixes the previous snapshot's cells with this one's: the record must
@@ -895,27 +967,53 @@ def _refresh_in_turn(db: Session, project_id: int) -> RefreshReport | None:
         if previous is None:
             previous = score_rater_ids(db, project_id)
         raters_while_writing = _rater_ids_text(set(previous) | rollup.rater_ids)
+        # D409 — the same union for whose CODINGS the code cells hold. A table without code
+        # columns keeps NO record (NULL), so the first ones are withheld by the live rule
+        # until a refresh has said whose they are.
+        coders_while_writing = (
+            _rater_ids_text(snapshot_coder_ids(db, dataset) | code_cells.coder_ids)
+            if code_cells is not None else None
+        )
 
         # (3) STRUCTURE — rows and columns, committed on their own so the cell
         # read below holds no lock (#1073 a).
         dataset = db.get(Dataset, dataset_id)
         row_report = sync_rows(db, dataset)
         columns_added, columns_removed, metrics_removed = sync_score_columns(db, dataset)
-        # After both syncs: `sync_rows` ends with `expire_all()`, which would drop
+        if code_cells is not None:
+            changed = code_variables.sync_code_columns(db, dataset, code_cells.settings)
+            columns_added += changed.added
+            columns_removed += changed.removed
+            metrics_removed += changed.metrics_removed
+        # After the syncs: `sync_rows` ends with `expire_all()`, which would drop
         # an unflushed attribute change, so this is a statement of its own.
         db.query(Dataset).filter(Dataset.id == dataset_id).update(
-            {"managed_rater_ids": raters_while_writing}, synchronize_session="fetch",
+            {"managed_rater_ids": raters_while_writing,
+             "managed_coder_ids": coders_while_writing},
+            synchronize_session="fetch",
         )
         db.commit()
 
         # (4) CELLS — planned with no lock held, written in committed batches.
         plan = _plan_cells(db, dataset_id, rollup)
         written, cleared = _write_cell_plan(db, plan)
+        if code_cells is not None:
+            # One COLUMN at a time: thirty codes on 122,382 people are 3.7 million cells,
+            # and a plan holding them all would not fit in this app's memory.
+            for column_plan in code_variables.plan_cells(db, dataset_id, code_cells):
+                # Before the write: a batch that fails has moved some of these (#1144).
+                plan.columns |= column_plan.columns
+                n_written, n_cleared = _write_cell_plan(db, column_plan)
+                written += n_written
+                cleared += n_cleared
         dataset = db.get(Dataset, dataset_id)
         dataset.managed_synced_at = synced_at
         # D222 — every cell is this rollup's now, so the record is its set: whose
         # ratings the snapshot holds, beside when it was taken. Never on the wire.
         dataset.managed_rater_ids = _rater_ids_text(rollup.rater_ids)
+        dataset.managed_coder_ids = (
+            _rater_ids_text(code_cells.coder_ids) if code_cells is not None else None
+        )
 
         # (5) #1144 — the metrics built on what moved. AFTER the cells, in the
         # transaction that stamps `managed_synced_at`: marked before them, a quick
@@ -957,4 +1055,5 @@ def _refresh_in_turn(db: Session, project_id: int) -> RefreshReport | None:
         participants_coded_unrated=len(rollup.participants_coded_unrated),
         excluded_ratings=dict(rollup.excluded_ratings),
         synced_at=synced_at,
+        code_progress=code_cells.progress if code_cells is not None else None,
     )

@@ -9,7 +9,9 @@ import type {
   SaturationResponse,
 } from '@/lib/api'
 import type { QualitativeAnalysisState, QualitativeAnalysisActions } from '@/hooks/useQualitativeAnalysis'
+import type { GroupingVariables } from '@/hooks/useGroupingVariables'
 import ChartExportWrapper from '@/components/charts/ChartExportWrapper'
+import GroupingVariableSelect from '@/components/qualitative-analysis/GroupingVariableSelect'
 import QualChartTypeToolbar from '@/components/qualitative-analysis/QualChartTypeToolbar'
 import QualChartOptionsPanel from '@/components/qualitative-analysis/QualChartOptionsPanel'
 import QualHeatmap from '@/components/qualitative-analysis/QualHeatmap'
@@ -26,6 +28,7 @@ import { Button } from '@/components/ui/button'
 import type { QualValueMode, QualDenominatorMode } from '@/lib/qual-analysis-types'
 import { filterNotAppliedNote } from '@/lib/participant-filter'
 import { activeTickedCount, chartNeedsCodeSelection, saturationCodesNote } from '@/lib/qual-comparison'
+import { qualBarGroupsSaid } from '@/lib/qual-chart-groups'
 
 function getMetricDescription(
   valueMode: QualValueMode,
@@ -64,7 +67,10 @@ export interface DescriptivesSidebarProps {
    * view, which is the one place that knows the mode.
    */
   axisEntities: { id: number; name: string }[]
+  pid: number
   demoFilters: DemographicFilter[]
+  /** #1357 LIVE-07 — the columns the bar chart's *Group by* offers beside the attributes. */
+  groupingVariables: GroupingVariables
   onValueModeChange: (mode: QualitativeAnalysisState['valueMode']) => void
   onOrientationChange: (orient: QualitativeAnalysisState['orientation']) => void
   /**
@@ -74,8 +80,11 @@ export interface DescriptivesSidebarProps {
   drawnAxis: { codes: number; sources: number } | undefined
 }
 
-export function DescriptivesSidebar({ qa, axisEntities, demoFilters, onValueModeChange, onOrientationChange, drawnAxis }: DescriptivesSidebarProps) {
+export function DescriptivesSidebar({ qa, axisEntities, pid, demoFilters, groupingVariables, onValueModeChange, onOrientationChange, drawnAxis }: DescriptivesSidebarProps) {
   const [chartOptionsOpen, setChartOptionsOpen] = useState(false)
+  // The row is offered once there is something to group by, or a grouping is held (the saved
+  // or linked chart's — never hidden while it is in force).
+  const offerGroupBy = demoFilters.length > 0 || groupingVariables.datasets.length > 0 || qa.grouping != null
 
   return (
     <div className={`border-t ${!chartOptionsOpen ? 'shrink-0' : 'flex-1 min-h-0 flex flex-col'}`}>
@@ -108,9 +117,16 @@ export function DescriptivesSidebar({ qa, axisEntities, demoFilters, onValueMode
             onCustomOrderChange={qa.setCustomOrder}
             axisEntities={axisEntities}
             categoryMode={qa.codeMode === 'categories'}
-            groupBy={qa.groupBy}
-            onGroupByChange={qa.setGroupBy}
-            demoFilters={demoFilters}
+            groupByControl={offerGroupBy ? (
+              <GroupingVariableSelect
+                projectId={pid}
+                name="Group by"
+                attributes={demoFilters}
+                variables={groupingVariables}
+                value={qa.grouping}
+                onChange={qa.setGrouping}
+              />
+            ) : undefined}
             orientation={qa.orientation}
             onOrientationChange={onOrientationChange}
             title={qa.descTitle}
@@ -186,6 +202,23 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
     qa.chartType, activeTickedCount(qa.selectedCodeIds, codes), codes.filter(c => c.is_active).length,
     qa.codeMode === 'categories',
   )
+  // #2169: what the grouped bars are of, what is in no group, and their N. With nothing in a group
+  // the reason stands where the chart was, with no title, N or image buttons around it (#2030).
+  const groups = qualBarGroupsSaid(sourceFreqData, qa.chartType === 'bar' && qa.grouping != null)
+  const bars = qa.chartType === 'bar' && sourceFreqData && (
+    <QualBarChart
+      data={sourceFreqData}
+      valueMode={qa.valueMode}
+      denominatorMode={qa.denominatorMode}
+      sortOrder={qa.sortOrder}
+      customOrder={qa.customOrder}
+      grouped={qa.grouping != null}
+      labelFontSize={qa.formatting.labelFontSize}
+      dataFontSize={qa.formatting.dataLabelFontSize}
+      dataLabels={qa.formatting.dataLabels}
+      onCodeClick={qa.viewCodeInContent}
+    />
+  )
 
   return (
     <div className="space-y-3">
@@ -242,7 +275,10 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
       <>
       <div>
         <div className="rounded-lg border overflow-hidden">
+        {groups.unavailable && !sourceFreqLoading ? bars : (
         <ChartExportWrapper
+          groupedBy={groups.by}
+          groupNotes={groups.notes}
           formatting={qa.formatting}
           filename={`qual-${qa.chartType}`}
           supportsSvg={qa.chartType !== 'heatmap' && qa.chartType !== 'summary' && qa.chartType !== 'timeline'}
@@ -257,7 +293,8 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
           // its own, from its own answer (none while that is outstanding).
           chartN={qa.chartType === 'timeline' ? undefined
             : qa.chartType === 'saturation' ? saturationData?.total_sources
-            : descriptivesN ?? undefined}
+            // #2169: grouped bars draw their groups only, so the N is theirs, never everyone's.
+            : groups.n ?? descriptivesN ?? undefined}
           showChartN={qa.showChartN}
         >
         {qa.chartType === 'timeline' ? (
@@ -304,20 +341,7 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
                 }}
               />
             )}
-            {qa.chartType === 'bar' && (
-              <QualBarChart
-                data={sourceFreqData}
-                valueMode={qa.valueMode}
-                denominatorMode={qa.denominatorMode}
-                sortOrder={qa.sortOrder}
-                customOrder={qa.customOrder}
-                groupBy={qa.groupBy}
-                labelFontSize={qa.formatting.labelFontSize}
-                dataFontSize={qa.formatting.dataLabelFontSize}
-                dataLabels={qa.formatting.dataLabels}
-                onCodeClick={qa.viewCodeInContent}
-              />
-            )}
+            {bars}
             {qa.chartType === 'stacked_bar' && (
               <QualStackedBar
                 data={sourceFreqData}
@@ -345,6 +369,7 @@ export function DescriptivesContent(props: DescriptivesContentProps) {
           </>
         ) : null}
         </ChartExportWrapper>
+        )}
         </div>
         {/* #1536 (D120): the two charts the participant filter does not reach say so — outside
             the export wrapper, because the figure itself is true of every source. */}

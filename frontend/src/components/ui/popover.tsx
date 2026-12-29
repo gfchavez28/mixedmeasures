@@ -1,6 +1,7 @@
 import * as React from "react"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import { cn } from "@/lib/utils"
+import { overlayKeyDown } from "@/lib/keyboard-scope"
 
 const Popover = PopoverPrimitive.Root
 const PopoverTrigger = PopoverPrimitive.Trigger
@@ -11,6 +12,7 @@ function PopoverContent({
   align = "center",
   sideOffset = 4,
   ref,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
@@ -24,6 +26,8 @@ function PopoverContent({
           className
         )}
         {...props}
+        // #2016: a bare key pressed in a popover is not one for the page behind it.
+        onKeyDown={overlayKeyDown(onKeyDown)}
       />
     </PopoverPrimitive.Portal>
   )

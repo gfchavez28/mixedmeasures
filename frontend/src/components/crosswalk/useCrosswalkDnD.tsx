@@ -108,6 +108,7 @@ interface UseCrosswalkDnDOptions {
     | 'removeColumnFromRowMutation'
     | 'moveColumnMutation'
     | 'moveMembersMutation'
+    | 'bulkAssignMutation'
     | 'reorderDomainsMutation'
   >
   /** Parent passes a ref object; useCrosswalkDnD fills in its callbacks so
@@ -496,6 +497,12 @@ export function useCrosswalkDnD({
           : [sourceColumnId]
       const sourceDomainId =
         domainByCol?.get(sourceColumnId) ?? null
+      // A card of the Unassigned panel: no group draws the column. It may still
+      // carry a LINK (#2129), which says nothing about where it was dragged from.
+      const fromPanel =
+        sourceDomainId == null &&
+        (sourceCol.equivalence_group_id == null ||
+          domainByEg?.get(sourceCol.equivalence_group_id) == null)
 
       // Panel drop — Path A: full unassign (sever both EG and domain
       // membership). When the source has no domain, fall back to the
@@ -520,7 +527,8 @@ export function useCrosswalkDnD({
           )
           return
         }
-        if (sourceCol.equivalence_group_id == null) return
+        // Dropped where it came from: a linked card must not lose its link to that.
+        if (fromPanel || sourceCol.equivalence_group_id == null) return
         swapInFlight.current = true
         m.removeColumnFromRowMutation.mutate(
           { groupId: sourceCol.equivalence_group_id, columnId: sourceCol.id },
@@ -576,6 +584,25 @@ export function useCrosswalkDnD({
         // verb. (Drag-from-unassigned never hits this branch since
         // unassigned columns have null sourceDomainId.)
         if (sourceDomainId === addRowDomainId) return
+
+        // Linked cards of the panel join as *Add…* adds them (#2129): those
+        // linked with each other stay linked, where 'strip' would unlink both
+        // and be refused as unpaired. The server answers for the pairing.
+        if (
+          fromPanel &&
+          movingColumnIds.some((id) => columnsById.get(id)?.equivalence_group_id != null)
+        ) {
+          swapInFlight.current = true
+          m.bulkAssignMutation.mutate(
+            { domainId: addRowDomainId, columnIds: movingColumnIds },
+            {
+              onSettled: () => {
+                swapInFlight.current = false
+              },
+            },
+          )
+          return
+        }
 
         // #290 pre-validation: cross-dataset bracket + foreign-dataset
         // source. The bracket is "cross-dataset" when its current member
@@ -801,7 +828,12 @@ export function useCrosswalkDnD({
         return
       }
 
-      if (sourceCol.equivalence_group_id == null || targetCol.equivalence_group_id == null) {
+      // A swap trades two places in groups; a card of the panel has none to give.
+      if (
+        fromPanel ||
+        sourceCol.equivalence_group_id == null ||
+        targetCol.equivalence_group_id == null
+      ) {
         flashConflict(targetColumnId)
         return
       }

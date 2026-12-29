@@ -16,7 +16,6 @@ import { render, screen, cleanup, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import InlineChartRenderer from './InlineChartRenderer'
-import { CURRENT_FIGURE_EPOCH } from './figure-baseline'
 import { SATURATION_ANSWERS_NOTE, SATURATION_NO_PASSAGE } from '@/lib/qual-comparison'
 import type { SourceFrequenciesResponse } from '@/lib/api'
 
@@ -394,13 +393,13 @@ describe('the slab-2 kinds (saturation · co-occurrence · comparisons)', () => 
     expect(await screen.findByText(SATURATION_ANSWERS_NOTE)).toBeInTheDocument()
   })
 
-  it('#1544: a saturation embed reports its figure, under the newest generation', async () => {
+  it('#1544: a saturation embed reports its figure, under its own generation', async () => {
     const onFigure = vi.fn()
     renderEmbed(qualConfig({ chart_type: 'saturation' }), { onFigure })
 
     await waitFor(() => expect(onFigure.mock.calls.some(([f]) => f != null)).toBe(true))
     const figure = onFigure.mock.calls.map(([f]) => f).filter(Boolean).pop()
-    expect(figure).toMatchObject({ headline: '1 source, 2 codes', epoch: CURRENT_FIGURE_EPOCH })
+    expect(figure).toMatchObject({ headline: '1 source, 2 codes', epoch: 3 })
   })
 
   it('draws co-occurrence, which fetches for itself', async () => {

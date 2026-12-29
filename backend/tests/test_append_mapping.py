@@ -64,7 +64,7 @@ def _append(db, ds, mapping):
         project_id=1020, dataset_id=ds.id,
         file=UploadFile(filename="more.csv", file=io.BytesIO(FILE.encode())),
         import_config=json.dumps({"column_mapping": mapping, "skip_duplicates": False}),
-        encoding="utf-8", user=db.query(User).filter(User.id == 1).one(), db=db,
+        user=db.query(User).filter(User.id == 1).one(), db=db,
     ))
 
 
@@ -182,7 +182,7 @@ class TestAnIdPastSQLitesIntegerIsRefused:
                     "skip_duplicates": False,
                     "participant_link_column_id": 10**30,
                 }),
-                encoding="utf-8", user=db.query(User).filter(User.id == 1).one(), db=db,
+                user=db.query(User).filter(User.id == 1).one(), db=db,
             ))
         assert exc.value.status_code == 400
         assert "participant_link_column_id" in exc.value.detail

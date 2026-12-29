@@ -120,3 +120,19 @@ class CodeApplicationIdentity(BaseModel):
     """
     code_id: int
     user_id: int | None
+
+
+class RecordsLeftOut(BaseModel):
+    """How many records are in no group, when the groups are read through participants
+    (`services/people_grouping.py::records_left_out`)."""
+
+    records: int
+    #: Every record holding a value of a variable compared, or an answer a chart uses.
+    of: int
+    #: The two reasons, which add up to ``records``.
+    not_linked: int
+    no_value: int
+    #: The grouping variables a record must answer, as ``no_value`` names them.
+    variables: list[str]
+    #: A code decides who is blank, so a blank can mean "not finished".
+    by_code: bool

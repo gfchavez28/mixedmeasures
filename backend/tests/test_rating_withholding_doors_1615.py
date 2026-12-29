@@ -36,6 +36,7 @@ OUTPUT_ATTRS = {"result_data"}
 #: The services that turn client-chosen columns into numbers without naming a metric
 #: output — each must exist (`test_the_scan_finds_the_known_readers_and_doors`).
 ANALYSIS_COMPUTERS = {
+    "services/comparable_scores.py::comparable_datasets",
     "services/comparisons.py::compute_group_comparison",
     "services/correlations.py::compute_correlation_matrix",
     "services/correlations.py::compute_scatter_data",

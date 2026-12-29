@@ -45,9 +45,9 @@ def _refused(fn):
     with pytest.raises(HTTPException) as exc:
         fn()
     assert exc.value.status_code == 409
-    # D284's words, unchanged: the variable's name, then why.
+    # D284's shape: the variable's name, then why (in words true of a code variable too, row 62).
     assert exc.value.detail.startswith(f"“{BAND}” cannot form groups while blind")
-    assert "every coder's ratings" in exc.value.detail
+    assert "worked out from coding that includes your colleagues'" in exc.value.detail
     return exc.value.detail
 
 

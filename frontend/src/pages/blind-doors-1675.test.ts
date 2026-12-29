@@ -2,7 +2,7 @@
  * #1675 D358–D360 — the doors #1615's client census missed: the Data view's variable-group
  * scores, the metric list, and Text Coding's record context each send the viewer's scope while
  * blind mode withholds, key the answer by it and wait for the blind state to settle (D96); and
- * *Refresh scores* says only that it ran while withholding.
+ * *Refresh the table* says only that it ran while withholding.
  *
  * The request SHAPES and the words are pinned by behaviour below; the WIRING in the pages is a
  * SOURCE scan, stated as such (neither page is mounted here — the server's answer is pinned in
@@ -64,8 +64,12 @@ describe('the wiring a scan can see', () => {
     expect(page).toContain('datasetsApi.getDomainScores(pid, iid, coderScope)')
     expect(page).toMatch(/enabled: !!pid && !!iid && scopeReady,\s*staleTime: 60_000,\s*\}\)\s*const domainScoreCols/)
     expect(page).toContain('withheld_rating_variables')
-    expect(page).toContain('refreshToastText(report, coderScope !== undefined || !scopeReady)')
-    expect(page).not.toMatch(/toast\.success\(describeRefresh\(/)
+    // #2036: the refresh is one mutation for the Data view and the line beside a result.
+    expect(page).toContain('useRefreshParticipantTable(pid, variableChanged)')
+    const refresh = src('hooks/useRefreshParticipantTable.ts')
+    expect(refresh).toContain('const { coderScope, scopeReady } = useBlindScope(pid)')
+    expect(refresh).toContain('refreshToastText(report, coderScope !== undefined || !scopeReady)')
+    for (const file of [page, refresh]) expect(file).not.toMatch(/toast\.success\(describeRefresh\(/)
   })
   it('the metric list: keyed by the analysis scope wherever it is read or patched', () => {
     for (const rel of ['pages/AnalysisView.tsx', 'pages/CrosswalkView.tsx']) {

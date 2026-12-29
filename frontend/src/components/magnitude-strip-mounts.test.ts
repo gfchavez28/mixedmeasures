@@ -37,9 +37,13 @@ let found: { file: string; tag: string }[] | null = null
 function mounts(): { file: string; tag: string }[] {
   if (found) return found
   const out: { file: string; tag: string }[] = []
-  // The pages directory, one level, `.tsx` only — a mount is JSX. The walk and
-  // its floor live in `sourceFiles()` (#729/#730).
-  for (const abs of sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false })) {
+  // The pages directory, one level, and every component (#1949: the Ratings page's two mounts are in
+  // `components/ratings/`), `.tsx` only — a mount is JSX. The walk and its floor live in
+  // `sourceFiles()` (#729/#730).
+  for (const abs of [
+    ...sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false }),
+    ...sourceFiles({ root: 'components', ext: 'tsx', floor: 100 }),
+  ]) {
     const name = basename(abs)
     const raw = readFileSync(abs, 'utf-8')
     if (!raw.includes('<MagnitudeStrip')) continue
@@ -51,12 +55,15 @@ function mounts(): { file: string; tag: string }[] {
   return out
 }
 
+/** The Ratings page's two mounts: one entry at a time, and an entry opened in a list (#1949). */
+const RATINGS_PAGE = ['RatingRow.tsx', 'RatingWalk.tsx']
+
 describe('MagnitudeStrip mounts (#870 c)', () => {
-  it('finds the mounts it exists to check — four workbenches and the sweep', () => {
+  it('finds the mounts it exists to check — four workbenches, the Ratings page’s walk and its list', () => {
     const files = new Set(mounts().map(m => m.file))
     expect([...files].sort()).toEqual([
       'CodingWorkbench.tsx', 'DocumentCodingWorkbench.tsx', 'ObservationWorkbench.tsx',
-      'RatingSweep.tsx', 'TextCodingView.tsx',
+      ...RATINGS_PAGE, 'TextCodingView.tsx',
     ])
   })
 
@@ -78,12 +85,12 @@ describe('MagnitudeStrip mounts (#870 c)', () => {
    * #1112 — every WORKBENCH mount shows the live code and remounts on a new
    * scale. Each held `ratingTarget = { unit, code }` and read the scale from that
    * copy, so a scale saved while the strip was open never reached it (measured:
-   * saved step 0.5, strip still on step 1). The sweep is exempt and says why:
-   * its scale rides each queue entry, refreshed when the dialog's save
-   * invalidates `['rating-queue', pid]`, and no scale can be edited from that page.
+   * saved step 0.5, strip still on step 1). The Ratings page's two mounts read it
+   * through `rating-save.ts::onLiveScale`: their entries are snapshots, and the
+   * codebook slide-out edits scales over them (`RatingSweep.lists-1949.test.tsx`).
    */
   it('every workbench mount reads the LIVE code and keys on the scale signature (#1112)', () => {
-    const workbench = mounts().filter(m => m.file !== 'RatingSweep.tsx')
+    const workbench = mounts().filter(m => !RATINGS_PAGE.includes(m.file))
     expect(workbench.length).toBe(4)
     for (const { file, tag } of workbench) {
       expect(tag, `${file}: the strip must not read the captured copy`).not.toMatch(/ratingTarget\.code\.(magnitude_scale|name)/)
@@ -127,6 +134,57 @@ describe('MagnitudeStrip mounts (#870 c)', () => {
     const tc = sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false }).find(f => basename(f) === 'TextCodingView.tsx')!
     expect(stripComments(readFileSync(tc, 'utf-8'), 'TextCodingView.tsx')).toMatch(
       /const ratingPlaceKey = `\$\{textsListKey\}\|\$\{viewMode === 'by_record' \? selectedRecordId : activeColumnId\}`/)
+  })
+
+  /**
+   * 🔴 #2221 — …and when the researcher chooses another PASSAGE of the same source, through the one hook that
+   * tells their choice from a playing recording's and from a filter's (`hooks/useScaleClosesOnChoice.test.tsx`).
+   * Here: every page holding a scale calls it for its own target, sends its selection GESTURES through
+   * `choose`, sends playback through `follow`, and has the scale name a passage that is not selected. What each
+   * page then does is in the four page test files' #2221 cases.
+   */
+  it('every workbench closes its strip when another passage is chosen, and names one that is not selected (#2221)', () => {
+    /** Each page's name for `choose`, and what must be handed it: a click, an arrow, Escape. */
+    const WIRED: Record<string, { choose: string; gestures: RegExp[]; playback?: RegExp }> = {
+      'CodingWorkbench.tsx': { choose: 'chooseSegments', playback: /onFollow=\{followRecording\}/, gestures: [
+        /onSelectionChange=\{chooseSegments\}/, /onSelectionChange: chooseSegments/, /clearSelection: \(\) => chooseSegments\(\[\]\)/] },
+      'DocumentCodingWorkbench.tsx': { choose: 'chooseSegments', gestures: [
+        /onSelectionChange: chooseSegments/, /onRightClickSelect=\{\(\) => chooseSegments\(\[seg\.id\]\)\}/, /clearSelection: \(\) => chooseSegments\(\[\]\)/] },
+      'ObservationWorkbench.tsx': { choose: 'chooseClips', playback: /onFollow: followRecording/, gestures: [
+        /onSelectionChange: chooseClips,\s*scrollToIndex/, /onSelectionChange: chooseClips,\s*onFollow/, /clearSelection: \(\) => chooseClips\(\[\]\)/] },
+      'TextCodingView.tsx': { choose: 'chooseTexts', gestures: [/onSelectionChange=\{chooseTexts\}/, /onSelectComment=\{[\s\S]{0,600}?chooseTexts\(\[dvId\]\)/] },
+    }
+    const pages = sourceFiles({ root: 'pages', ext: 'tsx', floor: 10, recursive: false })
+      .filter(abs => readFileSync(abs, 'utf-8').includes('const [ratingTarget, setRatingTarget]'))
+    expect(pages.map(abs => basename(abs)).sort(), 'a page holds a scale this check has not decided').toEqual(Object.keys(WIRED).sort())
+    for (const abs of pages) {
+      const file = basename(abs), src = stripComments(readFileSync(abs, 'utf-8'), file), { choose, gestures, playback } = WIRED[file]
+      expect(src, `${file}: the hook is asked about this page's own scale`).toMatch(
+        new RegExp(`choose: ${choose}\\b[^}]*\\} = useScaleClosesOnChoice\\(\\{[^}]*ratedId: ratingTarget\\?\\.(segmentId|clipId|valueId) \\?\\? null, closeScale`))
+      for (const gesture of gestures) expect(src, `${file}: a choice goes through ${choose}`).toMatch(gesture)
+      if (playback) expect(src, `${file}: playback's selections go through follow`).toMatch(playback)
+      else expect(src, `${file}: a page that plays a recording must be decided here`).not.toMatch(/usePlayback\(|<TranscriptPanel/)
+    }
+    for (const { file, tag } of mounts().filter(m => !RATINGS_PAGE.includes(m.file))) {
+      expect(tag, `${file}: the scale must be able to name its passage`).toMatch(/\bpassage=\{/)
+    }
+  })
+
+  /**
+   * 🔴 #2270 — the Ratings page's scale takes the keyboard and said only which code it was for. Its passage is
+   * on screen already, so each mount points the scale at the element that draws the entry's words. ⚠️ Not
+   * `passage`, which prints them in the header's budgeted line.
+   */
+  it('both mounts of the Ratings page name their passage by the words on screen (#2270)', () => {
+    const page = mounts().filter(m => RATINGS_PAGE.includes(m.file))
+    expect(page.map(m => m.file).sort()).toEqual(RATINGS_PAGE)
+    for (const { file, tag } of page) {
+      expect(tag, `${file}: the scale must be described by the passage`).toMatch(/\bpassageElementId=\{wordsId\}/)
+      expect(tag, `${file}: the words are on screen already`).not.toMatch(/\bpassage=\{/)
+      const abs = sourceFiles({ root: 'components', ext: 'tsx', floor: 100 }).find(f => basename(f) === file)!
+      expect(stripComments(readFileSync(abs, 'utf-8'), file), `${file}: the id is on the words themselves`)
+        .toMatch(/<(p|blockquote) id=\{wordsId\}[^>]*>\s*\{entry\.text \|\| /)
+    }
   })
 
   it('the entryKey escape hatch is NARROW — only that call satisfies it', () => {

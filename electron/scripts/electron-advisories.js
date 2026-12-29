@@ -40,6 +40,8 @@ const REVIEWED = Object.freeze({
   // (fffea30e) and patches/squirrel.mac tree are 44.9.3's.
   // Re-read 2026-12-10 for 44.12.1 (1.9.0, #1795): both copies still dated 2026-09-29, and 44.12.1's DEPS
   // pin is still fffea30e, its patches/squirrel.mac tree 44.11.2's.
+  // Re-read 2026-12-28 for 44.13.3: both copies still dated 2026-09-29, and 44.13.3's DEPS pin is still
+  // fffea30e, its patches/squirrel.mac tree 44.12.1's.
   'GHSA-vv43-5jgx-7qv8': "the repository copy's open range '>= 40.0.0-alpha.1' is a slip: GitHub's curated copy reads " +
     "'< 41.10.5' for that line and the advisory names 42.0.0-beta.2 as fixed, which 44.x descends from",
 })

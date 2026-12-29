@@ -65,6 +65,33 @@ def sanitize_duration_hint(hint: float | None) -> float | None:
     return sane_duration(hint)
 
 
+#: How many reads one look for a recording's length may take (#2195). Counted on real files: an `.mp3`,
+#: a `.wav` and an ordinary `.m4a` take 9 to 121; half an hour of ffmpeg's `.m4a` in quarter-second
+#: fragments, which states no length and so is read to its end, 14,094. A file made of tiny pieces
+#: takes a million for 8 MB, which zip to nothing: 1 to 8 s, and the whole app waited where it was
+#: attached. This many take a quarter of a second.
+MAX_READS = 250_000
+
+
+class TooManyPieces(ValueError):
+    """Not a recording: it is made of more pieces than one has."""
+
+
+class BoundedReads:
+    """An open recording that counts its reads, for every reader of a length: our two MP4 walks,
+    tinytag and `wave`. 🔴 Theirs can be bounded nowhere else, and each takes an open file."""
+
+    def __init__(self, f) -> None:
+        self._f, self._left = f, MAX_READS
+        self.seek, self.tell, self.close = f.seek, f.tell, f.close
+
+    def read(self, size: int = -1) -> bytes:
+        self._left -= 1
+        if self._left < 0:
+            raise TooManyPieces(f"no length in the first {MAX_READS:,} pieces")
+        return self._f.read(size)
+
+
 def _mp4_find_box(f, start: int, end: int, target: bytes) -> tuple[int, int] | None:
     """Return the (payload_start, payload_end) of the first `target` box in [start, end).
 
@@ -115,10 +142,13 @@ def _mp4_duration(filepath: Path) -> float | None:
     duration), which is why it went unnoticed. For an Observation the recording
     IS the timeline: the server cuts clips against this number and slab 3 draws
     the ruler from it, so a NULL means zero clips and no timeline.
+
+    Raises `TooManyPieces` for what is no recording, so that tinytag does not try an `.m4a` again.
     """
     try:
         file_size = filepath.stat().st_size
-        with open(filepath, "rb") as f:
+        with open(filepath, "rb") as raw:
+            f = BoundedReads(raw)
             moov = _mp4_find_box(f, 0, file_size, b"moov")
             if moov is None:
                 return None
@@ -367,10 +397,11 @@ def _probe_duration(filepath: Path, fmt: str) -> float | None:
                 return None
         if fmt in ("mp3", "m4a"):
             from tinytag import TinyTag
-            tag = TinyTag.get(str(filepath))
+            with open(filepath, "rb") as raw:
+                tag = TinyTag.get(str(filepath), file_obj=BoundedReads(raw))
             return float(tag.duration) if tag.duration is not None else None
         elif fmt == "wav":
-            with wave.open(str(filepath), "rb") as wf:
+            with open(filepath, "rb") as raw, wave.open(BoundedReads(raw), "rb") as wf:
                 frames = wf.getnframes()
                 rate = wf.getframerate()
                 if rate > 0:

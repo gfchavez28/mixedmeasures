@@ -181,7 +181,7 @@ async def missing_summary_csv(
     if withheld:
         # #1615: the comparison CSV's Scope-line convention (#499/#512).
         writer.writerow([csv_safe(
-            f"Scope: {withheld} rating variable(s) left out. {RATING_COLUMNS_WITHHELD_NOTE}")])
+            f"Scope: {withheld} variable(s) left out. {RATING_COLUMNS_WITHHELD_NOTE}")])
 
     header = [
         "Variable", "Dataset", "Type", "N Total", "N Valid",

@@ -36,6 +36,8 @@ export default function CalloutStatView({ node, updateAttributes, deleteNode, se
   }
 
   const isEditable = editor?.isEditable ?? true
+  // See ChartEmbedView (#2271 b).
+  const embedName = `Callout: ${[value, label].filter(Boolean).join(' ') || 'empty'}`
 
   return (
     <NodeViewWrapper
@@ -44,7 +46,7 @@ export default function CalloutStatView({ node, updateAttributes, deleteNode, se
       }`}
       data-type="callout-stat"
       role="figure"
-      aria-label={`Callout: ${value || ''} ${label || ''}${materialTag ? ` (${materialTag})` : ''}`}
+      aria-label={`${embedName}${materialTag ? ` (${materialTag})` : ''}`}
     >
       {/* #893 — this view already gated its inline EDITING on `isEditable`;
           the delete control was outside that gate. See ChartEmbedView. */}
@@ -54,13 +56,14 @@ export default function CalloutStatView({ node, updateAttributes, deleteNode, se
             type="button"
             onClick={deleteNode}
             className="opacity-0 group-hover/material:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded text-mm-text-faint hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30"
-            aria-label="Remove from canvas"
+            aria-label={`Remove from canvas, ${embedName}`}
             title="Remove from canvas"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         )}
         <MaterialsTagInline
+          embedName={embedName}
           tag={materialTag ?? null}
           tagNote={tagNote ?? null}
           onTagChange={tag => updateAttributes({ materialTag: tag })}

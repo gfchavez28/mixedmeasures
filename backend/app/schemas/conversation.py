@@ -79,8 +79,21 @@ class ConversationListResponse(BaseModel):
     total: int
 
 
-class CSVPreviewRequest(BaseModel):
-    encoding: str = "utf-8"
+class SubtitlePossibleName(BaseModel):
+    """Words before a colon in a subtitle file that does not name its speakers throughout:
+    a name, or speech ("So basically: we went home.")? The researcher says (#1234)."""
+    name: str
+    lines: int
+    example: str
+    used: bool  # read as a name in this preview
+
+
+class SubtitlePreview(BaseModel):
+    """What a VTT/SRT file held, before it became the turns the preview counts (#1234)."""
+    lines: int
+    unnamed_lines: int
+    possible_names: list[SubtitlePossibleName] = []
+    warnings: list[str] = []
 
 
 class CSVPreviewResponse(BaseModel):
@@ -93,6 +106,9 @@ class CSVPreviewResponse(BaseModel):
     # #1127: rows with more values than headings — an unquoted comma in the text cuts
     # the turn there. Always present; `count` 0 when there are none.
     overlong_records: OverlongRecords = Field(default_factory=OverlongRecords)
+    # #1233: words to check, when the file was read as Windows text. Empty otherwise.
+    words_to_check: list[str] = []
+    subtitle: SubtitlePreview | None = None  # None for a CSV
 
 
 class SpeakerMapping(BaseModel):
@@ -109,7 +125,9 @@ class CSVImportRequest(BaseModel):
     conversation_date: datetime | None = None
     column_mapping: dict  # Maps 'speaker', 'text', 'start_time', 'end_time' to headers
     speaker_mappings: list[SpeakerMapping]
-    encoding: str = "utf-8"
+    # The preview's `possible_names` the researcher said are names. The preview's own list,
+    # or this import divides the file into other turns than the page showed.
+    subtitle_names: list[str] = []
 
 
 class ConversationImportResponse(BaseModel):

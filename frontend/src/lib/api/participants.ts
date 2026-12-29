@@ -103,6 +103,52 @@ export interface LinkableRowsPage {
   link_refusal: string | null
 }
 
+/** Passages by kind (row 63). All three are always sent: a kind left out would read as none. */
+export interface PassageCounts {
+  turns: number
+  document_segments: number
+  answers: number
+}
+
+export interface PersonCode {
+  code_id: number
+  code_name: string
+  category_name: string | null
+  applied_to: PassageCounts
+}
+
+/** The codes on one person's words (row 63, D420; `services/participant_codes.py`). */
+export interface ParticipantCodes {
+  /** Everything they said that a code could be applied to; never narrowed by a coder scope. */
+  material: PassageCounts
+  coded: PassageCounts
+  /** Most applied first. No universal code. */
+  codes: PersonCode[]
+  /** Their role as the comparison groups by it; null = compared with everyone. */
+  role: string | null
+  /** The codes all of their material is marked fully coded for: while blind, by the viewer's
+   *  own marks only. */
+  finished_code_ids: number[]
+}
+
+export interface CodeGroupCounts {
+  /** null = everyone with something to code. */
+  role: string | null
+  people: number
+  /** Of those, how many have nothing coded: they count as *not applied* for every code (#1626). */
+  without_coding: number
+  codes: { code_id: number; people: number }[]
+}
+
+/** How many people each code was applied to: everyone, and each role of two people or more. */
+export interface ParticipantCodeCounts {
+  codes: { code_id: number; code_name: string }[]
+  everyone: CodeGroupCounts | null
+  roles: CodeGroupCounts[]
+  /** #2036 — the roles were read from a participant table its last refresh no longer matches. */
+  participant_table_out_of_date: boolean
+}
+
 /** `POST /participants`'s body (`schemas/participant.py::ParticipantCreate`). */
 export interface ParticipantCreate {
   identifier: string
@@ -123,6 +169,17 @@ export const participantsApi = {
   /** #1608 — `coderIds` (sent while blind) leaves the participant table's rating columns out. */
   getDetail: (projectId: number, participantId: number, coderIds?: string) =>
     api.get<ParticipantDetail>(`/projects/${projectId}/participants/${participantId}`, {
+      params: coderIds ? { coder_ids: coderIds } : undefined,
+    }).then(res => res.data),
+  /** Row 63 — `coderIds`, as above: the viewer's own id, only while colleagues' coding is hidden. */
+  getCodes: (projectId: number, participantId: number, coderIds?: string) =>
+    api.get<ParticipantCodes>(`/projects/${projectId}/participants/${participantId}/codes`, {
+      params: coderIds ? { coder_ids: coderIds } : undefined,
+    }).then(res => res.data),
+  /** Row 63 — over everybody, so asked once for the page and never per person (9.5 s on
+   *  600,300 turns, 2026-12-22: inside the client's 30 s). */
+  codeCounts: (projectId: number, coderIds?: string) =>
+    api.get<ParticipantCodeCounts>(`/projects/${projectId}/participant-code-counts`, {
       params: coderIds ? { coder_ids: coderIds } : undefined,
     }).then(res => res.data),
   /**
@@ -221,6 +278,9 @@ export interface WithdrawalOutcome {
   canvas_misfit_cases_removed: number
   /** #1674 (D357) — drift stamps cleared (sections and snapshot copies together). */
   canvas_drift_stamps_cleared: number
+  /** Row 63 (D421) — memos about them deleted, and the canvas copies of those memos cleared. */
+  memos_deleted: number
+  canvas_memo_copies_cleared: number
   backup_filename: string
   /** #1606 (D234, D235) — the report's two fields, read by the endpoint before it acted,
    *  so the note after can say them. Returned only: the audit entry never stores them. */
@@ -319,6 +379,11 @@ export interface WithdrawalReport {
   /** #1674 (D357) — REQUIRED (#1123's rule); not part of `total_items`: the sets of numbers
    *  saved beside meta-inferences in joint displays, which the withdrawal clears. */
   canvas_drift_stamps: number
+  /** Row 63 (D421) — REQUIRED (#1123's rule): memos ABOUT them, which a withdrawal deletes (so
+   *  part of `total_items`) and a plain delete moves to the project; and those memos' copies on
+   *  canvases, which the withdrawal clears (not part of it). */
+  memos_about: number
+  canvas_memo_copies: number
   /** #1606 (D234) — REQUIRED (#1123's rule); not part of `total_items`. */
   other_projects_with_identifier: OtherProjectsWithIdentifier
   /** #1606 (D235) — REQUIRED (#1123's rule); a fact of the install. */

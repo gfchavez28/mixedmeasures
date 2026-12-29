@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
 import JointDisplayView from './JointDisplayView'
 import { newRowKey } from '@/lib/joint-display'
+import { removedDisplaysPlugin, type DisplayRemovalHandlers } from './removed-displays'
 
 const NODE_NAME = 'joint-display'
 
@@ -66,6 +67,8 @@ export function rekeyArrivingDisplays(slice: Slice, mint: () => string = newRowK
  */
 export interface JointDisplayOptions {
   stateScope: string
+  /** #2075 — what to say when a display is taken off this editor; null on a read-only one. */
+  removal: DisplayRemovalHandlers | null
 }
 
 export const JointDisplay = Node.create<JointDisplayOptions>({
@@ -76,7 +79,7 @@ export const JointDisplay = Node.create<JointDisplayOptions>({
   selectable: true,
 
   addOptions() {
-    return { stateScope: '' }
+    return { stateScope: '', removal: null }
   },
 
   addAttributes() {
@@ -121,9 +124,12 @@ export const JointDisplay = Node.create<JointDisplayOptions>({
   },
 
   addProseMirrorPlugins() {
-    return [new Plugin({
-      key: new PluginKey('joint-display-rekey'),
-      props: { transformPasted: slice => rekeyArrivingDisplays(slice) },
-    })]
+    return [
+      new Plugin({
+        key: new PluginKey('joint-display-rekey'),
+        props: { transformPasted: slice => rekeyArrivingDisplays(slice) },
+      }),
+      ...(this.options.removal ? [removedDisplaysPlugin(NODE_NAME, this.options.removal)] : []),
+    ]
   },
 })

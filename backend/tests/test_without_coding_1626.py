@@ -130,9 +130,9 @@ class TestTheCsv:
     def test_it_says_the_note_above_the_header(self, fx):
         rows = _csv(fx)
         notes = [r[0] for r in rows[:next(i for i, r in enumerate(rows) if r and r[0] == "Code")]]
-        assert ("Some participants have no coding here (A: 2, B: 0). They count as not using any "
+        assert ("Some participants have no coding here (A: 2, B: 0). They count as “not applied” for every "
                 "code. If their material has not been coded yet, these shares are too low, and a "
-                "group coded less far will look as if it uses codes less.") in notes
+                "group coded less far will look as if codes apply to it less.") in notes
 
     def test_in_the_scopes_own_words(self, fx):
         rows = _csv(fx, coder_ids="1")

@@ -35,6 +35,7 @@ from app.models.text_coding_config import TextCodingConfig
 from app.models.user import User
 from app.routers.coding_import import import_coding, preview_coding_import
 from app.services import coding_import as ci
+from app.services.uploaded_text import TextFile, UnreadableTextError, read_uploaded_text
 
 
 def _run(coro):
@@ -151,7 +152,7 @@ class TestParser:
         `\\ufeffunit_id` and every import from a spreadsheet is refused — the
         #764 trap, reached by the same route."""
         raw = "﻿unit_id,coder,code\nseg-200-0,Alice,Trust\n".encode("utf-8")
-        rows = ci.parse_rows(ci.decode_csv(raw))
+        rows = ci.parse_rows(read_uploaded_text(raw, TextFile.CSV).text)
         assert rows[0].unit_id == "seg-200-0"
 
     def test_blank_lines_are_skipped_and_the_LINE_NUMBER_still_counts_them(self):
@@ -210,8 +211,8 @@ class TestParser:
         # ⚠️ 0x81 and 0x8D are UNDEFINED in cp1252, so they fail BOTH attempts.
         # A byte cp1252 happens to map (0xFF → ÿ) would decode into mojibake and
         # prove nothing — which is the whole failure mode being guarded.
-        with pytest.raises(ci.CodingImportError, match="UTF-8"):
-            ci.decode_csv(b"\x81\x8dunit_id")
+        with pytest.raises(UnreadableTextError, match="UTF-8"):
+            read_uploaded_text(b"\x81\x8dunit_id", TextFile.CSV)
 
     def test_RATING_is_read_as_magnitude__the_export_s_own_header(self):
         """🔴 #1032 (c): the coded-segments export writes `Rating`, and the import

@@ -33,8 +33,8 @@ function comparison(ns: number[], untested: string[] = []): GroupComparisonRespo
       group_stats: groups.map((group, i) => ({ group, n: ns[i] })),
       test: null, test_omitted_reason: null, untested_groups: untested,
     }],
-    bonferroni_warning: false,
-    bonferroni_threshold: null,
+    correction: 'holm',
+    family_size: 1,
     unavailable_reason: null,
   } as unknown as GroupComparisonResponse
 }
@@ -46,7 +46,7 @@ function renderSidebar(over: Partial<Props>) {
     activeMaterialId: null, selectedColumnIds: new Set<number>(), selectedDomainIds: new Set<number>(),
     domainsFull: [], metricsList: [], selectedMetrics: [], hasAnySelection: true,
     rcView: 'comparisons', rcChartType: 'comparison_table', corrType: 'pearson', sigLevelsRaw: '05',
-    bonferroniOn: false, showScatter: false, showRegLine: true, showJitter: false,
+    correction: 'holm', showScatter: false, showRegLine: true, showJitter: false,
     corrCellFormat: 'r_stars', corrColors: 'diverging_blue_red', compareBy: null, compareBy2: null,
     testType: 'auto', nonparametric: false, excludeGroups: [], rcPalette: 'default',
     comparisonData: undefined, analysisColumnsData: { datasets: [], domains: [], demographics: [] },

@@ -488,38 +488,39 @@ describe('buildGrid', () => {
 })
 
 describe('computeUnassignedColumns', () => {
-  it('returns only columns without an equivalence_group_id', () => {
-    const columns = [
-      col(1, 10, 'Board', 'Q1', 'assigned', { equivalence_group_id: 100 }),
-      col(2, 10, 'Board', 'Q2', 'unassigned'),
-      col(3, 11, 'Staff', 'Q1', 'unassigned'),
-    ]
-    const unassigned = computeUnassignedColumns(columns)
-    expect(unassigned.map(c => c.id)).toEqual([2, 3])
+  // Every column is on the page exactly once: in a bracket, or in the panel.
+  const columns = [
+    col(1, 10, 'Board', 'Q1', 'a member, paired', { equivalence_group_id: 100 }),
+    col(2, 11, 'Staff', 'Q1', 'its pair', { equivalence_group_id: 100 }),
+    col(3, 10, 'Board', 'Q2', 'a member with no link'),
+    col(4, 10, 'Board', 'Q3', 'never grouped'),
+    col(5, 10, 'Board', 'Q4', 'linked, its group deleted', { equivalence_group_id: 200 }),
+    col(6, 11, 'Staff', 'Q4', 'linked with 5', { equivalence_group_id: 200 }),
+    col(7, 11, 'Staff', 'Q5', 'a link of its own, no group', { equivalence_group_id: 300 }),
+  ]
+  const place = (memberIds: number[]) => {
+    const grid = buildGrid({
+      domains: [domain(1, 'Group', memberIds)],
+      allColumns: columns,
+      equivalenceGroups: [eg(100, 'a'), eg(200, 'b'), eg(300, 'c')],
+    })
+    const drawn = [...computeColumnIdsByDomain(grid).values()].flatMap(ids => [...ids])
+    const panel = computeUnassignedColumns(columns, computeColumnIdsByDomain(grid)).map(c => c.id)
+    expect([...drawn, ...panel].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    return panel
+  }
+
+  it('🔴 #2129 — lists linked columns that no group draws', () => {
+    expect(place([1, 2, 3])).toEqual([4, 5, 6, 7])
   })
 
-  it('excludes columns that are domain members even with null equivalence_group_id (#334)', () => {
-    // A synthetic single-cell row column has null EG but IS a domain
-    // member — it must NOT appear in the unassigned panel because it
-    // already renders as a `cell-${id}` draggable in its bracket.
-    const columns = [
-      col(1, 10, 'Board', 'Q1', 'in EG', { equivalence_group_id: 100 }),
-      col(2, 10, 'Board', 'Q2', 'truly unassigned'),
-      col(3, 11, 'Staff', 'Q1', 'synthetic row member'),
-      col(4, 11, 'Staff', 'Q2', 'truly unassigned'),
-    ]
-    const domainMemberIds = new Set([1, 3]) // col 3 is a synthetic-row member
-    const unassigned = computeUnassignedColumns(columns, domainMemberIds)
-    expect(unassigned.map(c => c.id)).toEqual([2, 4])
+  it('#334 — leaves out a column a bracket draws, member with no link or not', () => {
+    // Column 2 is drawn beside 1 through their link though it is no member itself.
+    expect(place([1, 3])).toEqual([4, 5, 6, 7])
   })
 
-  it('treats omitted domainMemberColumnIds as empty (no exclusion)', () => {
-    const columns = [
-      col(1, 10, 'Board', 'Q1', 'a', { equivalence_group_id: 100 }),
-      col(2, 10, 'Board', 'Q2', 'b'),
-    ]
-    expect(computeUnassignedColumns(columns).map(c => c.id)).toEqual([2])
-    expect(computeUnassignedColumns(columns, undefined).map(c => c.id)).toEqual([2])
+  it('lists every column when there are no groups', () => {
+    expect(computeUnassignedColumns(columns, new Map())).toEqual(columns)
   })
 })
 

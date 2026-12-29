@@ -28,6 +28,7 @@ from app.services.canvas import (
     extract_theme_searchable_text,
     update_theme_content,
 )
+from tests.archive_support import drop_file_coders
 from app.services.project_portability import (
     CURRENT_FORMAT_VERSION,
     _remap_canvas_content,
@@ -202,7 +203,7 @@ class TestARoundTrip:
                           "observationId": None, "group": "High", "role": None}],
             }, {
                 "key": "r2", "construct": "Other", "code_ids": [], "column_ids": [],
-                "meta_inference": {"text": "…", "author_id": 2},  # no coding: not in the file
+                "meta_inference": {"text": "…", "author_id": 2},  # left out of the file below
                 "pins": [],
             }],
         }
@@ -216,23 +217,28 @@ class TestARoundTrip:
         return pid, {"group": group.id, "conv": conv.id, "doc": doc.id, "code": code.id,
                      "quote": quote.id}
 
-    def _import(self, db, pid) -> int:
+    def _import(self, db, pid, *, drop=()) -> int:
+        """``drop``: people the file leaves out, as one from before #2037 did."""
         buf = export_project(db, pid, Path("/nonexistent"))
         tmp = tempfile.NamedTemporaryFile(suffix=".mmproject", delete=False)
         try:
             tmp.write(buf.getvalue())
             tmp.close()
+            if drop:
+                drop_file_coders(Path(tmp.name), drop)
             new_id, _ = import_project(db, Path(tmp.name), Path("/tmp/docs_test"), user_id=1)
             db.flush()
             return new_id
         finally:
             os.unlink(tmp.name)
 
-    def test_the_file_is_v8_and_every_id_lands_on_the_imported_rows(self, db_session):
+    def test_the_file_is_v8_or_later_and_every_id_lands_on_the_imported_rows(self, db_session):
         db = db_session
-        assert CURRENT_FORMAT_VERSION == 8
+        # The exact version has ONE pin, `TestFormatVersionIsPinned`; the node needs v8.
+        assert CURRENT_FORMAT_VERSION >= 8
         pid, old = self._project(db)
-        new_pid = self._import(db, pid)
+        # A file from before #2037 did not name Elsewhere, who coded nothing.
+        new_pid = self._import(db, pid, drop=[2])
 
         new = {
             "group": db.query(DatasetColumn.id).join(Dataset).filter(

@@ -99,7 +99,7 @@ describe('a variable-property form has one home', () => {
     // bare /Recompute/ matches the `onRecompute` PROP, so renaming the visible
     // label to "Refresh" left both assertions green. A guard that matches the
     // wiring instead of the control certifies the wrong thing.
-    for (const rel of ['components/ColumnEditorPopover.tsx', 'components/DatasetGridComponents.tsx']) {
+    for (const rel of ['components/ColumnEditorPopover.tsx', 'components/dataset-grid/HeadingMenu.tsx']) {
       expect(read(rel), `${rel} must still OFFER Recompute, not merely accept the prop`)
         .toMatch(/(?<!on)Recompute/)
     }

@@ -54,7 +54,9 @@ class TestARealImport:
         update_theme_content(db, theme, doc)
         db.flush()
 
-        new_pid = rt._import(db, pid)
+        # A file from before #2037 did not name user 2, who coded nothing (a current one does:
+        # `test_people_in_a_project_file_2017.py`).
+        new_pid = rt._import(db, pid, drop=[2])
         new = db.query(CanvasTheme).join(Canvas).filter(Canvas.project_id == new_pid).one()
         first, second = json.loads(new.content)["content"][0]["attrs"]["display"]["rows"]
         assert first["baseline"]["scope"] == 1, "a coder in the file resolves (the same install)"

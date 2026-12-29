@@ -5,8 +5,10 @@ export interface Memo {
   id: number
   project_id: number
   numeric_id: number  // Human-friendly ID (M-1, M-2, etc.)
-  entity_type: 'project' | 'conversation' | 'document' | 'observation' | 'code' | 'code_category' | 'analysis' | 'dataset' | 'dataset_row' | 'dataset_column' | 'canvas'
+  entity_type: 'project' | 'conversation' | 'document' | 'observation' | 'code' | 'code_category' | 'analysis' | 'dataset' | 'dataset_row' | 'dataset_column' | 'canvas' | 'participant'
   entity_id: number
+  /** Who a `participant` memo is about; null for every other type (the client names those). */
+  entity_name?: string | null
   title: string | null
   content: string
   is_archived: boolean

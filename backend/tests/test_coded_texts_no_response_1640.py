@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+from app.models.dataset import DatasetValue
 from app.models.text_coding_config import TextCodingConfig
 from app.schemas.code_analysis import CodeTextsResponse
 from app.services import code_analysis as ca
@@ -30,6 +31,18 @@ def _marks(db) -> dict[str, bool]:
 
 def test_the_list_keeps_a_coded_no_response_and_marks_it(world):
     assert _marks(world) == {"a real answer": False, "N/A": True}
+
+
+def test_each_answer_says_which_cell_it_is(world):
+    """#2232 — a person's page links each coded answer to its cell; without the record the dataset opened at
+    its first one. The fixture's record, variable and value ids all differ."""
+    wire = CodeTextsResponse(**ca.get_coded_comments_with_context(world, PID, A))
+    texts = [t for ds in wire.datasets for t in ds.texts]
+    assert len(texts) == 2
+    for t in texts:
+        value = world.get(DatasetValue, t.dataset_value_id)
+        assert (t.dataset_row_id, t.column_id) == (value.row_id, value.column_id)
+        assert len({t.dataset_value_id, t.dataset_row_id, t.column_id}) == 3
 
 
 def test_the_list_agrees_with_the_header_and_badge_beside_it(world):

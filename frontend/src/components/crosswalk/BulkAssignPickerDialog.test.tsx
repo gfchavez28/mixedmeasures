@@ -38,6 +38,7 @@ describe('BulkAssignPickerDialog', () => {
         brackets={[bracket()]}
         columnIds={[1, 2]}
         onConfirm={vi.fn()}
+        onCreateGroup={vi.fn()}
       />,
     )
     expect(screen.getByRole('radio', { name: /Leadership/ })).toBeInTheDocument()
@@ -52,6 +53,7 @@ describe('BulkAssignPickerDialog', () => {
         brackets={[bracket()]}
         columnIds={[1]}
         onConfirm={vi.fn()}
+        onCreateGroup={vi.fn()}
       />,
     )
     // Only one radio group should exist — the bracket list. The placement
@@ -69,6 +71,7 @@ describe('BulkAssignPickerDialog', () => {
         brackets={[bracket({ domain_id: 50, name: 'Leadership' })]}
         columnIds={[1, 2, 3]}
         onConfirm={onConfirm}
+        onCreateGroup={vi.fn()}
       />,
     )
     // #823(i): the group must be CHOSEN. This clicked straight through to Add
@@ -94,6 +97,7 @@ describe('BulkAssignPickerDialog', () => {
         ]}
         columnIds={[1, 2, 3]}
         onConfirm={onConfirm}
+        onCreateGroup={vi.fn()}
       />,
     )
 
@@ -117,6 +121,7 @@ describe('BulkAssignPickerDialog', () => {
         ]}
         columnIds={[1, 2, 3]}
         onConfirm={onConfirm}
+        onCreateGroup={vi.fn()}
       />,
     )
     fireEvent.click(screen.getByRole('radio', { name: /Trust/ }))
@@ -135,11 +140,29 @@ describe('BulkAssignPickerDialog', () => {
         ]}
         columnIds={[1]}
         onConfirm={vi.fn()}
+        onCreateGroup={vi.fn()}
         preselectedBracketId={60}
       />,
     )
     const comm = screen.getByRole('radio', { name: /Communication/ })
     expect(comm).toBeChecked()
+  })
+
+  it('🔴 #2147 — with no group to pick, it offers to make one instead of a dead Add', () => {
+    const onCreateGroup = vi.fn()
+    render(
+      <BulkAssignPickerDialog
+        open
+        onOpenChange={vi.fn()}
+        brackets={[]}
+        columnIds={[1, 2]}
+        onConfirm={vi.fn()}
+        onCreateGroup={onCreateGroup}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /^Add/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New variable group…' }))
+    expect(onCreateGroup).toHaveBeenCalledTimes(1)
   })
 
   it('cross-dataset chip still renders for cross-dataset brackets', () => {
@@ -152,6 +175,7 @@ describe('BulkAssignPickerDialog', () => {
         ]}
         columnIds={[1]}
         onConfirm={vi.fn()}
+        onCreateGroup={vi.fn()}
       />,
     )
     expect(screen.getByText('cross-dataset')).toBeInTheDocument()

@@ -55,6 +55,7 @@ class NoteSearchResult(BaseModel):
     # `source_type` are gone; `source_kind` + `source_id` identify the source.
     conversation_name: str
     segment_id: int | None
+    shown_segment_id: int | None  # where its link goes (#2242, `schemas/note.py::ListedNote`)
     segment_text_preview: str | None  # First ~100 chars of attached segment
     content: str
     sequence_number: int
@@ -115,7 +116,48 @@ class MemoSearchResult(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# Row 64: found by what they are called (`services/name_search.py`).
+
+class ParticipantSearchResult(BaseModel):
+    id: int
+    identifier: str
+    display_name: str | None = None
+    role: str | None = None
+
+
+class DatasetSearchResult(BaseModel):
+    id: int
+    name: str
+    row_count: int
+    column_count: int
+
+
+class VariableSearchResult(BaseModel):
+    """All three names ride, so the row can show the one that matched."""
+    id: int
+    dataset_id: int
+    dataset_name: str
+    column_name: str | None = None
+    column_text: str
+    column_code: str | None = None
+
+
 # Typed result containers with counts
+
+class ParticipantSearchResults(BaseModel):
+    count: int
+    items: list[ParticipantSearchResult]
+
+
+class DatasetSearchResults(BaseModel):
+    count: int
+    items: list[DatasetSearchResult]
+
+
+class VariableSearchResults(BaseModel):
+    count: int
+    items: list[VariableSearchResult]
+
 
 class SegmentSearchResults(BaseModel):
     count: int
@@ -187,3 +229,6 @@ class SearchResponse(BaseModel):
     observations: ObservationSearchResults | None = None
     text: TextSearchResults | None = None
     canvases: CanvasSearchResults | None = None
+    participants: ParticipantSearchResults | None = None
+    datasets: DatasetSearchResults | None = None
+    variables: VariableSearchResults | None = None

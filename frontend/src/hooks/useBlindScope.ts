@@ -14,12 +14,21 @@ import { useBlindMode } from '@/hooks/useBlindMode'
  * (both read the participant table's rating columns). Tests that mount either page
  * mock this hook instead of standing up an AuthProvider and a coder roster.
  */
-export function useBlindScope(projectId: number): { coderScope: string | undefined; scopeReady: boolean } {
+export function useBlindScope(projectId: number): {
+  coderScope: string | undefined
+  scopeReady: boolean
+  /** The CLAIM (`useBlindMode`), for a sentence that says whose coding is counted, and the
+   *  way out of it. The scope above is the act. */
+  blind: boolean
+  toggleReveal: (surface?: string) => void
+} {
   const { user } = useAuth()
-  const { withholding, settled } = useBlindMode(projectId)
+  const { blind, withholding, settled, toggleReveal } = useBlindMode(projectId)
   const self = user?.id ?? null
   return {
     coderScope: withholding && self != null ? String(self) : undefined,
     scopeReady: settled && !(withholding && self == null),
+    blind,
+    toggleReveal,
   }
 }

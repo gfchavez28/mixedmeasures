@@ -120,8 +120,8 @@ describe('everyColumnSkipped', () => {
   const base = (over: Partial<FileConfig>): FileConfig => ({
     preview: null, previewColumns: [], skippedIndices: new Set(), typeOverrides: {},
     subtypeOverrides: {}, datasetName: 'x', datasetDescription: '', datasetSource: '',
-    previewError: null, sheetName: null, linkParticipants: false, linkColumnIndex: null,
-    valueLabels: {}, columnChoice: null, sourceColumnIndices: null, ...over,
+    previewError: null, sheetName: null, linkParticipants: false, linkFileColumn: null,
+    labelsByFileColumn: {}, columnChoice: null, sourceColumnIndices: null, ...over,
   } as FileConfig)
   const cols = [column(0, 'a'), column(1, 'b')] as unknown as FileConfig['previewColumns']
 

@@ -84,6 +84,16 @@ describe('DefinitionCard states what a rule actually does', () => {
       .toHaveAttribute('title', expect.stringContaining('does not affect'))
   })
 
+  it('#2085 — a category rule never claims, in either state, to change a chart', () => {
+    renderCard(defn({ is_primary: true, recode_type: 'category_group' }))
+    expect(screen.getByText('In effect'))
+      .toHaveAttribute('title', expect.stringContaining('Charts, tables and statistics use the original answers'))
+    cleanup()
+    renderCard(defn({ is_primary: false, recode_type: 'category_group' }))
+    expect(screen.getByText('Not applied')).toHaveAttribute('title', expect.stringContaining('create a new variable from it'))
+    expect(screen.getByText('Not applied')).not.toHaveAttribute('title', expect.stringContaining('until it is in effect'))
+  })
+
   // ⚠️ There is deliberately NO test that the star carries `aria-hidden`.
   // MEASURED: lucide-react sets it by default, so such a test asserts the
   // LIBRARY's behaviour and survives any mutation of ours — which is exactly

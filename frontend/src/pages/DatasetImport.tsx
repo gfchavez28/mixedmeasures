@@ -33,7 +33,9 @@ import { countLabel, formatBytes, plural } from '@/lib/format'
 import UploadLimitNote from '@/components/UploadLimitNote'
 import ImportStepRail from '@/components/ImportStepRail'
 import { openPickerFromZoneClick } from '@/lib/drop-zone'
+import { ExtraHeadingRowsNotice } from '@/components/ExtraHeadingRowsNotice'
 import { OverlongRecordsNotice } from '@/components/OverlongRecordsNotice'
+import { WindowsTextNotice } from '@/components/WindowsTextNotice'
 
 /** Human-readable labels for auto-detected column types. */
 const TYPE_LABELS: Record<string, string> = {
@@ -68,11 +70,15 @@ export interface FileConfig {
   /** #414 (DEC-6): link rows to participants by the identifier column. */
   linkParticipants: boolean
   /** #414: user-picked identifier column when several exist; null = auto
-   *  (first identifier column). Compare with `??` — index 0 is valid. */
-  linkColumnIndex: number | null
+   *  (first identifier column). Compare with `??` — index 0 is valid.
+   *  A `fileColumnOf`, like the labels below, never a `column_index`. */
+  linkFileColumn: number | null
   /** #575: per-column authored value labels (code→label) for numbers-only scale
-   *  columns. Keyed by column_index. Present ⇒ import as cells_are_codes. */
-  valueLabels: Record<number, { type: 'ordinal' | 'nominal'; rows: ValueLabelRow[] }>
+   *  columns. Present ⇒ import as cells_are_codes. 🔴 Keyed by `fileColumnOf`, the
+   *  column's place in the FILE: keyed by `column_index`, a place among the columns
+   *  CHOSEN, they were stored on another variable once the choice changed (#2228).
+   *  A column left out keeps its labels here, unused, until it is chosen again. */
+  labelsByFileColumn: Record<number, { type: 'ordinal' | 'nominal'; rows: ValueLabelRow[] }>
   /** #973 (c): set when the preview was refused by the CELL CAP and the cheap
    *  `/columns` call answered — the file's column list, so the researcher can
    *  choose a subset. Null for every file that previews normally. */
@@ -103,6 +109,13 @@ interface ImportResult {
   error?: string
 }
 
+/** Where a previewed column stands in the FILE. `column_index` is its place among the columns chosen
+ *  from a file over the limit, and moves with the choice (#2228); with every column read, they agree. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
+export function fileColumnOf(config: Pick<FileConfig, 'sourceColumnIndices'>, columnIndex: number): number {
+  return config.sourceColumnIndices?.[columnIndex] ?? columnIndex
+}
+
 /** The columns the import will create: neither ticked Skip nor typed Skip. */
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
 export function importedColumnCount(config: FileConfig): number {
@@ -120,6 +133,12 @@ export function importedColumnCount(config: FileConfig): number {
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper, unit-tested
 export function everyColumnSkipped(config: FileConfig): boolean {
   return config.previewColumns.length > 0 && importedColumnCount(config) === 0
+}
+
+/** #1235: whether the import keeps the extra heading rows — read off the preview on screen, so the
+ *  import cannot hold other records than it showed. */
+function headingRowsKept(config: FileConfig): boolean {
+  return config.preview?.extra_heading_rows?.left_out === false
 }
 
 /** #1763 IW-11: said beside the counts, where the researcher sees "0 columns". */
@@ -156,11 +175,9 @@ export function effectiveLinkColumnIndex(config: FileConfig): number | null {
   if (!config.linkParticipants) return null
   const idCols = identifierColumns(config)
   if (idCols.length === 0) return null
-  // A stale user pick (column retyped/skipped since) falls back to the first.
-  if (config.linkColumnIndex != null && idCols.some(c => c.column_index === config.linkColumnIndex)) {
-    return config.linkColumnIndex
-  }
-  return idCols[0].column_index
+  // A stale user pick (column retyped, skipped or left out since) falls back to the first.
+  const picked = idCols.find(c => fileColumnOf(config, c.column_index) === config.linkFileColumn)
+  return (picked ?? idCols[0]).column_index
 }
 
 /**
@@ -470,8 +487,8 @@ export default function DatasetImport() {
         previewError: null,
         sheetName: null,
         linkParticipants: true,
-        linkColumnIndex: null,
-        valueLabels: {},
+        linkFileColumn: null,
+        labelsByFileColumn: {},
         columnChoice: null,
         sourceColumnIndices: null,
       })
@@ -562,13 +579,17 @@ export default function DatasetImport() {
     const newConfigs = [...fileConfigs]
     const errors: string[] = []
 
+    // 🔴 #2222 — a file that was read keeps its reading, and with it the types chosen and the columns
+    // left out: read anew after a step back, a column somebody had left out came back and was stored.
+    // Read again: a refused file, and one over the limit, whose columns are chosen on the way.
+    const unread = fileConfigs.flatMap((c, i) => (c.preview && !c.sourceColumnIndices ? [] : [i]))
+
     // Preview files in batches of PREVIEW_CONCURRENCY
-    for (let batchStart = 0; batchStart < files.length; batchStart += PREVIEW_CONCURRENCY) {
-      const batchEnd = Math.min(batchStart + PREVIEW_CONCURRENCY, files.length)
-      const batchIndices = Array.from({ length: batchEnd - batchStart }, (_, i) => batchStart + i)
+    for (let batchStart = 0; batchStart < unread.length; batchStart += PREVIEW_CONCURRENCY) {
+      const batchIndices = unread.slice(batchStart, batchStart + PREVIEW_CONCURRENCY)
 
       const results = await Promise.allSettled(
-        batchIndices.map(i => datasetsApi.preview(id, files[i], 'utf-8', fileConfigs[i]?.sheetName ?? undefined))
+        batchIndices.map(i => datasetsApi.preview(id, files[i], fileConfigs[i]?.sheetName ?? undefined))
       )
 
       results.forEach((result, batchIdx) => {
@@ -634,7 +655,7 @@ export default function DatasetImport() {
       setStatusMessage('Checking whether the file can be imported in part…')
       const described = await Promise.allSettled(
         failedIdx.map(i => datasetsApi.describeColumns(
-          id, files[i], 'utf-8', fileConfigs[i]?.sheetName ?? undefined,
+          id, files[i], fileConfigs[i]?.sheetName ?? undefined,
         )),
       )
       described.forEach((outcome, n) => {
@@ -718,7 +739,7 @@ export default function DatasetImport() {
     setOperation('preview')
     setIsLoading(true)
     try {
-      const preview = await datasetsApi.preview(id, files[fileIndex], 'utf-8', sheetName)
+      const preview = await datasetsApi.preview(id, files[fileIndex], sheetName)
       const autoSkipped = new Set<number>()
       const autoSubtypes: Record<number, string> = {}
       for (const col of preview.columns) {
@@ -739,8 +760,11 @@ export default function DatasetImport() {
           subtypeOverrides: autoSubtypes,
           previewError: null,
           sheetName,
-          linkColumnIndex: null,
-          valueLabels: {},
+          // The preview above read the WHOLE sheet, so columns chosen on another one
+          // must not narrow the import (#2109): every type would land on the wrong column.
+          sourceColumnIndices: null,
+          linkFileColumn: null,
+          labelsByFileColumn: {},
         }
         return copy
       })
@@ -752,6 +776,36 @@ export default function DatasetImport() {
       setIsLoading(false)
     }
   }, [files, id])
+
+  // --- A survey's extra heading rows (#1235): re-preview ONE file with them as records, or without ---
+
+  const handleKeepHeadingRows = useCallback(async (fileIndex: number, keep: boolean) => {
+    const config = fileConfigs[fileIndex]
+    setOperation('preview')
+    setIsLoading(true)
+    try {
+      const preview = await datasetsApi.preview(
+        id, files[fileIndex], config.sheetName ?? undefined, config.sourceColumnIndices ?? undefined, keep,
+      )
+      // The columns are the same ones, so what the researcher chose for them stands. Only a column
+      // the new reading calls platform metadata is skipped, as it would have been from the start.
+      const wasMetadata = new Set(
+        config.previewColumns.filter(c => c.suggested_type === 'skip').map(c => c.column_index))
+      const newMetadata = preview.columns
+        .filter(c => c.suggested_type === 'skip' && !wasMetadata.has(c.column_index))
+        .map(c => c.column_index)
+      setFileConfigs(prev => prev.map((c, i) => i === fileIndex ? {
+        ...c,
+        preview,
+        previewColumns: preview.columns,
+        skippedIndices: new Set([...c.skippedIndices, ...newMetadata]),
+      } : c))
+    } catch (e) {
+      setError(describeDatasetUploadError(e))
+    } finally {
+      setIsLoading(false)
+    }
+  }, [fileConfigs, files, id])
 
   // --- Skip toggle ---
 
@@ -798,10 +852,11 @@ export default function DatasetImport() {
     setFileConfigs(prev => {
       const copy = [...prev]
       const config = { ...copy[fileIndex] }
-      const vl = { ...config.valueLabels }
-      if (value === null) delete vl[columnIndex]
-      else vl[columnIndex] = value
-      config.valueLabels = vl
+      const labels = { ...config.labelsByFileColumn }
+      const key = fileColumnOf(config, columnIndex)
+      if (value === null) delete labels[key]
+      else labels[key] = value
+      config.labelsByFileColumn = labels
       copy[fileIndex] = config
       return copy
     })
@@ -819,16 +874,12 @@ export default function DatasetImport() {
       }
       // #575: authored value labels apply only to ordinal/nominal — keep them
       // (retyped) when switching between those, drop them for any other type.
-      if (config.valueLabels[columnIndex]) {
-        if (newType === 'ordinal' || newType === 'nominal') {
-          config.valueLabels = {
-            ...config.valueLabels,
-            [columnIndex]: { ...config.valueLabels[columnIndex], type: newType },
-          }
-        } else {
-          const { [columnIndex]: _vl, ...restVL } = config.valueLabels
-          config.valueLabels = restVL
-        }
+      const key = fileColumnOf(config, columnIndex)
+      const { [key]: authored, ...others } = config.labelsByFileColumn
+      if (authored) {
+        config.labelsByFileColumn = newType === 'ordinal' || newType === 'nominal'
+          ? { ...others, [key]: { ...authored, type: newType } }
+          : others
       }
       copy[fileIndex] = config
       return copy
@@ -855,10 +906,10 @@ export default function DatasetImport() {
     })
   }, [])
 
-  const setLinkColumnIndex = useCallback((fileIndex: number, columnIndex: number) => {
+  const setLinkColumn = useCallback((fileIndex: number, columnIndex: number) => {
     setFileConfigs(prev => {
       const copy = [...prev]
-      copy[fileIndex] = { ...copy[fileIndex], linkColumnIndex: columnIndex }
+      copy[fileIndex] = { ...copy[fileIndex], linkFileColumn: fileColumnOf(copy[fileIndex], columnIndex) }
       return copy
     })
   }, [])
@@ -901,7 +952,7 @@ export default function DatasetImport() {
     setStatusMessage('Reading the selected columns…')
     try {
       const preview = await datasetsApi.preview(
-        id, files[fileIdx], 'utf-8', config.sheetName ?? undefined, chosen,
+        id, files[fileIdx], config.sheetName ?? undefined, chosen,
       )
       const autoSkipped = new Set<number>()
       const autoSubtypes: Record<number, string> = {}
@@ -956,7 +1007,7 @@ export default function DatasetImport() {
       // #575: authored value labels drive both the scale metadata AND the column
       // type (ordinal/nominal) — a single source, so the type dropdown and the
       // editor's choice can't disagree. Only a VALID authored dict takes effect.
-      const authored = config.valueLabels[col.column_index]
+      const authored = config.labelsByFileColumn[fileColumnOf(config, col.column_index)]
       const authoredPayload = authored && buildValueLabelPayload(authored.rows)
       if (authored && authoredPayload && authoredPayload.ok && authoredPayload.payload) {
         return {
@@ -1041,6 +1092,7 @@ export default function DatasetImport() {
           participant_link_column_index: effectiveLinkColumnIndex(config),
           // #973 (c): the SAME list the preview was narrowed by — see FileConfig.
           source_column_indices: config.sourceColumnIndices,
+          keep_heading_rows: headingRowsKept(config),
         })
         queryClient.invalidateQueries({ queryKey: ['datasets', id] })
         queryClient.invalidateQueries({ queryKey: ['project', id] })
@@ -1136,6 +1188,7 @@ export default function DatasetImport() {
           participant_link_column_index: effectiveLinkColumnIndex(config),
           // #973 (c): the SAME list the preview was narrowed by — see FileConfig.
           source_column_indices: config.sourceColumnIndices,
+          keep_heading_rows: headingRowsKept(config),
         })
         results.push({
           fileName: files[i].name,
@@ -1273,6 +1326,13 @@ export default function DatasetImport() {
           )}
         </div>
 
+        <ExtraHeadingRowsNotice
+          rows={config.preview?.extra_heading_rows}
+          act="import"
+          busy={isLoading}
+          onKeep={keep => handleKeepHeadingRows(fileIndex, keep)}
+        />
+
         {/* #985: rows whose values will land in the wrong columns — said BEFORE
             the import, where the researcher can still correct the file. */}
         <OverlongRecordsNotice report={config.preview?.overlong_records} stage="before" newDataset />
@@ -1309,7 +1369,7 @@ export default function DatasetImport() {
               {config.previewColumns.map((col) => {
                 const isSkipped = config.skippedIndices.has(col.column_index)
                 // #575: authored value labels own the column type (ordinal/nominal).
-                const authoredVL = config.valueLabels[col.column_index]
+                const authoredVL = config.labelsByFileColumn[fileColumnOf(config, col.column_index)]
                 const effectiveType: string = authoredVL?.type || config.typeOverrides[col.column_index] || col.suggested_type
                 const isAutoSkip = col.suggested_type === 'skip'
                 const typeBadgeClass = TYPE_BADGE_CLASSES[effectiveType] || 'bg-mm-bg text-mm-text-muted'
@@ -1442,9 +1502,8 @@ export default function DatasetImport() {
         {(() => {
           const idCols = identifierColumns(config)
           if (idCols.length === 0) return null
-          const chosenIndex = config.linkColumnIndex != null && idCols.some(c => c.column_index === config.linkColumnIndex)
-            ? config.linkColumnIndex
-            : idCols[0].column_index
+          // The column the import would link by, shown while linking is off too.
+          const chosenIndex = effectiveLinkColumnIndex({ ...config, linkParticipants: true })!
           return (
             <Card>
               <CardHeader className="pb-3">
@@ -1467,7 +1526,7 @@ export default function DatasetImport() {
                     {idCols.length > 1 && (
                       <select
                         value={chosenIndex}
-                        onChange={(e) => setLinkColumnIndex(fileIndex, parseInt(e.target.value))}
+                        onChange={(e) => setLinkColumn(fileIndex, parseInt(e.target.value))}
                         disabled={!config.linkParticipants}
                         aria-label="Identifier column to link by"
                         className="mx-1 h-7 text-sm border border-mm-border-medium rounded px-1 bg-mm-surface"
@@ -1774,6 +1833,10 @@ export default function DatasetImport() {
         {/* Step 2: Configure */}
         {step === 'configure' && (
           <div className="space-y-6">
+            {/* #1233: once for all the files, not inside each one's closed panel. */}
+            <WindowsTextNotice
+              files={files.map((f, i) => ({ name: f.name, words: fileConfigs[i]?.preview?.words_to_check }))}
+            />
             {/* Single file: flat layout */}
             {!isMultiFile && fileConfigs[0] && (
               <>
@@ -1865,6 +1928,9 @@ export default function DatasetImport() {
                               </span>
                               <span className="text-xs text-mm-text-faint flex-shrink-0">
                                 {config.preview.total_rows.toLocaleString()} records
+                                {/* #1235: here too, because the notice is inside the closed panel. */}
+                                {config.preview.extra_heading_rows?.left_out
+                                  && `, ${countLabel(config.preview.extra_heading_rows.count, 'heading row', 'heading rows')} left out`}
                               </span>
                             </>
                           )}

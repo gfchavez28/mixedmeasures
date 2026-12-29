@@ -130,7 +130,8 @@ describe('what the count and the export say (r3-2, r3-7, r3-11)', () => {
   })
 
   it('names a withheld column, never drops it', () => {
-    expect(misfitRuleWithheldText(['Mean rating'])).toContain('“Mean rating” comes from participant scores')
+    expect(misfitRuleWithheldText(['Mean rating'])).toContain('“Mean rating” is worked out from coding that includes your colleagues\'')
+    expect(misfitRuleWithheldText(['A', 'B'])).toContain('“A”, “B” are worked out')
   })
 
   it('prints the rule and its count, then each added and removed case with its reason — never the rule\'s own cases', () => {

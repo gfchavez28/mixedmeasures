@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, type MouseEvent as ReactMouseEvent } from 'react'
 import { siblingPositions, firstChildIndex, parentIndex } from '@/hooks/useTreeKeyboardNav'
 import { navigableNodeIds } from './codebook-node-order'
+import { parseCatNodeId, parseCodeNodeId, selectionNodeId, toggledSelection } from './codebook-selection'
 import type { CodebookTreeResponse, CodebookCategoryNode, CodebookCodeNode } from '@/lib/api'
 import type { CodebookSizing, CodebookFormat } from '@/hooks/useCodebookState'
 import { useChartColors, useTheme } from '@/lib/theme-context'
@@ -346,15 +347,18 @@ export default function CodebookTreeView({
 
   // ── Selection state ────────────────────────────────────────────────────
 
-  const selectedCodeId = useMemo(() => {
-    if (!selection?.startsWith('code:')) return null
-    return Number(selection.split(':')[1])
-  }, [selection])
+  // #1524 — what LOOKS selected is what the action bar acts on: once there is a set of several,
+  // the code or category open in the side panel is drawn selected only as a member of it.
+  const openNodeId = multiSelect.size > 0 ? null : selectionNodeId(selection)
+  const selectedCodeId = openNodeId === null ? null : parseCodeNodeId(openNodeId)
+  const selectedCatId = openNodeId === null ? null : parseCatNodeId(openNodeId)
 
-  const selectedCatId = useMemo(() => {
-    if (!selection?.startsWith('cat:')) return null
-    return Number(selection.split(':')[1])
-  }, [selection])
+  /** Ctrl/Cmd+click, and Ctrl/Cmd with Enter or Space on the focused node. */
+  const toggleInSelection = useCallback((nodeId: string) => {
+    onMultiSelectChange(toggledSelection(multiSelect, selection, nodeId))
+    if (selection) onSelect(null)
+    lastSelectedRef.current = nodeId
+  }, [multiSelect, selection, onMultiSelectChange, onSelect, lastSelectedRef])
 
   const hasAnySelection = multiSelect.size > 0 || selectedCodeId != null || selectedCatId != null
 
@@ -1085,14 +1089,7 @@ export default function CodebookTreeView({
 
     // ─── Ctrl/Meta+Click: toggle multi-select ─────────────────────────
     if (e.ctrlKey || e.metaKey) {
-      const next = new Set(multiSelect)
-      if (next.has(nodeId)) {
-        next.delete(nodeId)
-      } else {
-        next.add(nodeId)
-      }
-      lastSelectedRef.current = nodeId
-      onMultiSelectChange(next)
+      toggleInSelection(nodeId)
       return
     }
 
@@ -1127,7 +1124,7 @@ export default function CodebookTreeView({
       const sel = `cat:${id}`
       onSelect(selection === sel ? null : sel)
     }
-  }, [selection, onSelect, multiSelect, onMultiSelectChange, targetingMode, onTargetingComplete, onExitTargeting, lastSelectedRef, nodeOrder])
+  }, [selection, onSelect, multiSelect, onMultiSelectChange, targetingMode, onTargetingComplete, onExitTargeting, lastSelectedRef, nodeOrder, toggleInSelection])
 
   const handleCatExpandClick = useCallback((catId: number, e: ReactMouseEvent) => {
     e.stopPropagation()
@@ -1160,16 +1157,34 @@ export default function CodebookTreeView({
     onSelect(null)
   }, [onSelect, multiSelect, onMultiSelectChange, targetingMode, onExitTargeting])
 
-  const handleNodeContextMenu = useCallback((nodeId: string, e: ReactMouseEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-
+  const openNodeMenu = useCallback((nodeId: string, x: number, y: number) => {
     // If node not in multiSelect, clear multi and set only this node
     if (!multiSelect.has(nodeId)) {
       onMultiSelectChange(new Set([nodeId]))
     }
-    onContextMenu(nodeId, e.clientX, e.clientY)
+    onContextMenu(nodeId, x, y)
   }, [multiSelect, onMultiSelectChange, onContextMenu])
+
+  const handleNodeContextMenu = useCallback((nodeId: string, e: ReactMouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    openNodeMenu(nodeId, e.clientX, e.clientY)
+  }, [openNodeMenu])
+
+  /**
+   * #2272 (c) — the menu key and Shift+F10. The tree holds the focus, not the node (`aria-activedescendant`),
+   * so the browser asks the TREE for a menu and no node heard it. A mouse always asks something inside.
+   */
+  const handleTreeContextMenu = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || targetingMode || !cursorNodeId) return
+    const node = document.getElementById(nodeDomId(cursorNodeId))
+    if (!node) return
+    e.preventDefault()
+    // At the node, and inside the tree's box when the node has been panned out of it.
+    const at = node.getBoundingClientRect(), box = e.currentTarget.getBoundingClientRect()
+    openNodeMenu(cursorNodeId,
+      Math.min(Math.max(at.left + 12, box.left), box.right), Math.min(Math.max(at.bottom, box.top), box.bottom))
+  }, [cursorNodeId, targetingMode, openNodeMenu])
 
   // ── Keyboard navigation ────────────────────────────────────────────────
 
@@ -1305,7 +1320,11 @@ export default function CodebookTreeView({
       case ' ': {
         e.preventDefault()
         const focused = nodeOrder[focusedIdx]
-        if (focused) {
+        if (focused && (e.ctrlKey || e.metaKey)) {
+          toggleInSelection(focused)
+        } else if (focused) {
+          // As a plain click does: opening one thing ends a selection of several.
+          if (multiSelect.size > 0) onMultiSelectChange(new Set())
           if (focused.startsWith('code-')) {
             const id = Number(focused.slice(5))
             const sel = `code:${id}`
@@ -1332,7 +1351,7 @@ export default function CodebookTreeView({
     // #773: `expandedCategories` and `nodeLevels` are READ here (open-vs-closed
     // decides whether an arrow toggles or traverses), so they are deps — a
     // stale set would make ArrowRight step into a branch it had just closed.
-  }, [focusedIdx, nodeOrder, nodeLevels, expandedCategories, selection, onSelect, multiSelect, onMultiSelectChange, targetingMode, onExitTargeting, onTargetingComplete, categoryOrder, targetFocusIdx, handleZoomIn, handleZoomOut, handleZoomFit])
+  }, [focusedIdx, nodeOrder, nodeLevels, expandedCategories, selection, onSelect, multiSelect, onMultiSelectChange, targetingMode, onExitTargeting, onTargetingComplete, categoryOrder, targetFocusIdx, handleZoomIn, handleZoomOut, handleZoomFit, toggleInSelection])
 
   // Show tooltip on keyboard focus change
   useEffect(() => {
@@ -1754,7 +1773,6 @@ export default function CodebookTreeView({
       className="relative w-full h-full overflow-hidden"
       role="tree"
       aria-label="Codebook tree"
-      aria-multiselectable={multiSelect.size > 0 ? true : undefined}
       /*
        * #701(a) — the tree was keyboard-unreachable by construction, and the
        * three attributes below are what break the loop.
@@ -1777,6 +1795,8 @@ export default function CodebookTreeView({
        */
       tabIndex={0}
       aria-activedescendant={cursorNodeId ? nodeDomId(cursorNodeId) : undefined}
+      // Always: Ctrl+Space adds a node to the selection whether or not one is chosen yet (#2272 c).
+      aria-multiselectable
       onFocus={() => {
         // The resting state the roving version never had: entering the tree puts
         // the cursor on the first node so there is something to announce and to
@@ -1784,6 +1804,7 @@ export default function CodebookTreeView({
         if (focusedIdx < 0 && nodeOrder.length > 0) setFocusedId(nodeOrder[0])
       }}
       onKeyDown={handleKeyDown}
+      onContextMenu={handleTreeContextMenu}
     >
       <svg
         ref={svgRef}

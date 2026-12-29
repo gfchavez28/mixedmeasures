@@ -20,7 +20,7 @@ import { stripComments } from '@/lib/strip-comments'
 import { sourceFiles, srcRel, SOURCE_SCAN_TIMEOUT_MS } from '@/test-support/source-tree'
 
 /** A call of a coding download or a passage read (a declaration is not a call). */
-const DOOR = /(?<!function )\b(exportApi\.[A-Za-z]+|textCodingApi\.exportCoded|textAnalysisApi\.(?:exportCrossAnalysis|filteredFrequencies|crossTabulation|codeDensity)|excerptsApi\.listQuoted|codeAnalysisApi\.(?:segmentsWithContext|textsWithContext|demographicFilters|sourceFrequencies|demographicComparison)|exportCodeFrequenciesCsv|metricsApi\.rowMatrix[A-Za-z]*|datasetsApi\.(?:getData|getDomainScores)|participantsApi\.getDetail|textCodingApi\.recordContext|metricsApi\.list|jointDisplayApi\.(?:compute|passages|pinFacts|cases)|metricsApi\.(?:quickCompute|crossTabulation|analysisColumns)|comparisonsApi\.groupComparison(?:Csv)?|correlationsApi\.(?:correlationMatrix|scatterMatrix|correlationMatrixCsv|scatterDataCsv)|dataQualityApi\.(?:summary|patterns|mcarTest|summaryCsv)|statisticalTestsApi\.(?:list|compute)|recodeApi\.getFrequencies|datasetsApi\.previewComputedColumn)\(/g
+const DOOR = /(?<!function )\b(exportApi\.[A-Za-z]+|textCodingApi\.exportCoded|textAnalysisApi\.(?:exportCrossAnalysis|filteredFrequencies|crossTabulation|codeDensity)|excerptsApi\.listQuoted|codeAnalysisApi\.(?:segmentsWithContext|textsWithContext|demographicFilters|sourceFrequencies|demographicComparison)|exportCodeFrequenciesCsv|metricsApi\.rowMatrix[A-Za-z]*|datasetsApi\.(?:getData|getDomainScores)|participantsApi\.(?:getDetail|getCodes|codeCounts)|textCodingApi\.recordContext|metricsApi\.list|jointDisplayApi\.(?:compute|passages|pinFacts|cases)|metricsApi\.(?:quickCompute|crossTabulation|analysisColumns)|comparisonsApi\.(?:groupComparison(?:Csv)?|comparableDatasets)|correlationsApi\.(?:correlationMatrix|scatterMatrix|correlationMatrixCsv|scatterDataCsv)|dataQualityApi\.(?:summary|patterns|mcarTest|summaryCsv)|statisticalTestsApi\.(?:list|compute)|recodeApi\.getFrequencies|datasetsApi\.(?:previewComputedColumn|refreshParticipantsDataset)|codeVariablesApi\.[A-Za-z]+|codingMarksApi\.list|auditTrailApi\.[A-Za-z]+)\(/g
 
 type Decision =
   | 'withholding: the viewer alone'        // D95/D98/D99/D102 — follows `withholding`
@@ -31,6 +31,8 @@ type Decision =
   // D297: a saved qualitative chart replays its SAVED coder scope (`inline-chart-params.ts`'s
   // recorded rule) and names the VIEWER apart (`ratings_viewer_id`) for the grouping gate alone.
   | 'the figure’s saved scope; the viewer for ratings (#1615)'
+  | 'colleagues’ progress asked for only when revealed (row 62)'  // `include_team`, `include_others`
+  | 'the viewer’s own marks, nobody else’s (#1629)'
   | 'UNDECIDED — every coder today'       // a door found and measured, awaiting the developer's decision (none today)
 
 /** `file → door → decision`. A door called twice in one file is one decision. */
@@ -56,7 +58,34 @@ const DOORS: Record<string, Record<string, Decision>> = {
     // #1675 D358: the variable-group score columns — a group holding a score averages every
     // coder's ratings (the audit's R6: Ben's group score less his Age was Bob's rating).
     'datasetsApi.getDomainScores': 'withholding: the viewer alone',
+    // Row 62: *Fully coded*'s own count. The refresh that says who is fully coded is the hook's.
+    'recodeApi.getFrequencies': 'withholding: the viewer alone',
   },
+  // #2036 — the Data view's refresh and the line beside an out-of-date result: one mutation.
+  'hooks/useRefreshParticipantTable.ts': {
+    'datasetsApi.refreshParticipantsDataset': 'colleagues’ progress asked for only when revealed (row 62)',
+  },
+  'components/code-variables/CodeVariablesDialog.tsx': {
+    'codeVariablesApi.get': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codeVariablesApi.preview': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codeVariablesApi.save': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codingMarksApi.list': 'colleagues’ progress asked for only when revealed (row 62)',
+  },
+  // Row 62, session 4: the same two reads and save, from a code. `includeTeam` fails closed.
+  'components/code-variables/CompareByCodeDialog.tsx': {
+    'codeVariablesApi.preview': 'colleagues’ progress asked for only when revealed (row 62)',
+  },
+  'hooks/useCompareByCode.ts': {
+    'codeVariablesApi.get': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codeVariablesApi.preview': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codeVariablesApi.save': 'colleagues’ progress asked for only when revealed (row 62)',
+    'codingMarksApi.list': 'colleagues’ progress asked for only when revealed (row 62)',
+  },
+  'components/analysis/ScoreChooser.tsx': {
+    'comparisonsApi.comparableDatasets': 'withholding: the viewer alone',
+    'metricsApi.analysisColumns': 'withholding: the viewer alone',
+  },
+  'hooks/useCodingMarks.ts': { 'codingMarksApi.list': 'the viewer’s own marks, nobody else’s (#1629)' },
   // #1675 D359: a participant-table record's context shows its rating columns.
   'components/ByRecordPanel.tsx': {
     'textCodingApi.recordContext': 'withholding: the viewer alone',
@@ -73,6 +102,29 @@ const DOORS: Record<string, Record<string, Decision>> = {
   },
   'pages/ParticipantsPage.tsx': {
     'participantsApi.getDetail': 'withholding: the viewer alone',
+  },
+  // Row 65 — an entry says who coded what (D424). `people` is asked only while nobody is hidden; a run
+  // is opened under the filters its page was read with (`AuditTrailPage.test.tsx` drives both).
+  'pages/AuditTrailPage.tsx': {
+    'auditTrailApi.page': 'withholding: the viewer alone',
+    'auditTrailApi.people': 'withholding: the viewer alone',
+  },
+  'components/audit-trail/TrailRow.tsx': {
+    'auditTrailApi.run': 'withholding: the viewer alone',
+  },
+  // Row 63 — the participant page: one person's codes, how many people have each, their passages.
+  'components/participant-page/PersonCodes.tsx': {
+    'participantsApi.getCodes': 'withholding: the viewer alone',
+  },
+  'components/participant-page/useParticipantCodeCounts.ts': {
+    'participantsApi.codeCounts': 'withholding: the viewer alone',
+  },
+  'components/participant-page/CodePassages.tsx': {
+    'codeAnalysisApi.segmentsWithContext': 'withholding: the viewer alone',
+    'codeAnalysisApi.textsWithContext': 'withholding: the viewer alone',
+  },
+  'components/participant-page/PersonQuotes.tsx': {
+    'excerptsApi.listQuoted': 'withholding: the viewer alone',
   },
   'pages/QualitativeAnalysisView.tsx': {
     exportCodeFrequenciesCsv: 'the page’s effective scope (#499)',
@@ -171,6 +223,11 @@ const DOORS: Record<string, Record<string, Decision>> = {
   // withholding, so a menu greys a score out and the survey list hides and counts it.
   // `useDisplayResults` names saved results only.
   'components/canvas/joint-display/JointDisplayBuilder.tsx': {
+    'metricsApi.analysisColumns': 'withholding: the viewer alone',
+  },
+  // #1357 LIVE-07: the Qualitative page's *Compare By* / *Group by* offer variables to PICK, as
+  // the builder above does — a score greyed out with the reason; the server refuses it (409).
+  'hooks/useGroupingVariables.ts': {
     'metricsApi.analysisColumns': 'withholding: the viewer alone',
   },
   'components/canvas/joint-display/useDisplayResults.ts': {
@@ -319,11 +376,17 @@ describe('the wiring a scan can see', () => {
     expect(hook).toMatch(/scopeReady: settled && !\(withholding && self == null\)/)
     const grid = read('pages/DatasetView.tsx')
     expect(grid).toMatch(/const \{ coderScope, scopeReady \} = useBlindScope\(pid\)/)
-    expect(grid).toMatch(/queryFn: \(\) => datasetsApi\.getData\(pid, iid, \{ offset: pageOffset \}, coderScope\)/)
+    expect(grid).toMatch(/queryFn: \(\) => datasetsApi\.getData\(pid, iid, \{ offset: pageOffset, rowIds: pageRowIds, find: foundWords \}, coderScope\)/)
+    // #1627 — the list of records is asked under the same scope, and is never the one another scope got.
+    expect(grid).toMatch(/useRecordList\(\{\s*projectId: pid, datasetId: iid, coderScope, enabled: !!pid && !!iid && scopeReady,/)
+    const list = read('hooks/useRecordList.ts')
+    expect(list).toContain('datasetsApi.recordList(projectId, datasetId, view, coderScope, signal)')
+    expect(list).toMatch(/queryKey: \['record-list', [^\]]*, scope\],/)
+    expect(list).toContain('from?.queryKey[from.queryKey.length - 1] === scope ? before : undefined')
     expect(grid).toMatch(/enabled: !!pid && !!iid && scopeReady/)
     // Both spellings — the patches' `dataPageKey` and the query's literal key — carry the scope.
-    expect(grid).toMatch(/\(\) => \['dataset-data', pid, iid, pageOffset, coderScope \?\? 'every-coder'\] as const,/)
-    expect(grid).toMatch(/queryKey: \['dataset-data', pid, iid, pageOffset, coderScope \?\? 'every-coder'\],/)
+    expect(grid).toMatch(/\(\) => \['dataset-data', pid, iid, pageOffset, pageRowIds, foundWords, coderScope \?\? 'every-coder'\] as const,/)
+    expect(grid).toMatch(/queryKey: \['dataset-data', pid, iid, pageOffset, pageRowIds, foundWords, coderScope \?\? 'every-coder'\],/)
     const profile = read('pages/ParticipantsPage.tsx')
     expect(profile).toMatch(/const \{ coderScope, scopeReady \} = useBlindScope\(projectId\)/)
     expect(profile).toMatch(/queryKey: \['participant-detail', participantId, coderScope \?\? 'every-coder'\],\n\s*enabled: scopeReady,\n\s*queryFn: \(\) => participantsApi\.getDetail\(projectId, participantId, coderScope\)/)
@@ -409,7 +472,11 @@ describe('the wiring a scan can see', () => {
     }
     expect(page.match(/&& scopeReady,/g)?.length ?? 0).toBeGreaterThanOrEqual(7)
     expect(page.match(/\.\.\.coderIdsField\(coderIds\),/g)?.length).toBe(7)   // corr · scatter · comparison · dq ×3 · cross-tab
-    expect(page).toMatch(/if \(!scopeReady\) return\s*\n\s*const columnIds/)   // quick compute never fires unscoped
+    // Quick compute never fires unscoped: one request, `asked`, which carries the scope, sent by the effect
+    // that waits and by the button that asks again. Nothing else may send another.
+    expect(page).toMatch(/const asked = useMemo<QuickComputeParams>\(\(\) => \{[\s\S]*?\n {4}return \{[^}]*\n {6}coderIds,\n {4}\}\n {2}\}, \[[^\]]*\bcoderIds\]\)/)
+    expect(page).toMatch(/if \(!scopeReady\) return\s*\n\s*triggerCompute\(asked\)\s*\n\s*\}, \[asked, triggerCompute, scopeReady\]\)/)
+    expect(page.match(/triggerCompute\([^)]*\)/g)).toEqual(['triggerCompute(asked)', 'triggerCompute(asked)'])
     expect(page).toMatch(/metricsApi\.rowMatrix\(Number\(pid\), ids, 'csv', coderScope\)/)
     const picker = read('components/ColumnPicker.tsx')
     expect(picker).toMatch(/queryKey: \['analysis-columns', projectId, scopeKey\],\n\s*queryFn: \(\) => metricsApi\.analysisColumns\(projectId, coderScope\),\n\s*enabled: scopeReady,/)
@@ -418,6 +485,9 @@ describe('the wiring a scan can see', () => {
     // `JointDisplayBuilder.test.tsx`).
     const builder = read('components/canvas/joint-display/JointDisplayBuilder.tsx')
     expect(builder).toMatch(/queryKey: \['analysis-columns', projectId, scopeKey\],\n\s*queryFn: \(\) => metricsApi\.analysisColumns\(projectId, coderScope\),\n\s*enabled: scopeReady,/)
+    // #1357 LIVE-07: so do the Qualitative page's grouping pickers.
+    const grouping = read('hooks/useGroupingVariables.ts')
+    expect(grouping).toMatch(/queryKey: \['analysis-columns', projectId, scopeKey\],\n\s*queryFn: \(\) => metricsApi\.analysisColumns\(projectId, coderScope\),\n\s*enabled: scopeReady,/)
     const embed = read('components/canvas/InlineChartRenderer.tsx')
     expect(embed.match(/, scopeKey\],/g)?.length).toBe(5)   // three quantitative + two qualitative grouping reads
     expect(embed.match(/!= null && scopeReady,/g)?.length).toBe(4)   // all three wait for the scope (+ the comparison)

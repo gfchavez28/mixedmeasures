@@ -110,6 +110,8 @@ export interface DocumentNote {
   id: number
   document_id: number
   segment_id: number | null
+  /** #2242 — see `notes.ts::ListedNote`. */
+  shown_segment_id: number | null
   content: string
   segment_sequence_order: number | null
   segment_text_snippet: string | null

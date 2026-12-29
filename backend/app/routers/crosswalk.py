@@ -31,6 +31,7 @@ from ..services.equivalence_validators import (
     assert_columns_same_type,
     assert_cross_dataset_members_are_paired,
 )
+from ..services.metric_cleanup import emptied_metric_ids
 from ..services.metrics import compute_metric
 from ..services.staleness import grouping_sets, mark_metrics_stale, mark_pairing_stale
 
@@ -375,7 +376,10 @@ async def move_members(
             )
             .all()
         )
+        emptied = emptied_metric_ids(db, project_id)  # #2081: nothing to bring up to date
         for metric in affected_metrics:
+            if metric.id in emptied:
+                continue
             try:
                 compute_metric(db, metric)
                 recomputed_metric_ids.append(metric.id)

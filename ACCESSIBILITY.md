@@ -5,14 +5,16 @@ author. This statement aims to be accurate rather than reassuring: it records wh
 been built and measured, what is known to be broken, and — most importantly — what has
 **not** been tested.
 
-**Last reviewed:** 27 August 2026, for version 1.4.0 · later releases have not been
-re-reviewed as a whole
+**Last reviewed:** 28 December 2026, for version 1.10.0, on the pages and windows changed
+since 1.9.0 · the app has not been re-reviewed as a whole since 1.4.0 (27 August 2026)
 
-**Scope of the most recent review.** The 1.4.0 round covered the new Variables view, the
-Data view, the Canvas (including snapshot comparison) and the quantitative analysis
-surfaces. It did **not** revisit the four coding workbenches, the crosswalk, the import
-wizards, the codebook, settings, or the project-merge flow — those were last examined for
-1.3.1 and the notes below still stand for them.
+**Scope of the most recent review.** It read Chrome's accessibility tree: the names, roles
+and descriptions the browser gives to assistive technology. **No screen reader was used.**
+A tree shows what a control is called, not how a reader speaks it. The 1.4.0 round covered
+the Variables view, the Data view, the Canvas (including snapshot comparison) and the
+quantitative analysis surfaces. It did **not** revisit the four coding workbenches, the
+crosswalk, the import wizards, the codebook, settings, or the project-merge flow, which were
+last examined as a whole for 1.3.1.
 
 ## What this document is, and is not
 
@@ -40,7 +42,9 @@ acknowledgement within about 7 days.
 
 ## What works today
 
-Each item below was verified in the source for this release.
+Each item below was verified in the source for the 1.4.0 review. The text-size range, the
+keyboard reference, reduced motion and the minimum window size were checked again for
+1.10.0.
 
 **Text size (desktop app).** Settings → Appearance has a **Text size** control, and
 <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd> zoom in, out,
@@ -61,8 +65,8 @@ all of this.*
 
 In the analysis views, the chart-type toolbar also offers a **Summary Table** that
 presents the same numbers as a plain table. Note the limit: charts embedded on the Canvas
-and charts in exported files carry no toolbar, so that alternative is not available
-there.
+carry no toolbar, so that alternative is not available there. A Canvas exported as
+Markdown gives each chart as a data table.
 
 **Focus indicator and text contrast.** The keyboard focus ring clears WCAG 2.2
 SC 1.4.11 (3:1) on every surface in both themes, and every text token clears SC 1.4.3
@@ -94,7 +98,8 @@ smooth.
 
 **Colour is not the only signal.** Coder attribution uses initials as well as colour.
 Text drawn on a user-chosen colour (code and speaker colours) has its foreground computed
-at runtime for contrast rather than assumed.
+at runtime for contrast rather than assumed. One exception: in dark mode, the labels of
+variable groups on the Variable Groups page fall well below 4.5:1.
 
 **Undo/redo** is available across the coding, dataset and canvas workspaces.
 
@@ -116,8 +121,8 @@ by the line-height of the surrounding text, which is what a wrapped row of chips
 is. Against that, the cost of compliance was measured rather than assumed: the
 chips sit in a wrapped row whose line pitch is 20.5 pixels, so 24-pixel hit boxes
 would **overlap**, and chips would steal each other's clicks. That is a
-functional regression traded for a marginal one, across twelve places in nine
-components including two dense grids.
+functional regression traded for a marginal one, wherever chips are drawn, two dense
+grids among them.
 
 The remove control on a chip is smaller still, at 14 by 14 pixels, and it is the
 part of this we are least comfortable with. Enlarging it is not a matter of
@@ -145,9 +150,8 @@ position among its siblings. The Crosswalk grid's role chain is repaired and the
 costs one tab stop with arrow-key movement inside it, rather than one per cell.
 
 Still open: in the Observations workbench the active-item reference can point outside the
-virtualised window when the active clip scrolls out of view — there are three possible
-fixes and the failure differs by screen reader, so it is being chosen with a reader in
-hand rather than guessed.
+virtualised window when the active clip scrolls out of view. That one is accepted for now;
+the last paragraph of this section says why.
 
 The **category picker** used when creating a code or category is no longer part of this
 gap: it costs one tab stop with arrow keys inside it, and rows blocked by the depth limit
@@ -158,9 +162,20 @@ was mistaken for a flat *capability*. The second left "spends one tab stop per c
 standing here for three days after that was fixed. Both were corrected by listening to it,
 and the second by a close-out sweep rather than by anyone noticing.)
 
-**Dense type scale ([#11](https://github.com/gfchavez28/mixedmeasures/issues/11)).** The dominant body sizes are 12px and 13px, with roughly 495
-instances at 11px or smaller. The Text size control above is the mitigation; the scale
+**Dense type scale ([#11](https://github.com/gfchavez28/mixedmeasures/issues/11)).** The dominant body sizes are 12px and 13px, with many
+labels at 11px or smaller. The Text size control above is the mitigation; the scale
 itself has not been revisited.
+
+**On single pages.** Known, and not yet fixed:
+
+- On Variable Groups, a cell is described as something the space bar picks up. It is not:
+  nothing in the grid is dragged from the keyboard. In a very small window (640×360) no
+  variable group is visible there.
+- In the Reconciliation grid, *Add a code* opens from the keyboard, but typing does not
+  reach it.
+- The Canvas, the Codebook, and a dataset's Data and Variables views have no visible main
+  heading.
+- Four tables that can be sorted do not mark the first cell of each row as its header.
 
 **English only.** There is no internationalisation layer, and the bundled fonts
 cover Latin and Latin-Extended only — other scripts fall back to system fonts and render
@@ -212,7 +227,7 @@ track. On 12 August the Observations workbench was driven by ear for the first t
 along with the skip link, the reveal dialog, the video-pane size controls, and the naming
 of the qualitative analysis surfaces.
 
-It found six problems, and **all six are fixed in this release**: a clip list that told
+It found six problems, and **all six were fixed in 1.3.1**: a clip list that told
 the reader it held seven items when it held thirteen (and changed the number as you
 scrolled); colour swatches and menus announcing as unavailable while fully operable;
 segmentation controls that vanished from the keyboard entirely on a frozen observation
@@ -223,7 +238,7 @@ announces and moves focus correctly, the reveal dialog is clean, and a full chec
 `/analysis/qualitative` found no unnamed elements.
 
 **A second pass ran on 2026-08-17**, on the three surfaces the first left unheard. It
-found four more problems, all fixed here: every clip in the Observations list was
+found four more problems, all fixed in 1.4.0: every clip in the Observations list was
 announced *twice*, because the row's name briefly changed after you arrived on it; an
 observation with no recording attached described its selected clip as playing; the dataset
 grid named the column of each cell but never the record, so moving across a row told you
@@ -244,17 +259,18 @@ cell navigation. Nothing was wrong with the markup — reaching a table by click
 leaves the reader outside any cell, which is what the earlier attempts had measured. Read
 by browse-mode navigation, the caption speaks and the cells then navigate normally.
 
-It found three further problems, all fixed here, and two of them are the same kind of fault
+It found three further problems, all fixed in 1.4.0, and two of them are the same kind of fault
 as the "announced twice" one above: **a name that says something untrue**. A clip claimed
 to be playing whenever the playhead merely rested inside it, so any clip starting at 0:00
 said so the moment it was selected, on a recording that had never been played. Every
 dataset column header announced itself as "sortable" — a word inherited from the
-drag-and-drop library, in a grid that has no sort. And the previous pass's tab-order fix
+drag-and-drop library, in a grid that had no sort then. And the previous pass's tab-order fix
 turned out to have moved one control of four, so tabbing still walked into the code chips
 of clips you had not selected.
 
-**Still unheard:** nothing on the list this document has been keeping. New surfaces will
-need new passes.
+**Still unheard:** everything added or changed since 1.4.0, including code sets, joint
+displays, the Model comparison, the Ratings page, each participant's page, the Audit Trail,
+and sorting and filtering on the Data page.
 
 **Never tested with:** JAWS, VoiceOver, or Orca; voice control; switch access;
 magnification software; or high-contrast / forced-colours modes.
@@ -271,12 +287,26 @@ please contact us rather than inferring it from the sections above.
 - **Structure and naming** counts come from source review of the React components.
 - **Automated checks** (axe-core) were run against components rendered in a test
   environment. Worth stating plainly: axe returned **zero violations** on two of the
-  surfaces carrying the most serious problems found in this release. Automated tooling
+  surfaces carrying the most serious problems found for 1.4.0. Automated tooling
   did not catch them, and should not be relied on as a safety net.
 - **Keyboard behaviour** for the zoom controls and the coding shortcuts was driven in a
   real browser and in the packaged desktop application.
 
 ## Recent changes
+
+**1.10.0**
+
+- Quotes on the Quote Board can be put in order from the keyboard, and their buttons are no
+  longer announced as unavailable.
+- The rating scale names the passage being rated.
+- Repeated buttons in the Codebook side panel and on a Canvas say which code, chart, quote
+  or memo they act on.
+- A code's description, the codes in two analysis tables and the menu of the Codebook's tree
+  can be reached from the keyboard.
+- After *Undo* or *Try again* in a message, the keyboard returns to where it was.
+- Long menus and lists scroll in a small window.
+
+Changes in 1.5.0 to 1.9.0 are in the [changelog](CHANGELOG.md).
 
 **1.4.0**
 
@@ -354,8 +384,8 @@ From the third pass:
   playhead is simply parked in it. Any clip starting at 0:00 previously claimed to be
   playing the moment it was selected, on a recording that had never been played.
 - Dataset column headers no longer announce as "sortable". The word came from the
-  drag-and-drop library, where it means drag-to-reorder, and this grid has no sort — so it
-  named a capability that does not exist, once per column. The drag handle now says which
+  drag-and-drop library, where it means drag-to-reorder, and the grid had no sort then — so it
+  named a capability that did not exist, once per column. The drag handle now says which
   column it moves.
 
 **1.3.1**

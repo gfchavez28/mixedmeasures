@@ -1,13 +1,15 @@
 import { Fragment } from 'react'
 import { ScrollableTable } from '@/components/ui/ScrollableTable'
-import type { ComparisonRow, GroupStat, TestResult } from '@/lib/api'
+import type { ComparisonRow, GroupComparisonResponse, GroupStat, TestResult } from '@/lib/api'
 import { formatP, formatPValue, getSignificanceStars } from '@/lib/chart-data'
+import ComparisonMethodNote from '@/components/analysis/ComparisonMethodNote'
 import PostHocTable from '@/components/analysis/PostHocTable'
+import { isAdjusted, starredP, type ListBasis } from '@/lib/list-correction'
 import { NO_VALUE, describeUndefined, formatStat } from '@/lib/stat-format'
 import { pMethodFooter, pMethodShort } from '@/lib/p-method'
-import { SINGLE_VALUE_SD_NOTE, STATED_REFUSAL, isStatedRefusal, untestedGroupsNote } from '@/lib/untested-groups'
+import { SINGLE_VALUE_SD_NOTE, isStatedRefusal, untestedGroupsNote } from '@/lib/untested-groups'
 import {
-  displayedEffect, groupStatHeaders, groupStatTexts, hasDifferenceColumn, meanDifference, testStatisticLabel,
+  adjustedPCellText, displayedEffect, groupStatHeaders, groupStatTexts, hasDifferenceColumn, meanDifference, testStatisticLabel,
   testStatisticText,
 } from '@/lib/group-comparison-display'
 
@@ -15,9 +17,14 @@ interface GroupComparisonTableProps {
   groups: string[]
   rows: ComparisonRow[]
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
+  /** #1859 — the correction the server applied and how many variables it tested. */
+  basis: ListBasis & Pick<GroupComparisonResponse, 'left_out'>
   nonparametric?: boolean
   postHocExpanded?: boolean
   onPostHocToggle?: () => void
+  /** #1607 session E — the groups left out by choice, and the groupings-tried line (`ComparisonMethodNote`). */
+  excluded?: readonly string[]
+  tried?: string | null
 }
 
 // ── Formatting helpers ─────────────────────────────────────────────────────
@@ -96,9 +103,12 @@ export default function GroupComparisonTable({
   groups,
   rows,
   sigLevels,
+  basis,
   nonparametric,
   postHocExpanded,
   onPostHocToggle,
+  excluded,
+  tried,
 }: GroupComparisonTableProps) {
   const numGroups = groups.length
   const isTwoGroup = numGroups === 2
@@ -133,6 +143,18 @@ export default function GroupComparisonTable({
 
   // Sub-column count per group
   const groupSubCols = nonparametric ? 2 : 3
+
+  // #1859: the star reads the adjusted p, so a corrected list shows that p in a column of
+  // its own, beside the variable's own p. One test, or no correction, has one p to show.
+  const adjusted = isAdjusted(basis)
+  const testCols = adjusted ? 4 : 3
+  const starP = adjusted ? 'adjusted p' : 'p'
+  const pHeaders = (
+    <>
+      <SubHeader label="p" />
+      {adjusted && <SubHeader label="adjusted p" />}
+    </>
+  )
 
   // #746 / #1424: the header names the statistic printed under it — the wire's,
   // through the cells' own resolver.
@@ -170,7 +192,7 @@ export default function GroupComparisonTable({
                 <th
                   scope="colgroup"
                   className="px-2 py-1.5 text-center font-medium text-mm-text-muted border-b border-mm-border-subtle bg-mm-surface"
-                  colSpan={3}
+                  colSpan={testCols}
                 >
                   Difference
                 </th>
@@ -178,7 +200,7 @@ export default function GroupComparisonTable({
                 <th
                   scope="colgroup"
                   className="px-2 py-1.5 text-center font-medium text-mm-text-muted border-b border-mm-border-subtle bg-mm-surface"
-                  colSpan={3}
+                  colSpan={testCols}
                 >
                   Test
                 </th>
@@ -201,7 +223,7 @@ export default function GroupComparisonTable({
               {nonparametric ? (
                 <>
                   <SubHeader label={isTwoGroup ? 'U' : 'H'} />
-                  <SubHeader label="p" />
+                  {pHeaders}
                   <SubHeader label={effectHeader} />
                 </>
               ) : isTwoGroup ? (
@@ -209,13 +231,13 @@ export default function GroupComparisonTable({
                   {/* The two-group cell shows the mean DIFFERENCE, not the test
                       statistic \u2014 \u0394 is right whichever test ran. */}
                   <SubHeader label={'\u0394'} />
-                  <SubHeader label="p" />
+                  {pHeaders}
                   <SubHeader label={effectHeader} />
                 </>
               ) : (
                 <>
                   <SubHeader label="F/t" />
-                  <SubHeader label="p" />
+                  {pHeaders}
                   <SubHeader label={effectHeader} />
                 </>
               )}
@@ -227,6 +249,8 @@ export default function GroupComparisonTable({
           <tbody>
             {rows.map((row, idx) => {
               const test = row.test
+              // #1859: opened by the variable's OWN p, so a pair a reader could see before
+              // the list was corrected is still there; the pairs state their own adjustment.
               const hasPostHoc = !nonparametric && test?.test_type === 'one_way_anova'
                 && test?.post_hoc?.comparisons && test.p < 0.05
 
@@ -245,11 +269,11 @@ export default function GroupComparisonTable({
 
                     {/* Test results — first, beside the variable (#1768) */}
                     {nonparametric ? (
-                      <NonParametricTestCells row={row} sigLevels={sigLevels} />
+                      <NonParametricTestCells row={row} sigLevels={sigLevels} adjusted={adjusted} />
                     ) : isTwoGroup ? (
-                      <TwoGroupTestCells row={row} groups={groups} sigLevels={sigLevels} />
+                      <TwoGroupTestCells row={row} groups={groups} sigLevels={sigLevels} adjusted={adjusted} />
                     ) : (
-                      <MultiGroupTestCells row={row} sigLevels={sigLevels} />
+                      <MultiGroupTestCells row={row} sigLevels={sigLevels} adjusted={adjusted} />
                     )}
 
                     {/* Per-group stats */}
@@ -262,7 +286,7 @@ export default function GroupComparisonTable({
                   {/* Post-hoc expandable row */}
                   {hasPostHoc && (
                     <tr className={idx % 2 === 0 ? 'bg-mm-bg' : 'bg-mm-surface'}>
-                      <td colSpan={1 + numGroups * groupSubCols + 3} className="p-0">
+                      <td colSpan={1 + numGroups * groupSubCols + testCols} className="p-0">
                         <PostHocTable
                           comparisons={test!.post_hoc!.comparisons}
                           variableName={row.label}
@@ -292,12 +316,13 @@ export default function GroupComparisonTable({
 
       {/* Footer */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-mm-text-faint">
-        {sigLevels.show_05 && <span>* p &lt; .05</span>}
-        {sigLevels.show_01 && <span>** p &lt; .01</span>}
-        {sigLevels.show_001 && <span>*** p &lt; .001</span>}
+        {sigLevels.show_05 && <span>* {starP} &lt; .05</span>}
+        {sigLevels.show_01 && <span>** {starP} &lt; .01</span>}
+        {sigLevels.show_001 && <span>*** {starP} &lt; .001</span>}
         <span className="text-mm-text-faint">|</span>
         <span>Hover cells for details</span>
       </div>
+      <ComparisonMethodNote comparison={{ ...basis, rows }} excluded={excluded} tried={tried} />
     </div>
   )
 }
@@ -313,11 +338,13 @@ export default function GroupComparisonTable({
  */
 function StatedRefusalNotes({ rows }: { rows: ComparisonRow[] }) {
   const refused = rows.filter(isStatedRefusal)
-  const sentence = describeUndefined(STATED_REFUSAL)
-  if (refused.length === 0 || !sentence) return null
-  const notes = refused.length === rows.length
-    ? [{ key: 'all', text: sentence }]
-    : refused.map(r => ({ key: `${r.source_id}-${r.source_type}`, text: `${r.label}: ${sentence}` }))
+  if (refused.length === 0) return null
+  const reasons = new Set(refused.map(r => r.test_omitted_reason))
+  const notes = refused.length === rows.length && reasons.size === 1
+    ? [{ key: 'all', text: describeUndefined(rows[0].test_omitted_reason) }]
+    : refused.map(r => ({
+        key: `${r.source_id}-${r.source_type}`, text: `${r.label}: ${describeUndefined(r.test_omitted_reason)}`,
+      }))
   return (
     <div className="mt-2 space-y-0.5 text-[11px] text-mm-text-muted" data-testid="stated-refusal-notes">
       {notes.map(n => <p key={n.key}>{n.text}</p>)}
@@ -360,7 +387,40 @@ function GroupSubHeaders({ nonparametric }: { nonparametric?: boolean }) {
 }
 
 /**
- * The three test cells when no test was run — saying WHY (#566).
+ * The p-values of a test (#1859): the variable's own, then, where the list was corrected,
+ * the adjusted one in a cell of its own. The star and its colour sit on the p they read.
+ */
+function PCells({ test, sigLevels, adjusted, title, method }: {
+  test: TestResult
+  sigLevels: GroupComparisonTableProps['sigLevels']
+  adjusted: boolean
+  title: string
+  /** #1326 STAT-12 (D58): how the data had the test's OWN p computed. */
+  method?: string | null
+}) {
+  const p = starredP(test)
+  const stars = p == null ? '' : getSignificanceStars(p, sigLevels)
+  const starMark = stars && <sup className="ml-0.5 text-[0.7em]">{stars}</sup>
+  const color = p == null ? 'text-mm-text' : pColor(p)
+  return (
+    <>
+      <td className={`px-2 py-2 text-center tabular-nums ${adjusted ? 'text-mm-text' : `font-medium ${color}`}`} title={title}>
+        {formatP(test.p)}{!adjusted && starMark}
+        {/* The data chose this p's method; the cell says which, in its title AND as text a
+            screen reader reaches (a title is not reachable). */}
+        {method && <span className="sr-only"> ({method})</span>}
+      </td>
+      {adjusted && (
+        <td className={`px-2 py-2 text-center tabular-nums font-medium ${color}`}>
+          {adjustedPCellText(test)}{starMark}
+        </td>
+      )}
+    </>
+  )
+}
+
+/**
+ * The test cells when no test was run — saying WHY (#566).
  *
  * A blank delta/p/d with no explanation is indistinguishable from a broken
  * tool, and the commonest cause is an honest refusal: a group left with fewer
@@ -374,11 +434,11 @@ function GroupSubHeaders({ nonparametric }: { nonparametric?: boolean }) {
  * too, so with the first cell's name and #1887's note a refused row's sentence was exposed
  * five times (#1910 d).
  */
-function OmittedTestCells({ reason }: { reason: string | null }) {
+function OmittedTestCells({ reason, adjusted }: { reason: string | null; adjusted: boolean }) {
   const text = describeUndefined(reason)
   return (
     <>
-      {[0, 1, 2].map(i => (
+      {(adjusted ? [0, 1, 2, 3] : [0, 1, 2]).map(i => (
         <td key={i} className="px-2 py-2 text-center text-mm-text-faint">
           <span aria-hidden="true" title={text ?? undefined}>{NO_VALUE}</span>
           {i === 0 && text && <span className="sr-only"> {text}</span>}
@@ -429,14 +489,13 @@ function GroupStatCells({ stat, nonparametric }: { stat: GroupStat | undefined; 
   )
 }
 
-function TwoGroupTestCells({ row, groups, sigLevels }: { row: ComparisonRow; groups: string[]; sigLevels: GroupComparisonTableProps['sigLevels'] }) {
+function TwoGroupTestCells({ row, groups, sigLevels, adjusted }: { row: ComparisonRow; groups: string[]; sigLevels: GroupComparisonTableProps['sigLevels']; adjusted: boolean }) {
   const test = row.test
-  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} />
+  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} adjusted={adjusted} />
 
   // #689: a group with no usable values has no mean, so there is no difference
   // to report (`null`). `0` here would have read as "the groups are identical".
   const delta = meanDifference(row, groups)
-  const stars = getSignificanceStars(test.p, sigLevels)
   // #746: two groups does NOT mean a t-test — "One-way ANOVA" is selectable in
   // the sidebar at any group count, and this branch then showed η² under a
   // header saying `d`. The resolver decides both.
@@ -455,14 +514,12 @@ function TwoGroupTestCells({ row, groups, sigLevels }: { row: ComparisonRow; gro
       >
         {formatStat(delta)}
       </td>
-      <td
-        className={`px-2 py-2 text-center tabular-nums font-medium ${pColor(test.p)}`}
+      <PCells
+        test={test} sigLevels={sigLevels} adjusted={adjusted}
         // #1424: the statistic the server ran — an ANOVA over two groups is an F,
         // and this title printed "t(1.0) = 15.14" (df1 as a t's df) for it.
         title={`${testStatisticText(test)}, ${formatPValue(test.p)}`}
-      >
-        {formatP(test.p)}{stars && <sup className="ml-0.5 text-[0.7em]">{stars}</sup>}
-      </td>
+      />
       <td
         className="px-2 py-2 text-center tabular-nums"
         title={effectTooltip(test, ciStr)}
@@ -475,11 +532,10 @@ function TwoGroupTestCells({ row, groups, sigLevels }: { row: ComparisonRow; gro
   )
 }
 
-function MultiGroupTestCells({ row, sigLevels }: { row: ComparisonRow; sigLevels: GroupComparisonTableProps['sigLevels'] }) {
+function MultiGroupTestCells({ row, sigLevels, adjusted }: { row: ComparisonRow; sigLevels: GroupComparisonTableProps['sigLevels']; adjusted: boolean }) {
   const test = row.test
-  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} />
+  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} adjusted={adjusted} />
 
-  const stars = getSignificanceStars(test.p, sigLevels)
   // #742: `effectSizeBadge` IGNORES the value whenever a label is passed, so
   // handing it eta's label while displaying omega made the badge purely
   // eta-driven — "medium" rendered as a large-effect badge. The label has to
@@ -501,12 +557,10 @@ function MultiGroupTestCells({ row, sigLevels }: { row: ComparisonRow; sigLevels
       >
         {test.statistic.toFixed(2)}
       </td>
-      <td
-        className={`px-2 py-2 text-center tabular-nums font-medium ${pColor(test.p)}`}
+      <PCells
+        test={test} sigLevels={sigLevels} adjusted={adjusted}
         title={`${statLabel} = ${test.statistic.toFixed(2)}, ${formatPValue(test.p)}`}
-      >
-        {formatP(test.p)}{stars && <sup className="ml-0.5 text-[0.7em]">{stars}</sup>}
-      </td>
+      />
       <td
         className="px-2 py-2 text-center tabular-nums"
         title={esTooltip}
@@ -519,11 +573,10 @@ function MultiGroupTestCells({ row, sigLevels }: { row: ComparisonRow; sigLevels
   )
 }
 
-function NonParametricTestCells({ row, sigLevels }: { row: ComparisonRow; sigLevels: GroupComparisonTableProps['sigLevels'] }) {
+function NonParametricTestCells({ row, sigLevels, adjusted }: { row: ComparisonRow; sigLevels: GroupComparisonTableProps['sigLevels']; adjusted: boolean }) {
   const test = row.test
-  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} />
+  if (!test) return <OmittedTestCells reason={row.test_omitted_reason} adjusted={adjusted} />
 
-  const stars = getSignificanceStars(test.p, sigLevels)
   // #1424: the statistic from the test the server ran and the effect size from
   // the wire's `effect_size_type`; both were named from the GROUP COUNT here.
   // The header reads the same resolver (#430: they must match).
@@ -531,8 +584,6 @@ function NonParametricTestCells({ row, sigLevels }: { row: ComparisonRow; sigLev
   const badge = effectSizeBadge(es.value, test.effect_size_type, es.label)
   const statLabel = testStatisticLabel(test)
   const esLabel = es.name
-  // #1326 STAT-12 (D58): the data chose this p's method; the cell says which,
-  // in its title AND as text a screen reader reaches (a title is not reachable).
   const method = pMethodShort(test.p_method)
 
   return (
@@ -543,13 +594,10 @@ function NonParametricTestCells({ row, sigLevels }: { row: ComparisonRow; sigLev
       >
         {test.statistic.toFixed(2)}
       </td>
-      <td
-        className={`px-2 py-2 text-center tabular-nums font-medium ${pColor(test.p)}`}
+      <PCells
+        test={test} sigLevels={sigLevels} adjusted={adjusted} method={method}
         title={`${statLabel} = ${test.statistic.toFixed(2)}, ${formatPValue(test.p)}${method ? ` (${method})` : ''}`}
-      >
-        {formatP(test.p)}{stars && <sup className="ml-0.5 text-[0.7em]">{stars}</sup>}
-        {method && <span className="sr-only"> ({method})</span>}
-      </td>
+      />
       <td
         className="px-2 py-2 text-center tabular-nums"
         title={`${esLabel} = ${es.value.toFixed(3)}`}

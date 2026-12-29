@@ -44,16 +44,33 @@ export interface ConversationImportResponse {
   warnings: string[]
 }
 
+/** #1234 — words before a colon in a subtitle file that does not name its speakers throughout.
+ *  Whether they are a name is the researcher's to say; `used` is how this preview read them. */
+export interface SubtitlePossibleName {
+  name: string
+  lines: number
+  example: string
+  used: boolean
+}
+
+/** What a VTT/SRT file held, before it became the turns a preview counts. */
+export interface SubtitlePreview {
+  lines: number
+  unnamed_lines: number
+  possible_names: SubtitlePossibleName[]
+  warnings: string[]
+}
+
 // API functions - Conversations
 export const conversationsApi = {
   list: (projectId: number) =>
     api.get<{ conversations: Conversation[]; total: number }>(`/projects/${projectId}/conversations`).then(res => res.data),
   get: (projectId: number, id: number) =>
     api.get<Conversation>(`/projects/${projectId}/conversations/${id}`).then(res => res.data),
-  preview: (projectId: number, file: File, encoding = 'utf-8') => {
+  preview: (projectId: number, file: File, subtitleNames: string[] = []) => {
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('encoding', encoding)
+    for (const name of subtitleNames) formData.append('subtitle_names', name)
     return api.post<{
       headers: string[]
       sample_rows: Record<string, string>[]
@@ -61,6 +78,8 @@ export const conversationsApi = {
       unique_speakers: string[]
       detected_columns: Record<string, string>
       unique_values_by_column: Record<string, string[]>
+      words_to_check: string[]
+      subtitle: SubtitlePreview | null
     }>(`/projects/${projectId}/conversations/preview`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(res => res.data)

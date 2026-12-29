@@ -87,6 +87,9 @@ export const DERIVED_COUNT_ROOTS = [
   'text-crosstab',
   'text-density',
   'text-length',
+  // Row 63 — the participant page: one person's codes, and how many people each was applied to.
+  'participant-codes',
+  'participant-code-counts',
 ] as const
 
 /** With `opts.metrics` (text-coding / qualitative-analysis / codebook CRUD). */
@@ -157,6 +160,15 @@ export function invalidateAfterRating(
     for (const root of RATING_LIST_ROOTS) qc.invalidateQueries({ queryKey: [root, projectId] })
     qc.invalidateQueries({ queryKey: ['segments'] })
   }
+}
+
+/**
+ * #1629 — what a "fully coded" mark moves beyond the page it was pressed on: the server flags
+ * the participant table, whose "out of date" marker rides the dataset list and its Data view.
+ * No count moves (a mark codes nothing), so `invalidateDerivedCounts` is not called.
+ */
+export function invalidateAfterCodingMark(qc: QueryClient, projectId: number | string): void {
+  for (const root of ['datasets', 'dataset-data']) qc.invalidateQueries({ queryKey: [root, projectId] })
 }
 
 /**

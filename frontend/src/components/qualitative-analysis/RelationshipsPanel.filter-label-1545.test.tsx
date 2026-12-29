@@ -21,6 +21,9 @@ vi.mock('@/components/qualitative-analysis/QualComparisonTable', () => ({ defaul
 vi.mock('@/components/qualitative-analysis/QualComparisonBar', () => ({ default: () => null }))
 
 import { RelationshipsContent, type RelationshipsContentProps } from './RelationshipsPanel'
+import { groupingVariables } from '@/test-support/grouping-variables'
+// #1607 session E: the page keeps the groupings this visit tried per signed-in person (`useGroupingsTried`).
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 
 afterEach(() => { cleanup(); csv.mockReset() })
 
@@ -29,7 +32,7 @@ const DATA = { groups: ['X', 'Y'], group_totals: {}, codes: [] } as unknown as D
 
 function exportWith(participantIds: number[], participantFilterLabel: string | undefined) {
   const qa = {
-    relView: 'comparisons', groupBy: 'group', comparisonChartMode: 'table',
+    relView: 'comparisons', grouping: { kind: 'attribute', subtype: 'group' }, comparisonChartMode: 'table',
     selectedCodeIds: new Set(), selectedConversationIds: new Set(), selectedTextColumnIds: new Set(),
     selectedDocumentIds: new Set(), selectedObservationIds: new Set(),
     excludeFacilitator: true, participantIds, formatting: {},
@@ -38,6 +41,7 @@ function exportWith(participantIds: number[], participantFilterLabel: string | u
     <MemoryRouter>
       <RelationshipsContent
         pid={1} qa={qa} codes={[]} filterParams={{}} cooccurrenceParams={{}} demoFilters={[FILTER]}
+        attributesStatus="ready" groupingVariables={groupingVariables()}
         participantFilterLabel={participantFilterLabel}
         ratingsFollowCoderIds={false} cooccurrenceN={null} comparisonData={DATA} comparisonLoading={false}
         comparisonN={null} onCooccurrenceDataLoad={vi.fn()}

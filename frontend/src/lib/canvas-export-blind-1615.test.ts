@@ -59,5 +59,6 @@ describe('the Canvas export follows blind mode (#1615)', () => {
     const tables = await fetchChartTables(themeWithChart(DESCRIPTIVES), 3, lens(true, null))
     expect(metricsApi.quickCompute).not.toHaveBeenCalled()
     expect(tables.get(1)?.md).toBe('*[The chart was not computed: the coder could not be identified while blind mode is on.]*')
+    expect(tables.get(1)?.message).toBe('The chart was not computed: the coder could not be identified while blind mode is on.')
   })
 })

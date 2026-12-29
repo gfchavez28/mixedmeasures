@@ -11,8 +11,9 @@ class Speaker(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    #: 🔴 The ONLY spelling of this person the project keeps (#2052): an ID typed over a name
+    #: replaces it. Two columns once held the transcript's own label, and no screen said so.
     name = Column(String(255), nullable=False)
-    original_label = Column(String(255), nullable=True)  # Original label from CSV
     is_facilitator = Column(Integer, default=0, nullable=False)  # 1 = facilitator, 0 = participant
     color_index = Column(Integer, default=0, nullable=False)  # Color index for visual distinction
     color = Column(String(7), nullable=True)  # Custom hex color (e.g. #3b82f6), overrides color_index

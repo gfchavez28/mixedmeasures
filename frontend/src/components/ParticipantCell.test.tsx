@@ -9,6 +9,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
 
 const list = vi.fn()
 const create = vi.fn()
@@ -45,7 +46,9 @@ const ROW = {
   participant_id: null,
   participant_display_name: null,
   row_identifier: 'r1',
+  record_number: null,
   submitted_at: null,
+  found: null,
   values: {},
 }
 
@@ -272,19 +275,21 @@ describe('#1045 — a closed picker costs nothing, an open one is bounded', () =
     list.mockResolvedValue({ participants: people, total: people.length })
     render(
       <QueryClientProvider client={qc}>
-        <table>
-          <tbody>
-            <tr>
-              <ParticipantCell
-                row={{ ...ROW, participant_id: 2, participant_display_name: 'P00002' }}
-                projectId={1}
-                linkedParticipantMap={new Map([[2, 'r1']])}
-                onLink={vi.fn()}
-                suggestedIdentifier={null}
-              />
-            </tr>
-          </tbody>
-        </table>
+        <MemoryRouter>
+          <table>
+            <tbody>
+              <tr>
+                <ParticipantCell
+                  row={{ ...ROW, participant_id: 2, participant_display_name: 'P00002' }}
+                  projectId={1}
+                  linkedParticipantMap={new Map([[2, 'r1']])}
+                  onLink={vi.fn()}
+                  suggestedIdentifier={null}
+                />
+              </tr>
+            </tbody>
+          </table>
+        </MemoryRouter>
       </QueryClientProvider>,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Change linked participant: P00002' }))

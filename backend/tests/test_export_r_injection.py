@@ -153,6 +153,13 @@ def _exclusions(mtype, metric_type):
     return build
 
 
+def _correlation_corrected(db, pid, value):
+    """The correction, beside `corr_type`: a word that reaches two quoted arguments."""
+    col_ids = _base(db, pid)
+    _material(db, pid, 1, "correlation_table", "correlations",
+              {"column_ids": [col_ids["i1"], col_ids["i2"]], "correction": value})
+
+
 def _correlation(db, pid, value):
     col_ids = _base(db, pid)
     _material(db, pid, 1, "correlation_table", "correlations",
@@ -163,6 +170,28 @@ def _comparison_by(db, pid, value):
     col_ids = _base(db, pid)
     _material(db, pid, 1, "comparison_table", "comparisons",
               {"column_ids": [col_ids["i1"]], "compare_by": value})
+
+
+def _comparison_by_2(db, pid, value):
+    col_ids = _base(db, pid)
+    _material(db, pid, 1, "comparison_table", "comparisons",
+              {"column_ids": [col_ids["i1"]], "compare_by": col_ids["grp"], "compare_by_2": value})
+
+
+def _comparison_tried(db, pid, value):
+    """#1607 E-2: a grouping's NAME in the saved visit, which the script prints in a comment."""
+    col_ids = _base(db, pid)
+    _material(db, pid, 1, "comparison_table", "comparisons",
+              {"column_ids": [col_ids["i1"]], "compare_by": col_ids["grp"],
+               "groupings_tried": {"groupings": ["grp", value], "current": "grp", "variables": 1}})
+
+
+def _comparison_corrected(db, pid, value):
+    """#1859: the comparison's own saved correction, which reaches two quoted arguments."""
+    col_ids = _base(db, pid)
+    _material(db, pid, 1, "comparison_table", "comparisons",
+              {"column_ids": [col_ids["i1"], col_ids["i2"]], "compare_by": col_ids["grp"],
+               "correction": value})
 
 
 def _cross_tab(db, pid, value):
@@ -251,21 +280,41 @@ SITES = [
      r"^# Chart type 'heatmap' with metric_type 'mean' not yet supported"),
     ("compare_by_comment", _comparison_by, _comment("cmp"), 987654,
      r"^# Skipped comparison: grouping column 987654 not found$"),
+    ("compare_by_2_comment", _comparison_by_2, _comment("cmp2"), 987654,
+     r"^# Skipped comparison: second grouping column 987654 not found$"),
+    ("groupings_tried_comment", _comparison_tried, _comment("tried"), "School",
+     r"^# Made in a visit that compared 1 variable by 2 groupings: grp \(this one\); School\.$"),
+    ("comparison_correction", _comparison_corrected,
+     f'holm"); writeLines("1", "{PWN}_cadj"); p.adjust(1, "holm',
+     "none", r'^cmp_tests <- \.mm_cmp_tests\(cmp_p, adjust = "none", adjust_name = "no correction"\)$'),
     ("cross_tab_id_comment", _cross_tab, _comment("xtab"), 987654,
      r"^# Skipped cross-tab: column IDs \d+/987654 not found$"),
     ("corr_type", _correlation,
      f'pearson"); writeLines("1", "{PWN}_corr"); cor(1:3, 1:3, method = "pearson',
-     "spearman", r'method = "spearman"\)$'),
+     "spearman", r'^cor_mat <- \.mm_cor_matrix\(cor_data, method = "spearman"\)$'),
+    ("correction", _correlation_corrected,
+     f'holm"); writeLines("1", "{PWN}_adj"); p.adjust(1, "holm',
+     "none", r'^cor_tests <- \.mm_cor_tests\(cor_data, method = "pearson", adjust = "none",'
+             r' adjust_name = "no correction"\)$'),
     ("exclusion_descriptives", _exclusions("summary_table", "mean"),
      f'99")); writeLines("1", "{PWN}_excl"); list(c("99', "99",
      r'^mean\(\.mm_drop_excluded\(\.mm_num\(data\$i1, "i1"\), c\("99"\), by = data\$i1\),'
      r' na\.rm = TRUE\)$'),
     ("exclusion_chart", _exclusions("vertical_bar", "frequency_distribution"),
      f'99"))); writeLines("1", "{PWN}_exch"); list(c("99', "99",
-     r'^ch_i1 <- as\.data\.frame\(table\(\.mm_drop_excluded\(data\$i1, c\("99"\)\)\)\)$'),
+     r'^ch_i1 <- \.mm_rows\(table\(\.mm_drop_excluded\(data\$i1, c\("99"\)\)\)\)$'),
+    # #2048: a stacked bar's, a heatmap's and a line's rows are each one element of a list or
+    # c(); unescaped, the value would close its call and add an element that writes a file.
     ("exclusion_stacked", _exclusions("stacked_bar", "frequency_distribution"),
-     f'99"))); writeLines("1", "{PWN}_exsb"); list(c("99', "99",
-     r'^  tbl <- table\(\.mm_drop_excluded\(data\[\[col\]\], c\("99"\)\)\)$'),
+     f'99"), by = data$i1), writeLines("1", "{PWN}_exsb"), c(list(c("99', "99",
+     r'^  \.mm_drop_excluded\(data\$i1, c\("99"\), by = data\$i1\)$'),
+    ("exclusion_heatmap", _exclusions("heatmap", "frequency_distribution"),
+     f'99"), by = data$i1), writeLines("1", "{PWN}_exhm"), c(list(c("99', "99",
+     r'^  \.mm_drop_excluded\(data\$i1, c\("99"\), by = data\$i1\)$'),
+    ("exclusion_line", _exclusions("line", "mean"),
+     f'99"), by = data$i1), na.rm = TRUE), writeLines("1", "{PWN}_exln"), c(list(c("99', "99",
+     r'^    mean\(\.mm_drop_excluded\(\.mm_num\(data\$i1, "i1"\), c\("99"\), by = data\$i1\),'
+     r' na\.rm = TRUE\)$'),
     ("proportion_operator", _proportion("operator"),
      f'>= 0); writeLines("1", "{PWN}_op"); sum(0 +', "<=",
      r"^count_meeting <- sum\(i1_valid <= 4\)$"),
@@ -412,7 +461,8 @@ class TestEveryTextFieldAtOnce:
                       name=_everywhere(f"name{k}"))
         _material(db, pid, 20, "correlation_matrix", "correlations",
                   {"column_ids": [col_ids["i1"], col_ids["i2"]],
-                   "corr_type": _everywhere("corr"), "title": _everywhere("ctitle")})
+                   "corr_type": _everywhere("corr"), "correction": _everywhere("corradj"),
+                   "title": _everywhere("ctitle")})
         _material(db, pid, 21, "comparison_table", "comparisons",
                   {"column_ids": i1, "compare_by": col_ids["grp"],
                    "exclude_groups": [_everywhere("exg")]})
@@ -454,6 +504,8 @@ SAFE_CALLS = {
     "_dataset_r_prefix": IDENT, "_score_column_base": IDENT,
     "_r_number": NUMBER,
     "_numeric_vector_r": COMPOSED, "_text_vector_r": COMPOSED,
+    # User text through `_escape_r_string` inside c(); a group's items (`data[, <R names>]`).
+    "_r_string_vector": COMPOSED, "_items_text_r": COMPOSED,
     # #1325 (D40) — the app's undefined reasons, keyed by id; both parts checked
     # inside (an int key, a member of UNDEFINED_REASONS).
     "_r_reason_vector": COMPOSED,
@@ -467,13 +519,21 @@ _PARTS = "joined from f-strings this census classifies one by one"
 CLASSIFIED = {
     ("_unique_r_name", "base"): (IDENT, "the caller's slug"),
     ("_unique_r_name", "counter"): (NUMBER, "a loop counter"),
-    **{("_numeric_vector_r", "r_name"): (IDENT, _R_NAMES),
-       ("_text_vector_r", "r_name"): (IDENT, _R_NAMES)},
+    # #2047: or one part of a split group, its R names through `_r_string_vector` (`_parts_of`).
+    **{("_numeric_vector_r", "r_name"): (COMPOSED, _R_NAMES + ", or a part's c() of them"),
+       ("_text_vector_r", "r_name"): (COMPOSED, _R_NAMES + ", or a part's c() of them")},
     ("_emit_domain_aggregate_r_lines", "r_name_for_full_set"): (IDENT, "`domains$<key>`"),
     ("_emit_domain_aggregate_r_lines", "n"): (IDENT, _R_NAMES),
     ("_emit_domain_aggregate_r_lines", "slug"): (IDENT, "_dataset_r_prefix"),
     ("_emit_domain_aggregate_r_lines", "ds_name_escaped"): (ESCAPED, "_escape_r_string one line up"),
     ("_emit_domain_aggregate_r_lines", "members_str"): (COMPOSED, _PARTS),
+    # #2171: a scale score's items less the answers it leaves out.
+    ("_emit_domain_aggregate_r_lines", "values"): (COMPOSED, "the one caller passes _values_kept_r(…) per item"),
+    # #2214: a factor of answers; its levels and labels go through _r_string_vector.
+    ("_text_factor_lines", "r_name"): (IDENT, _R_NAMES + ", or its `_answer` column's"),
+    ("_build_r_script", "key"): (IDENT, "domain_key_by_id"),
+    ("_build_r_script", "object_name.get(r_name, r_name)"): (
+        IDENT, "a group's key as an R name, optionally + `_part` and a counter; else " + _R_NAMES),
     ("_levels_literal", "_escape_r_string(str(v))"): (ESCAPED, "auto"),
     ("_build_r_script", 'now_utc.strftime("%Y-%m-%d %H:%M UTC")'): (VOCAB, "a timestamp"),
     ("_build_r_script", "n_records"): (NUMBER, "a row count"),
@@ -491,6 +551,37 @@ CLASSIFIED = {
     ("_build_r_script", "entry_name"): (IDENT, _R_NAMES),
     ("_build_r_script", "vals_str"): (COMPOSED, "registered codes (numbers or NA), or escaped values"),
     ("_build_r_script", "col_meta[cid]['r_name']"): (IDENT, _R_NAMES),
+    ("_build_r_script", "m['r_name']"): (IDENT, _R_NAMES),
+    ("_build_r_script", "m['answer_r_name']"): (IDENT, _R_NAMES + ", through _unique_r_name"),
+    # #2163: where a variable's answers are read, and the note that names that column.
+    ("_build_r_script", "words_r"): (IDENT, "`_AnswerColumns.of`: an R name, `domains$<key>`, or c() of R names"),
+    ("_build_r_script", "words.of(row_r)"): (IDENT, _R_NAMES),
+    ("_build_r_script", "words.of(col_r)"): (IDENT, _R_NAMES),
+    ("_items_text_r", "read_from"): (COMPOSED, "`_AnswerColumns.of` a group: c() of R names"),
+    ("_values_kept_r", "text_src"): (COMPOSED, "_text_vector_r"),
+    ("_build_r_script", "st_excl_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
+    ("_build_r_script", "domain_key_by_id[_did]"): (IDENT, "a slug through _unique_r_name"),
+    ("_number_note", "meta['answer_r_name']"): (IDENT, _R_NAMES + ", through _unique_r_name"),
+    ("_number_note", "kept_as"): (VOCAB, "`numeric` or `0/1 numeric`"),
+    ("_number_note", "said"): (COMPOSED, "a literal over an R name, or ''"),
+    ("_build_r_script", "_number_note(meta, 'numeric')"): (COMPOSED, "literals over an R name"),
+    ("_build_r_script", "_number_note(meta, '0/1 numeric')"): (COMPOSED, "literals over an R name"),
+    ("_build_r_script", "m['person_r_name']"): (IDENT, _R_NAMES + ", through _unique_r_name"),
+    ("_build_r_script", "m.get('answer_r_name', m['r_name'])"): (IDENT, _R_NAMES),
+    ("_build_r_script", "g"): (IDENT, _R_NAMES + " (grp_r, grp2_r)"),
+    ("_build_r_script", "in_a_group"): (COMPOSED, "`filter(!is.na(…)) %>% ` over R names"),
+    ("_build_r_script", "'proportion is' if mt == 'proportion' else 'frequencies are'"): (
+        VOCAB, "two fixed phrases"),
+    ("_build_r_script", "tm_grp2_r"): (IDENT, _R_NAMES),
+    # #1636 and #2031: the groups a saved metric or chart is computed over, one composition.
+    ("_grouped_args", "_group_r(grp_id)"): (IDENT, _R_NAMES),
+    ("_grouped_args", "_group_r(grp2_id)"): (IDENT, _R_NAMES),
+    ("_grouped_args", "_r_string_vector(groups)"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    ("_grouped_args", "excl_r"): (COMPOSED, "every caller passes _exclusion_vector_r(…), or hm_excl_r bound to it"),
+    ("_grouped_args", "text_src"): (COMPOSED, "_text_vector_r(<R name>), or one of two literals over `col`"),
+    ("_groups_of_a_test_r", "_group_r(c)"): (IDENT, _R_NAMES),
+    ("_groups_of_a_test_r", "', '.join(columns)"): (COMPOSED, "`data$` + R names"),
+    ("_groups_of_a_test_r", "', '.join(each)"): (COMPOSED, "`data$` + R names, each optionally inside .mm_first"),
     ("_build_r_script", "cc_meta['r_name']"): (IDENT, _R_NAMES),
     ("_build_r_script", "n"): (IDENT, _R_NAMES),
     ("_build_r_script", "_key"): (IDENT, "domain_key_by_id"),
@@ -503,12 +594,12 @@ CLASSIFIED = {
     ("_build_r_script", "grp2_r"): (IDENT, _R_NAMES),
     ("_build_r_script", "freq_src"): (COMPOSED, "_text_vector_r"),
     ("_build_r_script", "grp_expr"): (COMPOSED, "R names, or `dataset`"),
-    ("_build_r_script", "mean_src"): (COMPOSED, "_numeric_vector_r"),
-    ("_build_r_script", "prop_src"): (COMPOSED, "_numeric_vector_r / _text_vector_r"),
+    ("_build_r_script", "mean_src"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "prop_src"): (COMPOSED, "_values_kept_r"),
     ("_build_r_script", "valid_obj"): (IDENT, "an R name + `_valid`"),
     ("_build_r_script", "r_op"): (VOCAB, "_R_PROPORTION_OPERATORS, keyed on metrics.VALID_OPERATORS"),
     ("_build_r_script", "thresh"): (NUMBER, "_r_number, or the analysis is skipped"),
-    ("_build_r_script", "hm_src"): (COMPOSED, "_numeric_vector_r"),
+    ("_build_r_script", "hm_src"): (COMPOSED, "_values_kept_r"),
     ("_build_r_script", "dom_slug"): (IDENT, "domain_key_by_id or _make_r_identifier"),
     ("_build_r_script", "label"): (VOCAB, "Cronbach's alpha / Split-half reliability"),
     ("_build_r_script", "frame"): (IDENT, "dom_slug + `_items`, or `cmp_<kind>_` + two R names"),
@@ -516,10 +607,10 @@ CLASSIFIED = {
     ("_build_r_script", "excl_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
     ("_build_r_script", "hm_excl_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
     ("_build_r_script", "ev_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
-    ("_build_r_script", "sb_ev_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
     ("_build_r_script", "excl_filter"): (COMPOSED, "a literal filter() over an R name and excl_r, or ''"),
-    # #1330 (D55): the pooled proportion's "meets the rule" matrix.
-    ("_build_r_script", "pool_hit"): (COMPOSED, "valid_obj + r_op + thresh, or valid_obj + escaped vals_str"),
+    # #1330 (D55): the pooled proportion's "meets the rule" matrix (#2048: a chart's too).
+    ("_build_r_script", "pool_hit"): (COMPOSED, "valid_obj or bar_num + r_op + thresh, or escaped"
+                                                " vals_str / vals_r in tolower()"),
     ("_build_r_script", "hm_freq"): (COMPOSED, "_text_vector_r, optionally inside .mm_drop_excluded"),
     # #1636: a saved metric computed per group — its group labels, escaped inside c().
     ("_build_r_script", "hm_r"): (IDENT, _R_NAMES + " (a column's, on the grouped arm)"),
@@ -527,20 +618,38 @@ CLASSIFIED = {
     ("_build_r_script", "hm_grp2_r"): (IDENT, _R_NAMES),
     ("_build_r_script", "by"): (IDENT, "one or two R names joined by `_`"),
     ("_build_r_script", "obj"): (IDENT, "`mean_`/`freq_` + R names"),
-    ("_build_r_script", "groups_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    # #2031: a grouped chart's groups, in the app's order — user text — escaped in c().
+    ("_build_r_script", "groups_vec"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    ("_build_r_script", "args"): (COMPOSED, "_grouped_args: `data$` + R names, escaped groups, excl_r"),
+    ("_build_r_script", "foot"): (ESCAPED, "_escape_r_string(footnote), or ''"),
+    ("_build_r_script", "n_lead"): (COMPOSED, "the escaped footnote and a literal"),
     # #1550 (b): a comparison's group labels in the app's order — user text — escaped in c().
     ("_build_r_script", "order_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
     # #1886: a saved t-test's or ANOVA's group labels in the app's order, escaped in c().
     ("_build_r_script", "st_order_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
-    ("_build_r_script", "grp_args"): (COMPOSED, "`data$` + R names, groups_r, hm_excl_r and _text_vector_r"),
+    ("_build_r_script", "grp_args"): (COMPOSED, "_grouped_args over hm_excl_r and _text_vector_r"),
     ("<module>", "ord(c)"): (NUMBER, "a code point of metrics.COMPOSITE_SEPARATOR, written as hex"),
     ("_build_r_script", "tab_src"): (COMPOSED, "`data$` + an R name, optionally inside .mm_drop_excluded"),
-    ("_build_r_script", "sb_src"): (COMPOSED, "`data[[col]]`, optionally inside .mm_drop_excluded"),
     # #1329 (D52): the `.mm_testable` frames' inputs.
     ("_build_r_script", "st_y"): (COMPOSED, "`.mm_num(data$<R name>, \"<R name>\")`"),
     ("_build_r_script", "st_g"): (COMPOSED, "`data$` + an R name"),
     ("_build_r_script", "y_expr"): (COMPOSED, "`.mm_num(<data_ref>$<R name>, \"<R name>\")`"),
-    ("_build_r_script", "g_expr"): (COMPOSED, "data_ref + `$` + an R name"),
+    ("_build_r_script", "g_expr"): (COMPOSED, "_group_of(data_ref), and a literal argument"),
+    # #1191: a comparison's group expression and its names, by one variable or two.
+    ("_group_of", "frame_name"): (VOCAB, "`data` or `comp_data`"),
+    ("_group_of", "ans_r"): (IDENT, _R_NAMES),
+    ("_group_of", "ans2_r"): (IDENT, _R_NAMES),
+    ("_build_r_script", "_group_of(data_ref)"): (COMPOSED, "`data$` + an R name, .mm_crossed over two, or .mm_group"),
+    # Row 62 (3a): groups read through participants.
+    ("_build_r_script", "', '.join(answers)"): (COMPOSED, "`data$` + R names, each optionally inside .mm_of_person"),
+    ("_build_r_script", "blank"): (VOCAB, "a literal argument, or nothing"),
+    ("_build_r_script", "by_names"): (IDENT, "one or two R names joined by ` and `"),
+    ("_build_r_script", "by_slug"): (IDENT, "one or two R names joined by `_and_`"),
+    # #1859: a comparison's corrected table.
+    ("_build_r_script", "len(var_r_names)"): (NUMBER, "len()"),
+    ("_build_r_script", "p_names"): (COMPOSED, _PARTS),
+    ("_build_r_script", "cmp_adjust"): (VOCAB, "saved_comparison_correction: one of COMPARISON_CORRECTIONS"),
+    ("_build_r_script", "CORRECTION_CSV_LABEL[cmp_adjust]"): (VOCAB, "the file's own name for that word"),
     ("_build_r_script", "kind"): (VOCAB, "rank / t / aov"),
     ("_build_r_script", "c"): (IDENT, _R_NAMES),
     ("_build_r_script", "cols_str"): (COMPOSED, _PARTS),
@@ -551,7 +660,10 @@ CLASSIFIED = {
     ("_build_r_script", "v"): (IDENT, _R_NAMES),
     ("_build_r_script", "vars_str"): (COMPOSED, _PARTS),
     ("_build_r_script", "corr_method"): (VOCAB, "'spearman' or 'pearson', the service's own rule"),
-    ("_build_r_script", "len(var_r_names) * (len(var_r_names) - 1) // 2"): (NUMBER, "arithmetic on a length"),
+    ("_build_r_script", "', '.join(unnumbered)"): (COMPOSED, _PARTS),
+    ("_build_r_script", "names_r"): (COMPOSED, _PARTS),
+    ("_build_r_script", "corr_adjust"): (VOCAB, "saved_list_correction: one of LIST_CORRECTIONS"),
+    ("_build_r_script", "CORRECTION_CSV_LABEL[corr_adjust]"): (VOCAB, "the file's own name for that word"),
     ("_build_r_script", "', '.join(heat_labs)"): (COMPOSED, _PARTS),
     ("_build_r_script", "corr_slug"): (IDENT, "_slugify"),
     ("_build_r_script", "excl_str"): (COMPOSED, _PARTS),
@@ -559,24 +671,39 @@ CLASSIFIED = {
     ("_build_r_script", "data_ref"): (VOCAB, "`data` or `comp_data`"),
     ("_build_r_script", "n_groups"): (NUMBER, "len()"),
     ("_build_r_script", "aov_obj"): (IDENT, "two R names"),
-    ("_build_r_script", "col_r"): (IDENT, _R_NAMES),
-    ("_build_r_script", "row_r"): (IDENT, _R_NAMES),
     ("_build_r_script", "hr_str"): (COMPOSED, _PARTS),
     ("_build_r_script", "high_color"): (VOCAB, "_HEATMAP_GRADIENT_HIGH, with a default"),
     ("_build_r_script", "fill_scale"): (VOCAB, "two literals"),
     ("_build_r_script", "', '.join(labs_parts)"): (COMPOSED, _PARTS),
     ("_build_r_script", "base_size"): (NUMBER, "_r_number, default 12"),
     ("_build_r_script", "slug"): (IDENT, "_slugify"),
-    ("_build_r_script", "cr"): (IDENT, _R_NAMES),
     ("_build_r_script", "point_size"): (NUMBER, "_r_number, default 5"),
     ("_build_r_script", "ref_line"): (NUMBER, "_r_number; None leaves the line out"),
-    ("_build_r_script", "tr_name"): (IDENT, _R_NAMES),
     ("_build_r_script", "var_name"): (IDENT, "`ch_` + _slugify"),
+    # #2043: an ungrouped bar's values — a variable's, or a group's pooled — and its number.
+    ("_build_r_script", "text_src"): (COMPOSED, "_text_vector_r"),
+    ("_build_r_script", "kept"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "hit_r"): (COMPOSED, "`bar_vals` + r_op + thresh, or tolower/trimws over escaped values"),
+    ("_build_r_script", "value_r"): (COMPOSED, "literals over bar_vals, bar_hit and bar_n"),
+    # #2048: a heatmap's, stacked bar's and line's rows, and a scale score's items — each a
+    # target's (or item's) values through the one helper; a list's separator; a line's point.
+    ("_build_r_script", "_values_kept_r(t[1], hm_ev_r, words, numbers=False)"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "_values_kept_r(t[1], sb_ev_r, words, numbers=False)"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "_values_kept_r(t[1], line_ev_r, words, numbers=True)"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "_values_kept_r(m, bar_ev_r, words, numbers=True)"): (COMPOSED, "_values_kept_r"),
+    ("_build_r_script", "sep"): (VOCAB, '"," or ""'),
+    ("_build_r_script", "point"): (COMPOSED, "NA_real_, or mean() over _values_kept_r"),
+    ("_build_r_script", "vals_r"): (COMPOSED, "_r_string_vector: escaped values in c()"),
+    ("_build_r_script", "bar_ev_r"): (COMPOSED, "_exclusion_vector_r: escaped values in c()"),
+    ("_build_r_script", "tr_name"): (IDENT, "`domains$<key>`, or a part's _r_string_vector of R"
+                                            " names — only where _is_domain_ref"),
+    ("_build_r_script", "t[1]"): (IDENT, _R_NAMES + " (a grouped line's targets are variables)"),
+    ("_build_r_script", "y_title"): (VOCAB, "two literals"),
+    ("_values_kept_r", "src"): (COMPOSED, "_numeric_vector_r / _text_vector_r, optionally in .mm_drop_excluded"),
+    ("_values_kept_r", "excl_r"): (COMPOSED, "every caller passes _exclusion_vector_r(…)"),
     ("_build_r_script", "co_str"): (COMPOSED, _PARTS),
     ("_build_r_script", "aes_x"): (COMPOSED, "literals, or reorder() over an R name"),
     ("_build_r_script", "bar_size / 30"): (NUMBER, "_r_number-checked, formatted :.2f"),
-    ("_build_r_script", "cap"): (COMPOSED, "the escaped footnote and a literal"),
-    ("_build_r_script", "m"): (IDENT, _R_NAMES),
     ("_build_r_script", "y_field"): (VOCAB, "count / pct"),
     ("_build_r_script", "y_label"): (VOCAB, "two literals"),
     ("_build_r_script", "chart_type"): (VOCAB, "only for a type in _VISUAL_CHART_TYPES"),
@@ -599,6 +726,7 @@ CLASSIFIED = {
     ("_build_r_script", "uses"): (NUMBER, "a COUNT"),
     ("export_r_data", "ds_slug"): (NOT_SCRIPT, "an R name / a CSV cell"),
     ("export_r_data", "base"): (NOT_SCRIPT, "an R name, built by the slug family"),
+    ("export_r_data", "meta['r_name']"): (NOT_SCRIPT, "an R name, made unique by _unique_r_name"),
     ("export_r_data", "m.input_source_id"): (NOT_SCRIPT, "slugified by _score_column_base"),
     ("export_r_data", "fallback_counters[row_obj.dataset_id]"): (NOT_SCRIPT, "a CSV cell"),
     ("export_r_data", "cid"): (NOT_SCRIPT, "a CSV header"),
@@ -714,18 +842,33 @@ BOUND = {
     "x_max": r"_r_number\(",
     "thresh": r"_r_number\(",
     "r_op": r"_R_PROPORTION_OPERATORS\.get\(",
+    # #2043: an ungrouped bar's values, only through the one helper.
+    "kept": r"_values_kept_r\(",
     "corr_method": r'"spearman" if .* else "pearson"$',
+    # #2018: the saved correction, one of three words whatever the file holds.
+    "corr_adjust": r"saved_list_correction\(",
+    "cmp_adjust": r"saved_comparison_correction\(",      # #1859, as the line above
     # #1326 STAT-07 (D57): user-typed exclusion values, escaped inside c().
     "excl_r": r"_exclusion_vector_r\(",
     "hm_excl_r": r"_exclusion_vector_r\(",
     "ev_r": r"_exclusion_vector_r\(",
     "sb_ev_r": r"_exclusion_vector_r\(",
-    # #1636: a grouped metric's group labels — user text — escaped inside c().
-    "groups_r": r"_r_string_vector\(",
+    # #2048: the heatmap's, the line's and the scalar bar's, and a text rule's values.
+    "hm_ev_r": r"_exclusion_vector_r\(",
+    "line_ev_r": r"_exclusion_vector_r\(",
+    "bar_ev_r": r"_exclusion_vector_r\(",
+    "st_excl_r": r"_exclusion_vector_r\(",      # #2163: a saved test's
+    "vals_r": r"_r_string_vector\(",
+    # #2031: a grouped chart's group labels — user text — escaped inside c().
+    "groups_vec": r"_r_string_vector\(",
+    "foot": r"_escape_r_string\(",
     # #1550 (b): a comparison's group labels, the app's order, escaped inside c().
     "order_r": r"_r_string_vector\(",
     # #1886: a saved test's group labels, the app's order, escaped inside c().
     "st_order_r": r"_r_string_vector\(",
+    # #2047, #2171: one part of a split group, for the charts and the metric section alike — its R
+    # names inside c(), read where a group's are, or None where the script does not carry them all.
+    "ref": r"_r_string_vector\(",
 }
 
 

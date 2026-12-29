@@ -358,7 +358,7 @@ export default function LineChartComponent({
               isAnimationActive={false}
             >
               {showCI && !showErrorBand && (
-                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} />
+                <ErrorBar dataKey="_ciError" width={4} strokeWidth={1.5} stroke={colors.textDark} isAnimationActive={false} />
               )}
             </Line>
           )}
@@ -379,7 +379,7 @@ export default function LineChartComponent({
               isAnimationActive={false}
             >
               {showCI && !showErrorBand && (
-                <ErrorBar dataKey={`_ciError_${gv}`} width={4} strokeWidth={1.5} stroke={colors.textDark} />
+                <ErrorBar dataKey={`_ciError_${gv}`} width={4} strokeWidth={1.5} stroke={colors.textDark} isAnimationActive={false} />
               )}
             </Line>
           ))}

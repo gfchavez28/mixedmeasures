@@ -82,7 +82,7 @@ def _refused(fn):
     assert exc.value.status_code == 409
     msg = str(exc.value)
     assert "cannot form groups while blind" in msg
-    assert "every coder's ratings" in msg
+    assert "worked out from coding that includes your colleagues'" in msg
     return msg
 
 

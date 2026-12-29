@@ -24,6 +24,9 @@ import type { QueryClient } from '@tanstack/react-query'
  *  - the read-only text panes in the qualitative analysis view
  *    (`text-column-readonly`)
  *  - the config itself (`text-config`)
+ *  - what a "fully coded" mark covers (`coding-marks`, `code-variables`): an answer that begins to
+ *    count was read by nobody (#2175). The button that says so is on this same page, so without its
+ *    key it went on reading *Fully coded* until the page was opened again
  *
  * Keys are PREFIX-matched, so the bare `[key, projectId]` covers every param
  * variant. The analysis readers are INACTIVE while the coding view is open
@@ -51,6 +54,8 @@ export function invalidateTextEmptinessReaders(
     ['text-length', projectId],
     ['text-filtered-freq', projectId],
     ['text-column-readonly', projectId],
+    ['coding-marks', projectId],
+    ['code-variables', projectId],
   ]
   for (const key of keys) {
     qc.invalidateQueries({ queryKey: key })

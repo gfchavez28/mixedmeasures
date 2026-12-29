@@ -3,6 +3,7 @@ plus the observation-clip TIME operations (slab 3b) and the text edit's quote
 rebase (#1319)."""
 
 import difflib
+import json
 import math
 import re
 import unicodedata
@@ -17,11 +18,14 @@ from ..models.speaker import Speaker
 from ..models.code_application import CodeApplication
 from ..models.note import Note
 from ..models.excerpt import Excerpt
+from ..models.audit import AuditEntry
 from .audit import log_action
 from .consensus import consensus_enabled
 from .consensus_staleness import mark_consensus_stale
 from .coding_layers import CONSENSUS_ORIGIN
 from .observation_segmentation import resequence_observation_clips
+from .participant_scores import mark_participant_scores_stale
+from .split_parts import MAX_SPLIT_PARTS, first_part_id, parts_by_first
 from typing import NamedTuple
 
 
@@ -52,6 +56,16 @@ def _mark_consensus_stale_for_parent(db: Session, project_id: int, parent_type: 
     ]
     if seg_ids:
         mark_consensus_stale(db, project_id, segment_ids=seg_ids)
+
+
+def _mark_passages_moved(db: Session, project_id: int, parent_type: str, parent_id: int) -> None:
+    """Everything a merge, a split or the undo of either puts out of date. Both kinds of
+    per-person number count a passage once, so joining two moves them (D408) — with one coder
+    as with two, so it is said before the consensus half asks how many there are. A clip
+    belongs to no participant."""
+    if parent_type != 'observation':
+        mark_participant_scores_stale(db, project_id)
+    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
 
 
 # The ONE place a segment's parent_type maps to its FK column — single-sourced
@@ -331,7 +345,6 @@ def merge_segments(
         end_time=last_segment.end_time if parent_type == 'conversation' else None,
         text=merged_text,
         word_count=len(merged_text.split()) if merged_text.strip() else 0,
-        original_speaker_label=first_segment.original_speaker_label if parent_type == 'conversation' else None,
         is_merge_result=1,
     )
     # Document-specific: inherit from first segment
@@ -376,7 +389,7 @@ def merge_segments(
         user_id=user_id, project_id=project_id,
         details={"merged_segment_ids": segment_ids, "soft_deleted_count": deleted_count},
     )
-    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
+    _mark_passages_moved(db, project_id, parent_type, parent_id)
     db.commit()
 
     # Reload with eager loading
@@ -394,6 +407,12 @@ def merge_segments(
 #: D77 (1.5.9) — the refusal of an undo whose segment a LATER merge or split has hidden.
 UNDO_OF_HIDDEN_SEGMENT_MESSAGE = (
     "This passage has since been merged or split again. Undo that later change first."
+)
+
+#: #2086 — the same refusal when it is ANOTHER part of the split that has changed since.
+UNDO_WITH_CHANGED_PART_MESSAGE = (
+    "Another part of this split has since been merged or split again. "
+    "Undo that later change first."
 )
 
 
@@ -502,7 +521,7 @@ def unmerge_segment(
         user_id=user_id, project_id=project_id,
         details={"restored_segment_ids": original_ids, "restored_count": num_originals},
     )
-    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
+    _mark_passages_moved(db, project_id, parent_type, parent_id)
     db.commit()
 
     restored = db.query(Segment).filter(
@@ -582,7 +601,6 @@ def _split_single(db, r, parent_type, parent_id, project_id, user_id, report=Non
     original_speaker_id = segment.speaker_id if parent_type == 'conversation' else None
     original_start_time = segment.start_time if parent_type == 'conversation' else None
     original_end_time = segment.end_time if parent_type == 'conversation' else None
-    original_label = segment.original_speaker_label if parent_type == 'conversation' else None
 
     # Document-specific
     original_page_number = segment.page_number if parent_type == 'document' else None
@@ -639,7 +657,6 @@ def _split_single(db, r, parent_type, parent_id, project_id, user_id, report=Non
             end_time=original_end_time if i == len(parts) - 1 else None,
             text=part_text,
             word_count=len(part_text.split()) if part_text.strip() else 0,
-            original_speaker_label=original_label,
             is_split_result=1,
         )
         if parent_type == 'document':
@@ -680,7 +697,7 @@ def _split_single(db, r, parent_type, parent_id, project_id, user_id, report=Non
             "part_count": num_new,
         },
     )
-    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
+    _mark_passages_moved(db, project_id, parent_type, parent_id)
     db.commit()
 
     result = db.query(Segment).filter(
@@ -751,6 +768,8 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
     carried_apps: list[dict] = []
     seen_apps: set[tuple[int, int | None]] = set()
     all_note_ids: list[int] = []
+    # #2086 — which turn each moved note was on, for the undo: no column says it afterwards.
+    note_origins: list[list[int]] = []
     for seg in segments:
         for ca in seg.code_applications:
             key = (ca.code_id, ca.user_id)
@@ -761,6 +780,7 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
         for n in seg.attached_notes:
             if not n.is_archived:
                 all_note_ids.append(n.id)
+                note_origins.append([n.id, seg.id])
 
     # Speaker handling (conversation only)
     if parent_type == 'conversation':
@@ -769,14 +789,12 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
         merged_speaker_id = _build_combined_speaker(db, segments, project_id)
         first_start_time = first_seg.start_time
         last_end_time = last_seg.end_time
-        first_label = first_seg.original_speaker_label
     else:
         first_speaker_id = None
         last_speaker_id = None
         merged_speaker_id = None
         first_start_time = None
         last_end_time = None
-        first_label = None
 
     # Document-specific from first segment
     first_page = first_seg.page_number if parent_type == 'document' else None
@@ -838,7 +856,6 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
             end_time=last_end_time if i == len(parts) - 1 else None,
             text=part_text,
             word_count=len(part_text.split()) if part_text.strip() else 0,
-            original_speaker_label=first_label,
             is_split_result=1,
         )
         if parent_type == 'document':
@@ -877,10 +894,11 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
         details={
             "original_segment_ids": original_ids,
             "new_segment_ids": [s.id for s in new_segments],
+            "note_origins": note_origins,
             "type": "multi",
         },
     )
-    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
+    _mark_passages_moved(db, project_id, parent_type, parent_id)
     db.commit()
 
     result = db.query(Segment).filter(
@@ -894,32 +912,123 @@ def _split_multi(db, ranges, parent_type, parent_id, project_id, user_id, report
 # Unsplit
 # ---------------------------------------------------------------------------
 
-def _find_split_siblings(all_split_results: list[Segment], target_id: int) -> list[int]:
-    """Find contiguous group of split-result segments containing target_id."""
-    target_idx = None
-    for i, seg in enumerate(all_split_results):
-        if seg.id == target_id:
-            target_idx = i
+def _turn_a_part_is_from(part: Segment, parts: list[Segment], originals: list[Segment]) -> Segment:
+    """Which of the turns one selection was split across a part's later work goes back to.
+
+    Three parts are always before · selected · after, so the outer two are the first turn's
+    and the last turn's alone. Two parts do not say which one is missing, so the words do. A
+    part that joins several turns' words is the first turn's, as an Unmerge's result is.
+    """
+    if len(originals) == 1:
+        return originals[0]
+    if len(parts) == MAX_SPLIT_PARTS and part is parts[0]:
+        return originals[0]
+    if len(parts) == MAX_SPLIT_PARTS and part is parts[-1]:
+        return originals[-1]
+    text = part.text.strip()
+    holders = [o for o in originals if text and text in o.text]
+    return holders[0] if len(holders) == 1 else originals[0]
+
+
+def _turns_of_moved_notes(
+    db: Session, project_id: int, part_ids: list[int], originals: list[Segment],
+) -> dict[int, Segment]:
+    """`{note id: the turn it was on}` for a split across several turns.
+
+    Such a split moves every turn's notes onto its selected part, and no column says where
+    each came from. The split's audit entry does (`note_origins`; ids only), except for a split
+    made before #2086 or one that arrived in a project file, which carries no audit trail. A
+    quote's own note needs neither: its quote never left its turn.
+    """
+    if len(originals) < 2:
+        return {}
+    by_id = {o.id: o for o in originals}
+    turns: dict[int, Segment] = {}
+    for (raw,) in (
+        db.query(AuditEntry.details)
+        .filter(
+            AuditEntry.project_id == project_id,
+            AuditEntry.entity_type == "segment",
+            AuditEntry.action == "split",
+            AuditEntry.entity_id.in_(by_id),
+        )
+        # `segments` reuses ids, so an earlier, undone split may have had these very ones.
+        .order_by(AuditEntry.id.desc())
+    ):
+        details = json.loads(raw) if raw else {}
+        if details.get("new_segment_ids") == part_ids:
+            turns = {n: by_id[s] for n, s in details.get("note_origins") or [] if s in by_id}
             break
+    for note_id, segment_id in (
+        db.query(Note.id, Excerpt.segment_id)
+        .join(Excerpt, Note.excerpt_id == Excerpt.id)
+        .filter(Note.segment_id.in_(part_ids), Excerpt.segment_id.in_(by_id))
+    ):
+        turns[note_id] = by_id[segment_id]
+    return turns
 
-    if target_idx is None:
-        return [target_id]
 
-    start = target_idx
-    while start > 0:
-        if all_split_results[start - 1].sequence_order == all_split_results[start].sequence_order - 1:
-            start -= 1
-        else:
-            break
+def _give_back_and_delete_parts(
+    db: Session,
+    parts: list[Segment],
+    turn_of_part: dict[int, Segment],
+    originals: list[Segment],
+    turn_of_note: dict[int, Segment],
+) -> None:
+    """Move what the parts hold onto the turns, then delete the parts.
 
-    end = target_idx
-    while end < len(all_split_results) - 1:
-        if all_split_results[end + 1].sequence_order == all_split_results[end].sequence_order + 1:
-            end += 1
-        else:
-            break
+    - NOTES: to `turn_of_note`, else to their part's turn.
+    - CODES added since the split, any coder's layer (project-back recovery, Track J · J2-0):
+      to their part's turn. A layer ANY of the turns already has is a copy the split made, not
+      new work, so a copy never lands on a turn that lacked it (`unmerge_segment`'s rule).
+    """
+    # Through the relationship, so a part's loaded `attached_notes` lets go of the note too;
+    # flushed below before the parts are deleted (the #439 rule).
+    part_ids = [p.id for p in parts]
+    for note in db.query(Note).filter(Note.segment_id.in_(part_ids)).all():
+        note.segment = turn_of_note.get(note.id) or turn_of_part[note.segment_id]
 
-    return [all_split_results[i].id for i in range(start, end + 1)]
+    held: set[tuple[int, int | None]] = {
+        (ca.code_id, ca.user_id) for o in originals for ca in o.code_applications
+    }
+    # Captured as plain data BEFORE the parts go, so their delete-orphan cascade cannot sweep
+    # the fresh inserts.
+    given_back = [
+        (o.id, _carried_back_fields(
+            db, [p.id for p in parts if turn_of_part[p.id] is o], set(held),
+        ))
+        for o in originals
+    ]
+    db.flush()
+    # Named `seg`: `test_deleted_source_words_doors.py` finds a door that deletes turns by it.
+    for seg in parts:
+        db.delete(seg)
+    db.flush()
+    for turn_id, layers in given_back:
+        for fields in layers:
+            db.add(CodeApplication(segment_id=turn_id, **fields))
+
+
+def _whole_turn_of_left_over(db: Session, part: Segment, parent_type: str, parent_id: int) -> Segment:
+    """The shown passage that already holds a left-over part's words, or a refusal.
+
+    Up to and including 1.9.0 an undo could take back a split and leave one of its parts
+    shown beside the whole turn (#2086, shapes B and D), and nothing could remove it:
+    *Rejoin* had no split to undo. It stands at its turn's position or next to it; a passage further away is believed
+    only when no other holds the words.
+    """
+    text = part.text.strip()
+    holders = [
+        s for s in db.query(Segment).filter(
+            _parent_filter(parent_type, parent_id), Segment.id != part.id, *_visible(),
+        ).options(selectinload(Segment.code_applications)).order_by(Segment.sequence_order)
+        if text and text in s.text
+    ]
+    beside = [s for s in holders if abs(s.sequence_order - part.sequence_order) <= 1]
+    for found in (beside, holders):
+        if len(found) == 1:
+            return found[0]
+    raise HTTPException(status_code=400, detail="Original segment not found for unsplit")
 
 
 def unsplit_segment(
@@ -930,7 +1039,13 @@ def unsplit_segment(
     project_id: int,
     user_id: int,
 ) -> tuple[Segment, int]:
-    """Unsplit/rejoin a split segment. Returns (restored_segment, deleted_count)."""
+    """Unsplit/rejoin a split segment. Returns (restored_segment, deleted_count).
+
+    It takes back the ONE split that made `segment_id`: its parts (`split_parts`, never a run
+    by position — #2086) and every turn they came from. The first of those turns is returned.
+    Refused while any part has been merged or split again since, for `_refuse_undo_of_hidden`'s
+    reason: the later result still holds that part's words.
+    """
     segment = db.query(Segment).filter(
         Segment.id == segment_id,
         _parent_filter(parent_type, parent_id),
@@ -942,108 +1057,78 @@ def unsplit_segment(
         raise HTTPException(status_code=400, detail="This segment was not created by a split")
     _refuse_undo_of_hidden(segment)
 
-    # Find original — it has split_into_id pointing to one of the split-result segments
-    original = db.query(Segment).filter(
-        Segment.split_into_id == segment_id,
-        _parent_filter(parent_type, parent_id),
-    ).first()
-
-    if not original:
-        # The split_into_id might point to a different sibling; find via contiguous group
-        all_split_results = db.query(Segment).filter(
+    first_id = first_part_id(db, segment_id)
+    if first_id is None:
+        # The split is gone already; only this part of it is left.
+        parts = [segment]
+        originals = [_whole_turn_of_left_over(db, segment, parent_type, parent_id)]
+        shares_a_position = db.query(Segment.id).filter(
+            _parent_filter(parent_type, parent_id), Segment.id != segment.id,
+            Segment.sequence_order == segment.sequence_order, *_visible(),
+        ).first() is not None
+        shift = 0 if shares_a_position else -1
+    else:
+        # By id, which is the order the split made them in.
+        parts = db.query(Segment).filter(
+            Segment.id.in_([p.id for p in parts_by_first(db, [first_id])[first_id]]),
+        ).order_by(Segment.id).all()
+        if any(p.merged_into_id is not None or p.split_into_id is not None for p in parts):
+            raise HTTPException(status_code=409, detail=UNDO_WITH_CHANGED_PART_MESSAGE)
+        # Hidden together, so the positions they still hold are in turn order.
+        originals = db.query(Segment).filter(
+            Segment.split_into_id == first_id,
             _parent_filter(parent_type, parent_id),
-            Segment.is_split_result == 1,
-            *_visible(),
-        ).order_by(Segment.sequence_order).all()
+        ).options(selectinload(Segment.code_applications)).order_by(
+            Segment.sequence_order, Segment.id,
+        ).all()
+        if not originals:
+            raise HTTPException(status_code=400, detail="Original segment not found for unsplit")
+        shift = len(originals) - len(parts)
 
-        sibling_ids = _find_split_siblings(all_split_results, segment_id)
+    part_ids = [p.id for p in parts]
+    original_ids = [o.id for o in originals]
+    first_order = min(p.sequence_order for p in parts)
+    last_order = max(p.sequence_order for p in parts)
 
-        original = db.query(Segment).filter(
-            Segment.split_into_id.in_(sibling_ids),
-            _parent_filter(parent_type, parent_id),
-        ).first()
-
-    if not original:
-        raise HTTPException(status_code=400, detail="Original segment not found for unsplit")
-
-    # Find ALL split-result siblings
-    all_split_results = db.query(Segment).filter(
-        _parent_filter(parent_type, parent_id),
-        Segment.is_split_result == 1,
-        *_visible(),
-    ).order_by(Segment.sequence_order).all()
-
-    sibling_ids = _find_split_siblings(all_split_results, segment_id)
-
-    split_segments = db.query(Segment).filter(
-        Segment.id.in_(sibling_ids),
-    ).order_by(Segment.sequence_order).all()
-
-    if not split_segments:
-        raise HTTPException(status_code=400, detail="No split segments found to rejoin")
-
-    restore_order = split_segments[0].sequence_order
-    num_split = len(split_segments)
-
-    # Restore original
-    original.split_into_id = None
-    original.sequence_order = restore_order
-
-    # Move notes back to original
-    split_ids = [s.id for s in split_segments]
-    db.query(Note).filter(Note.segment_id.in_(split_ids)).update(
-        {Note.segment_id: original.id}, synchronize_session='fetch',
-    )
-
-    # Project-back recovery (Track J · J2-0): re-home applications added to the
-    # split children (any coder's layer) onto the restored original, deduping
-    # against the original's own surviving applications so forward-carried copies
-    # aren't duplicated (the widened (segment, code, user_id) index would reject
-    # them). Capture as plain data BEFORE deleting the children so the fresh
-    # inserts can't be swept by the children's delete-orphan cascade.
-    existing_keys: set[tuple[int, int | None]] = {
-        (ca.code_id, ca.user_id) for ca in original.code_applications
-    }
-    carried_back = _carried_back_fields(db, split_ids, existing_keys)
-
-    # Delete the split children — their code_applications (loaded above) go via
-    # the relationship's delete-orphan cascade, so no explicit bulk delete is
-    # needed.
-    for seg in split_segments:
-        db.delete(seg)
-    db.flush()
-
-    # Re-home the post-split coding onto the restored original (now that the
-    # children — and their cascade — are gone).
-    for fields in carried_back:
-        db.add(CodeApplication(segment_id=original.id, **fields))
-
-    # Resequence
-    shift = num_split - 1
-    if shift > 0:
+    if shift:
         segments_after = db.query(Segment).filter(
             _parent_filter(parent_type, parent_id),
-            Segment.sequence_order > restore_order + num_split - 1,
-            ~Segment.id.in_(split_ids),
-            Segment.id != original.id,
+            Segment.sequence_order > last_order,
+            ~Segment.id.in_(part_ids + original_ids),
             *_visible(),
         ).all()
         for seg in segments_after:
-            seg.sequence_order -= shift
+            seg.sequence_order += shift
+
+    if first_id is not None:
+        for i, original in enumerate(originals):
+            original.split_into_id = None
+            original.sequence_order = first_order + i
+
+    _give_back_and_delete_parts(
+        db, parts,
+        {p.id: _turn_a_part_is_from(p, parts, originals) for p in parts},
+        originals,
+        _turns_of_moved_notes(db, project_id, part_ids, originals),
+    )
 
     log_action(
-        db, action="unsplit", entity_type="segment", entity_id=original.id,
+        db, action="unsplit", entity_type="segment", entity_id=original_ids[0],
         user_id=user_id, project_id=project_id,
-        details={"restored_segment_id": original.id, "deleted_split_ids": split_ids},
+        details={
+            "restored_segment_id": original_ids[0],
+            "restored_segment_ids": original_ids,
+            "deleted_split_ids": part_ids,
+        },
     )
-    _mark_consensus_stale_for_parent(db, project_id, parent_type, parent_id)
+    _mark_passages_moved(db, project_id, parent_type, parent_id)
     db.commit()
 
     restored = db.query(Segment).filter(
-        Segment.id == original.id,
+        Segment.id == original_ids[0],
     ).options(*_eager_load_options()).first()
 
-    return restored, num_split
+    return restored, len(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -1112,8 +1197,7 @@ def _count_notes_left_behind(carry_plan: list[tuple["Excerpt", int, int, int]]) 
     ⚠️ **This is computable HERE and nowhere later**, which is the whole reason the
     disclosure happens at split time (#712's amended design). Afterwards the link is
     gone: `Excerpt` has no provenance column, `_add_carried_excerpts` clips offsets
-    and dedups on `(start, end)` so child→source is many-to-one, and the
-    child→original edge is `_find_split_siblings`' contiguity heuristic. A per-quote
+    and dedups on `(start, end)` so child→source is many-to-one. A per-quote
     caveat rendered later could only be guessed.
     """
     return len({id(ex) for ex, _idx, _s, _e in carry_plan if ex.note is not None})
@@ -2059,12 +2143,10 @@ def unsplit_clip(
     """Rejoin a time-split's two halves, restoring the original clip.
 
     Takes BOTH child ids EXPLICITLY (the split response / undo entry carries
-    them) — deliberately NOT unsplit_segment, whose sibling discovery is the
-    _find_split_siblings contiguous-sequence heuristic: sound for text (split
-    children stay textually adjacent) and UNSOUND for clips, whose time-based
-    resequencing can interleave different splits' children into one contiguous
-    run (§0.7). Validates the pair TILES the original's range exactly — the
-    floats were written verbatim at split time, so equality is exact; a
+    them) — deliberately NOT unsplit_segment, whose turns go back to a position
+    where a clip goes back to a TIME; and a half can be deleted on its own, so
+    `split_parts` may find one alone. Validates the pair TILES the original's range
+    exactly — the floats were written verbatim at split time, so equality is exact; a
     boundary-edited half legitimately refuses (an undo whose target was edited
     since is not an undo).
     """

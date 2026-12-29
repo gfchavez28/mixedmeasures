@@ -28,6 +28,9 @@ class MemoResponse(BaseModel):
     numeric_id: int  # Human-friendly ID (M-1, M-2, etc.)
     entity_type: str
     entity_id: int
+    #: Who a participant memo is about; None for every other type, which the client names from
+    #: lists it already holds (a project can have too many people to load for a memo's heading).
+    entity_name: str | None = None
     title: str | None
     content: str
     is_archived: bool

@@ -61,7 +61,9 @@ export default function DatasetTabs({
    *  one. Required: the caller has to decide. */
   variableCount: number | undefined
 }) {
-  const { pathname } = useLocation()
+  // #1627 (D444) — both links keep the records' sort and search, so looking at a variable and coming
+  // back does not start the grid over.
+  const { pathname, search } = useLocation()
   // The Variables view owns exactly one path; anything else under this dataset
   // is the Data view. Keyed on the SUFFIX rather than an equality test so a
   // future sub-route of Variables still highlights the right tab.
@@ -70,14 +72,14 @@ export default function DatasetTabs({
   const tabs = [
     {
       label: 'Data',
-      to: dataViewPath(projectId, datasetId),
+      to: dataViewPath(projectId, datasetId, null, search),
       icon: Table2,
       active: !onVariables,
       count: undefined as number | undefined,
     },
     {
       label: 'Variables',
-      to: variableViewPath(projectId, datasetId),
+      to: variableViewPath(projectId, datasetId, null, search),
       icon: ListTree,
       active: onVariables,
       count: variableCount,

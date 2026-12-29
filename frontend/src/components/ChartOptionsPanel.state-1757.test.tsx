@@ -14,7 +14,7 @@ import '@testing-library/jest-dom/vitest'
 
 import ChartOptionsPanel, { COUNT_ORDER_WITHHELD_SENTENCE, ORDERED_KEEPS_ORDER_NOTE } from './ChartOptionsPanel'
 import { DEFAULT_FORMATTING } from '@/lib/chart-data'
-import type { AnalysisDemographicItem } from '@/lib/api'
+import type { AnalysisColumnItem, AnalysisColumnsResponse } from '@/lib/api'
 
 afterEach(cleanup)
 
@@ -25,9 +25,16 @@ beforeAll(() => {
   Element.prototype.releasePointerCapture ??= vi.fn()
 })
 
-const demo = (id: number, name: string, over: Partial<AnalysisDemographicItem> = {}): AnalysisDemographicItem => ({
-  id, column_name: name, column_text: name, dataset_id: 1, dataset_name: 'Survey', subtype: null, ...over,
+const variable = (id: number, name: string, over: Partial<AnalysisColumnItem> = {}): AnalysisColumnItem => ({
+  id, dataset_id: 1, dataset_name: 'Survey', column_code: null, column_name: name, column_text: name,
+  column_type: 'nominal', scale_labels: null, equivalence_group_id: null, domain_ids: [], ...over,
 })
+/** One survey's grouping variables, as the payload lists them. */
+const survey = (...columns: AnalysisColumnItem[]): AnalysisColumnsResponse => ({
+  datasets: [{ id: 1, name: 'Survey', columns }], demographics: [], domains: [], people_dataset_id: null,
+})
+/** Two variables of it are charted, neither of them one that groups. */
+const CHARTED = { datasetIds: new Set([1]), columnIds: new Set([101, 102]), domainIds: new Set<number>() }
 
 type Props = React.ComponentProps<typeof ChartOptionsPanel>
 
@@ -50,10 +57,10 @@ function renderPanel(over: Partial<Props> = {}) {
     onHiddenGroupValuesChange: vi.fn(),
     groupOrganization: 'variable-first',
     onGroupOrganizationChange: vi.fn(),
-    demographics: [],
+    analysisColumns: survey(),
     responseLabels: ['Yes', 'No'],
     canGroupBy: true,
-    relevantDatasetIds: new Set([1]),
+    charted: CHARTED,
     chartTitle: '',
     chartSubtitle: '',
     chartFootnote: '',
@@ -108,7 +115,7 @@ describe('#1737 — Variable sort', () => {
   })
 
   it('positive control: a Group by gives it a control (it orders the groups)', () => {
-    renderPanel({ variableCount: 1, groupingColumnId: 7, demographics: [demo(7, 'school')] })
+    renderPanel({ variableCount: 1, groupingColumnId: 7, analysisColumns: survey(variable(7, 'school')) })
     expect(screen.getByRole('combobox', { name: 'Variable sort' })).toBeInTheDocument()
   })
 })
@@ -158,7 +165,7 @@ describe('#1757 — the other rows, each in its cannot-act state beside its acti
   })
 
   it('AQ-5: the line overlay says why under a Group by', () => {
-    renderPanel({ metricType: 'mean', variableCount: 2, groupingColumnId: 7, demographics: [demo(7, 'school')] })
+    renderPanel({ metricType: 'mean', variableCount: 2, groupingColumnId: 7, analysisColumns: survey(variable(7, 'school')) })
     open(/appearance/i)
     expect(screen.getByText('Not drawn with a Group by')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: /Line overlay/ })).not.toBeInTheDocument()
@@ -192,7 +199,7 @@ describe('#1757 — the other rows, each in its cannot-act state beside its acti
   })
 
   it('AQ-4 + AQ-9: no error bars on a frequency bar; no per-variable n on a grouped vertical bar', () => {
-    renderPanel({ chartType: 'vertical_bar', metricType: 'frequency_distribution', groupingColumnId: 7, demographics: [demo(7, 'school')] })
+    renderPanel({ chartType: 'vertical_bar', metricType: 'frequency_distribution', groupingColumnId: 7, analysisColumns: survey(variable(7, 'school')) })
     open(/annotations/i)
     expect(screen.queryByRole('checkbox', { name: /Error bars/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: /Per-variable n/ })).not.toBeInTheDocument()
@@ -204,13 +211,13 @@ describe('#1757 — the other rows, each in its cannot-act state beside its acti
   })
 
   it('AQ-16: Add dimension is offered only with another variable to add, and never picks a withheld one', () => {
-    renderPanel({ groupingColumnId: 7, demographics: [demo(7, 'school')] })
+    renderPanel({ groupingColumnId: 7, analysisColumns: survey(variable(7, 'school')) })
     expect(screen.queryByRole('button', { name: /Add dimension/ })).not.toBeInTheDocument()
     cleanup()
     const onGrouping2Change = vi.fn()
     renderPanel({
       groupingColumnId: 7,
-      demographics: [demo(7, 'school'), demo(8, 'rating score', { withheld_while_blind: true }), demo(9, 'region')],
+      analysisColumns: survey(variable(7, 'school'), variable(8, 'rating score', { withheld_while_blind: true }), variable(9, 'region')),
       onGrouping2Change,
     })
     fireEvent.click(screen.getByRole('button', { name: /Add dimension/ }))
@@ -219,7 +226,7 @@ describe('#1757 — the other rows, each in its cannot-act state beside its acti
 })
 
 describe('the *Patterns* option (2026-12-08) — beside the palette, where a legend keys groups by colour', () => {
-  const grouped = { groupingColumnId: 7, demographics: [demo(7, 'school')] }
+  const grouped = { groupingColumnId: 7, analysisColumns: survey(variable(7, 'school')) }
   /** The palette and Patterns sit in the Appearance section, closed at first. */
   const renderAppearance = (over: Partial<Props>) => { renderPanel(over); open(/^Appearance/) }
 

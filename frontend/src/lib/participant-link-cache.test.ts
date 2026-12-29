@@ -25,7 +25,7 @@ import { stripComments } from '@/lib/strip-comments'
 import { SOURCE_SCAN_TIMEOUT_MS, SRC_DIR, sourceFiles } from '@/test-support/source-tree'
 import { invalidateAfterParticipantLinkChange } from './participant-link-cache'
 
-const LINK_DOOR = /\b(linkDatasetRow|unlinkDatasetRow|linkParticipant|linkByColumn|bulkLinkParticipants|setSubject)\(|\bconversationsApi\.import\(|\.participant_link_report\b|\.linkReport\)/
+const LINK_DOOR = /\b(linkDatasetRow|unlinkDatasetRow|linkParticipant|linkByColumn|bulkLinkParticipants|setSubject)\(|\bconversationsApi\.import\(|\bspeakersApi\.create\(|\.participant_link_report\b|\.linkReport\)/
 
 const doors = sourceFiles({ ext: 'tsx', floor: 250 })
   .map(file => ({ file: relative(SRC_DIR, file), src: stripComments(readFileSync(file, 'utf8'), file) }))
@@ -43,6 +43,10 @@ describe('#1054 — one refresh after any participant-link change', () => {
       // #1152 — the documents door refreshed this by hand; routing it here must
       // not lose it.
       ['qual-source-frequencies', 7],
+      // Row 62 (3b) — a comparison by a person's answer reads the link; the Canvas keeps its own.
+      ['group-comparison', 7], ['canvas-comparison', 7],
+      // Row 63 (D422) — the two lists whose names open a person's page.
+      ['speakers', 7], ['excerpts-quoted', 7],
     ]))
     const predicate = spy.mock.calls
       .map(([f]) => (f as { predicate?: (q: { queryKey: unknown[] }) => boolean }).predicate)
@@ -55,6 +59,7 @@ describe('#1054 — one refresh after any participant-link change', () => {
   it('finds the known doors (the scan can see)', () => {
     expect(doors.map(d => d.file).sort()).toEqual(expect.arrayContaining([
       'components/LinkByColumnDialog.tsx',
+      'components/NewSpeakerDialog.tsx',
       'pages/AppendImport.tsx',
       'pages/ConversationImport.tsx',
       'pages/DatasetImport.tsx',

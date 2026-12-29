@@ -34,7 +34,6 @@ export interface ConversationSearchResult {
   subject_id: string | null
   conversation_date: string | null
   status: string
-  summary: string | null
   segment_count: number
 }
 
@@ -44,6 +43,8 @@ export interface NoteSearchResult {
   // `source_type` are gone; `source_kind` + `source_id` identify the source.
   conversation_name: string // the SOURCE display name (conversation/document/observation)
   segment_id: number | null
+  /** #2242 — see `notes.ts::ListedNote`. */
+  shown_segment_id: number | null
   segment_text_preview: string | null
   content: string
   sequence_number: number
@@ -112,6 +113,31 @@ export interface CanvasSearchResult {
   theme_name: string | null
 }
 
+// Row 64: found by what they are called (`services/name_search.py`).
+export interface ParticipantSearchResult {
+  id: number
+  identifier: string
+  display_name: string | null
+  role: string | null
+}
+
+export interface DatasetSearchResult {
+  id: number
+  name: string
+  row_count: number
+  column_count: number
+}
+
+export interface VariableSearchResult {
+  id: number
+  dataset_id: number
+  dataset_name: string
+  /** All three names: the row shows the one that matched. */
+  column_name: string | null
+  column_text: string
+  column_code: string | null
+}
+
 export interface SearchResponse {
   query: string
   segments?: SearchResults<SegmentSearchResult>
@@ -123,9 +149,13 @@ export interface SearchResponse {
   observations?: SearchResults<ObservationSearchResult>
   text?: SearchResults<TextSearchResult>
   canvases?: SearchResults<CanvasSearchResult>
+  participants?: SearchResults<ParticipantSearchResult>
+  datasets?: SearchResults<DatasetSearchResult>
+  variables?: SearchResults<VariableSearchResult>
 }
 
-export type SearchEntityType = 'segments' | 'codes' | 'conversations' | 'notes' | 'memos' | 'documents' | 'observations' | 'text' | 'canvases'
+/** Every kind of result, by its name on the wire. Derived, so a kind is added in one place. */
+export type SearchEntityType = Exclude<keyof SearchResponse, 'query'>
 
 // API functions - Search
 export const searchApi = {

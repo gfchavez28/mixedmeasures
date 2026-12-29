@@ -204,15 +204,18 @@ describe('#1206 — the other doors that can hand out a reused id', () => {
    * (it is then ACTIVE, which the removal spares), so the order is the contract.
    */
   it('each door that opens a project forgets the cache before it navigates (source order)', () => {
-    const src = stripComments(readFileSync(resolve(__dirname, 'Dashboard.tsx'), 'utf-8'))
-    const opens = [...src.matchAll(/navigate\(`\/projects\/\$\{[a-z_.]+\}\/overview`\)/g)]
-    // #1771 added the third: *Open the example project*, an import of its own.
-    expect(opens.length, 'the import, create and example doors').toBe(3)
-    for (const open of opens) {
-      const before = src.slice(0, open.index)
-      const doorStart = Math.max(before.lastIndexOf('importProject('), before.lastIndexOf('mutationFn: projectsApi.create'))
-      expect(doorStart, 'found the door the navigate belongs to').toBeGreaterThan(0)
-      expect(before.slice(doorStart)).toContain('forgetCachedProjectPages(queryClient)')
+    // #1771's *Open the example project* is an import of its own, in the hook that the Help panel
+    // shares since #1868 (a).
+    for (const [file, doors] of [['Dashboard.tsx', 2], ['../hooks/useOpenExampleProject.ts', 1]] as const) {
+      const src = stripComments(readFileSync(resolve(__dirname, file), 'utf-8'))
+      const opens = [...src.matchAll(/navigate\(`\/projects\/\$\{[a-z_.]+\}\/overview`\)/g)]
+      expect(opens.length, `the doors in ${file}`).toBe(doors)
+      for (const open of opens) {
+        const before = src.slice(0, open.index)
+        const doorStart = Math.max(before.lastIndexOf('importProject('), before.lastIndexOf('mutationFn: projectsApi.create'))
+        expect(doorStart, 'found the door the navigate belongs to').toBeGreaterThan(0)
+        expect(before.slice(doorStart)).toContain('forgetCachedProjectPages(queryClient)')
+      }
     }
   })
 

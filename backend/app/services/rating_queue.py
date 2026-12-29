@@ -1,12 +1,28 @@
-"""The rating sweep's work queue — what THIS coder applied and has not rated
-(#35 variant B, queue row 45 (ii)).
+"""The Ratings page's lists — what THIS coder applied on a rating scale, rated or not
+(#35 variant B, queue row 45 (ii); the three views, #1949).
 
 Variant A rates at the moment of applying. Variant B is the second pass: the
-same `MagnitudeStrip` on its own surface, over a queue of applications that
-carry a declared scale and no rating yet. The two share one control and one
-instrument renderer, which is why A was built standalone from day one.
+same `MagnitudeStrip` on its own surface, over this coder's applications that
+carry a declared scale. The two share one control and one instrument renderer,
+which is why A was built standalone from day one.
 
-## What is IN the queue, and every clause is a refusal the server would issue
+Three VIEWS of one population: *unrated* (the walk — worked down, never paged),
+*rated*, and *all* (lists, a page at a time).
+
+## 🔴 One query decides unrated or rated (#2112, D431)
+
+`_segment_entries` and `_value_entries` fold every application into its ENTRY and
+say how many of the entry's members hold a rating (`n_rated`). The counts, the
+walk and both lists read those two and nothing else, through `_view_clause`. An
+entry is RATED WHEN ANY OF ITS MEMBERS HOLDS A RATING, as scores and agreement
+read a group (`segment_groups.merge_unit_rating`), so every entry is in exactly
+one of the two and they add up to *all*.
+
+⚠️ **Never filter on `magnitude` before the fold.** That was #2112: a rated member
+left the query first, so a half-rated group was offered as unrated, showing the
+unrated member alone, and rating it wrote over the rating already there.
+
+## What is IN the population, and every clause is a refusal the server would issue
 
 Five filters, mirroring `lib/rating-targets.ts::ratableCodes` (three of them)
 plus the two scoping chokepoints every application aggregate owes:
@@ -14,7 +30,7 @@ plus the two scoping chokepoints every application aggregate owes:
 1. 🔴 **This coder's OWN applications.** `set_code_magnitude` filters
    `user_id == user.id` because a rating is one coder's judgement and
    overwriting a colleague's would fabricate agreement. **This also settles the
-   blind question** (developer, 2026-09-12): the sweep is own-only and shows no
+   blind question** (developer, 2026-09-12): the page is own-only and shows no
    colleague's rating, because seeing one before giving yours destroys the
    independence a reliability coefficient needs — the rule already recorded for
    negotiated agreement, reached from the rating side.
@@ -32,30 +48,40 @@ plus the two scoping chokepoints every application aggregate owes:
    (`non_consensus_filter`), never hand-rolled. A merged-away original is
    UI-unreachable (#500) and a consensus row's median is derived, not given.
 
+A rating whose code fails 2 or 3 is still stored. It is COUNTED by code
+(`not_ratable`, D433) and not listed: a number without its scale cannot be read.
+
 ## 🔴 The grain is the RATING ACT, not the application row
 
 `routers/coding.py::_fan_out_rating` writes a rating across every visible
 sibling of a segment GROUP for that coder and code, because a group is coded as
 one unit and therefore rated as one. Grouped siblings hold their own
-`CodeApplication` rows, so a per-application queue would list one judgement
-several times, show the siblings as unrated after they had been rated, and drop
-its remaining count by more than one per act. **Buckets are keyed
-`(code_id, group_id)` for a grouped segment and `(code_id, segment_id)` for a
-lone one**, collapsed in SQL so the COUNT is right at any size. `n_targets`
-rides each entry so the surface can say what one rating will cover.
+`CodeApplication` rows, so a per-application list would show one judgement
+several times and drop its remaining count by more than one per act. **Entries
+are keyed `(code_id, group_id)` for a grouped segment and `(code_id,
+segment_id)` for a lone one**, collapsed in SQL so the COUNT is right at any
+size. `n_targets` is how many segments the rating reaches: every visible member
+THIS coder holds the code on, rated or not.
 
 ⚠️ **The two bucket keys are separate GROUP BY columns, never one concatenated
 key.** `group_id` and `segment_id` are different id spaces; a `COALESCE` over
 them silently merges group 7 with segment 7.
 
-## 🔴 There is no OFFSET, and that is a correctness decision
+**A group is SHOWN whole:** the words of all its visible segments, in transcript
+order, whether or not this coder's code reached each one, and the search looks
+through the same words. It is NAMED by the lowest segment of the whole group, so
+its identity does not move when one of its members is rated. Any member works as
+the commit's address (#1334 unit 3, D36).
 
-Entries LEAVE this list as they are rated. Offset paging over a shrinking list
-skips items — the coder would rate page one, ask for page two, and never be
-shown the entries that shifted up. So the queue always returns its FIRST
-`limit` entries plus a `total` at the collapsed grain; working the queue down
-and refetching is what advances it. `total` is what a progress indicator reads,
-and `truncated` says the list is a window rather than the whole of it.
+## 🔴 There is no OFFSET, and *unrated* has no next page at all
+
+Entries LEAVE *unrated* as they are rated, so an offset skips the ones that
+shifted up: the walk returns its FIRST `limit` entries plus a `total`, and working
+it down and asking again is what advances it.
+
+*Rated* and *all* are lists, and the next page starts FROM THE LAST ENTRY SEEN
+(`after`, a place in the stated order that the previous answer handed out as
+`next_after`), so an entry rated, cleared or added meanwhile shifts nothing.
 
 ⚠️ **Two arms, concatenated in a stated order** — segments (transcripts,
 documents, clips) then dataset cells — because they commit through DIFFERENT
@@ -72,26 +98,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import case, func
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, literal, or_, true, tuple_
+from sqlalchemy.orm import Session, aliased
 
 from ..models.code import Code
 from ..models.code_application import CodeApplication
-from ..models.dataset import Dataset, DatasetColumn, DatasetRow, DatasetValue
+from ..models.dataset import DatasetRow, DatasetValue
 from ..models.segment import Segment
 from ..routers.helpers import visible_segment_filter
 from .coding_layers import non_consensus_filter
-from .magnitude import read_scale
+from .magnitude import has_scale, read_scale
+from .segment_groups import GROUP_RATING_CONFLICT, merge_unit_rating
 from .source_labels import label_sources
+from .text_search import text_contains
 
-#: How many entries one request returns. A work queue is worked down, not paged
-#: through, so this bounds the payload rather than addressing into it.
+#: How many entries one request returns. It bounds the payload; `after` is what
+#: addresses into the two lists.
 DEFAULT_QUEUE_LIMIT = 50
 MAX_QUEUE_LIMIT = 200
 
-#: How much of a passage rides an entry. The strip needs enough to judge the
-#: code against; the whole transcript is the workbench's job.
-TEXT_PREVIEW_CHARS = 400
+VIEW_UNRATED = "unrated"
+VIEW_RATED = "rated"
+VIEW_ALL = "all"
+RATING_VIEWS = (VIEW_UNRATED, VIEW_RATED, VIEW_ALL)
+#: Built from the tuple, never restated at the route (`LAYER_SCOPE_PATTERN`'s rule).
+RATING_VIEW_PATTERN = f"^({'|'.join(RATING_VIEWS)})$"
 
 _SOURCE_TAG_FOR_TYPE = {
     "conversation": "conv", "document": "doc",
@@ -130,9 +161,13 @@ _SEGMENT_SOURCE_ID = func.coalesce(
 )
 
 
+class RatingQueueError(ValueError):
+    """A request this module refuses; the message is written for the reader."""
+
+
 @dataclass(frozen=True)
 class RatingQueueEntry:
-    """One rating act waiting to be made."""
+    """One rating act: waiting to be made, or made."""
 
     code_id: int
     code_name: str
@@ -141,19 +176,35 @@ class RatingQueueEntry:
     #: "segment" | "dataset_value" — which endpoint commits it.
     target_kind: str
     #: The commit target. For a grouped segment, ANY member works: the fan-out
-    #: writes the rating across the whole group, so the representative is the
-    #: lowest id purely for determinism.
+    #: writes the rating across the whole group. The LOWEST segment of the whole
+    #: group, so the entry keeps its identity when a member is rated.
     segment_id: int | None
     dataset_value_id: int | None
     source_type: str
     source_id: int
     source_label: str
+    #: A group's is every visible segment's words, one per line, in order.
+    #: 🔴 ALL of them (#2116): a coder judges what they are shown, and nothing on
+    #: the page could say that the server had cut it. The page cuts, where the cut
+    #: shows.
     text: str
     start_time: float | None
     end_time: float | None
     record_identifier: str | None
-    #: How many segments this ONE rating will cover (>1 only for a group).
+    #: How many segments this ONE rating reaches (>1 only for a group).
     n_targets: int
+    #: Whether any member holds a rating. ⚠️ Read this, never `rating is None`:
+    #: a group holding two different numbers is rated and has no ONE rating.
+    rated: bool
+    #: The coder's one rating of the entry; None when unrated OR when two differ.
+    rating: float | None
+    #: D432, the first second look: the different numbers of the coder's a group
+    #: holds, ascending. Empty unless there are two or more.
+    group_ratings: tuple[float, ...]
+    #: D432, the second: what a merged copy of the coder's own coding said
+    #: (`CodeApplication.magnitude_conflict`), ascending. An unrated entry can
+    #: carry one too.
+    other_copy_ratings: tuple[float, ...]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -172,43 +223,80 @@ class RatingQueueEntry:
             "end_time": self.end_time,
             "record_identifier": self.record_identifier,
             "n_targets": self.n_targets,
+            "rated": self.rated,
+            "rating": self.rating,
+            "group_ratings": list(self.group_ratings),
+            "other_copy_ratings": list(self.other_copy_ratings),
         }
 
 
 @dataclass(frozen=True)
 class RatingQueueCodeCount:
-    """One code's outstanding count, NAMED.
+    """One code's counts, NAMED.
 
     🔴 **The name rides the count and is not looked up from `entries`.** The
-    counts span the whole queue while `entries` is one batch, so a code with
+    counts span every code while `entries` is one batch, so a code with
     nothing in the current window has no entry to take a name from — a client
-    deriving names that way labels those chips with a bare id, and does so
-    exactly when the queue is long enough for the filter to matter.
+    deriving names that way labels those codes with a bare id, and does so
+    exactly when the list is long enough for the filter to matter.
     """
 
     code_id: int
     code_name: str
+    #: Entries waiting for a rating.
     outstanding: int
+    #: Entries that hold one.
+    rated: int
+
+
+@dataclass(frozen=True)
+class RatingQueueViewCounts:
+    """How many entries each view holds."""
+
+    unrated: int = 0
+    rated: int = 0
+    all: int = 0
+
+
+@dataclass(frozen=True)
+class NotRatableCodeCount:
+    """D433 — ratings that are stored and cannot be read or changed now, by code."""
+
+    code_id: int
+    code_name: str
+    #: Rating acts, at the entry grain (a group counts once).
+    ratings: int
+    is_active: bool
+    has_scale: bool
 
 
 @dataclass(frozen=True)
 class RatingQueue:
     entries: tuple[RatingQueueEntry, ...] = ()
-    #: Rating acts outstanding at the collapsed grain, across BOTH arms.
+    #: What `entries` is a window onto: this view, code, search and second look.
     total: int = 0
-    #: True when `entries` is a window onto a longer queue.
+    #: True when more entries follow the ones returned.
     truncated: bool = False
-    #: Per-code coverage — the number a researcher needs, because thin ratings
-    #: on ONE code are what make its agreement figure misleading and a single
-    #: global percentage hides that. Ordered most-outstanding first.
+    #: Where the next page of a LIST starts; always None for *unrated*.
+    next_after: str | None = None
+    #: Every code this coder has used that can be rated, one with nothing
+    #: waiting included, most-outstanding first.
     #:
-    #: 🔴 **Spans the WHOLE queue even when `code_id` narrows `entries` and
-    #: `total` (#979).** It is the picker: narrowed to its own selection it
-    #: offers no other code to switch to, and once the selected code is worked
-    #: to zero it empties and takes the way out with it. It is also the only
-    #: unfiltered quantity on the payload, so **`sum(outstanding)` is the
-    #: all-codes total** — which is why no separate field carries it.
+    #: 🔴 **Spans every code even when `code_id` narrows `entries` and `total`
+    #: (#979).** It is the picker: narrowed to its own selection it offers no
+    #: other code to switch to. So **`sum(outstanding)` is the all-codes total**.
+    #: ⚠️ The numbers follow the SEARCH; which codes are listed does not, or the
+    #: menu would lose its codes as a word is typed.
     per_code: tuple[RatingQueueCodeCount, ...] = ()
+    #: Each view's size under this code and search, whatever `view` is.
+    counts: RatingQueueViewCounts = RatingQueueViewCounts()
+    #: Of those, the entries that need a second look (D432).
+    second_looks: RatingQueueViewCounts = RatingQueueViewCounts()
+    #: D433. Every such code of the coder's, whatever the code or the search.
+    not_ratable: tuple[NotRatableCodeCount, ...] = ()
+
+
+# ───────────────────────── the one query, in its two arms ──────────────────────
 
 
 def _scaled_code_clauses():
@@ -225,22 +313,63 @@ def _scaled_code_clauses():
     )
 
 
-def _unrated_clauses(user_id: int):
-    """Filters 1 and 5, minus the segment-only visibility clause."""
+def _unratable_code_clauses():
+    """The other side of filters 2 and 3, for D433's count; 4 stands."""
+    return (
+        or_(
+            Code.magnitude_min.is_(None),
+            Code.magnitude_max.is_(None),
+            Code.is_active == False,  # noqa: E712
+        ),
+        Code.is_universal == False,  # noqa: E712
+    )
+
+
+def _own_clauses(user_id: int):
+    """Filters 1 and 5, minus the segment-only visibility clause.
+
+    ⚠️ No clause on `magnitude` belongs here (#2112, the module docstring).
+    """
     return (
         CodeApplication.user_id == user_id,
-        CodeApplication.magnitude.is_(None),
         non_consensus_filter(),
     )
 
 
-def _segment_buckets(db: Session, project_id: int, user_id: int, code_id: int | None):
-    """The grouped-by-rating-act query for the three segment parents.
+def _segment_hit(db: Session, search: str | None):
+    """Whether the words of a member's UNIT hold the search; None = no search.
+
+    A group's words are all its visible segments' — one this coder did not code
+    included — so a grouped member that does not hold the term asks its siblings.
+    ⚠️ `coalesce(…)` is `visible_segment_filter(from_parent=True)`'s form on the
+    alias: written as two `IS NULL`s, SQLite may seek `ix_segments_split_into_id`,
+    every visible segment on the install, once per member (#1463).
+    """
+    own = text_contains(db, Segment.text, search or "")
+    if own is None:
+        return None
+    sibling = aliased(Segment)
+    return or_(own, and_(
+        Segment.group_id.isnot(None),
+        exists().where(
+            sibling.group_id == Segment.group_id,
+            func.coalesce(sibling.merged_into_id, sibling.split_into_id).is_(None),
+            text_contains(db, sibling.text, search or ""),
+        ),
+    ))
+
+
+def _segment_entries(
+    db: Session, project_id: int, user_id: int, code_clauses, *,
+    code_id: int | None = None, search: str | None = None,
+):
+    """One row per rating act over the three segment parents, as a subquery.
 
     ⚠️ `group_id` and the ungrouped `segment_id` are SEPARATE grouping columns
     (see the module docstring) — exactly one is non-null per bucket.
     """
     solo_id = case((Segment.group_id.is_(None), Segment.id), else_=None)
+    hit = _segment_hit(db, search)
     query = (
         db.query(
             CodeApplication.code_id.label("code_id"),
@@ -255,16 +384,22 @@ def _segment_buckets(db: Session, project_id: int, user_id: int, code_id: int | 
             # conversation-scoped, so neither column can vary inside a bucket.
             _SEGMENT_SOURCE_RANK.label("source_rank"),
             _SEGMENT_SOURCE_ID.label("source_id"),
+            func.min(Segment.sequence_order).label("position"),
+            # The lowest CODED member: the order's tie-break, never the name.
             func.min(Segment.id).label("segment_id"),
             func.count(func.distinct(Segment.id)).label("n_targets"),
-            func.min(Segment.sequence_order).label("sequence_order"),
+            func.count(CodeApplication.magnitude).label("n_rated"),
+            func.min(CodeApplication.magnitude).label("lowest"),
+            func.max(CodeApplication.magnitude).label("highest"),
+            func.count(CodeApplication.magnitude_conflict).label("n_conflicts"),
+            (literal(1) if hit is None else func.max(case((hit, 1), else_=0))).label("hit"),
         )
         .join(Segment, CodeApplication.segment_id == Segment.id)
         .join(Code, CodeApplication.code_id == Code.id)
         .filter(
             Code.project_id == project_id,
-            *_unrated_clauses(user_id),
-            *_scaled_code_clauses(),
+            *_own_clauses(user_id),
+            *code_clauses,
             *visible_segment_filter(),
         )
         .group_by(
@@ -274,69 +409,202 @@ def _segment_buckets(db: Session, project_id: int, user_id: int, code_id: int | 
     )
     if code_id is not None:
         query = query.filter(CodeApplication.code_id == code_id)
-    return query
+    return query.subquery()
 
 
-def _value_buckets(db: Session, project_id: int, user_id: int, code_id: int | None):
-    """The dataset-cell arm. No groups exist here — nothing merges a cell."""
-    query = (
-        db.query(
-            CodeApplication.code_id.label("code_id"),
-            CodeApplication.dataset_value_id.label("dataset_value_id"),
-            DatasetValue.column_id.label("column_id"),
-            DatasetValue.row_id.label("row_id"),
-        )
-        .join(DatasetValue, CodeApplication.dataset_value_id == DatasetValue.id)
-        .join(DatasetColumn, DatasetValue.column_id == DatasetColumn.id)
-        .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
-        .join(Code, CodeApplication.code_id == Code.id)
-        .filter(
-            Dataset.project_id == project_id,
-            *_unrated_clauses(user_id),
-            *_scaled_code_clauses(),
-        )
+def _value_entries(
+    db: Session, project_id: int, user_id: int, code_clauses, *,
+    code_id: int | None = None, search: str | None = None, placed: bool = False,
+):
+    """The dataset-cell arm, in the segment arm's terms. No groups exist here —
+    nothing merges a cell — so an application IS its entry.
+
+    🔴 Scoped through the CODE, as the segment arm is, never through the dataset:
+    from the dataset SQLite walks every answer in the project and every coder's
+    codings of it. ⚠️ The cell is joined only for its words (a search) or its
+    place in the order (`placed`, which the page passes): a count that joined it
+    read 600,000 cells to use none of them.
+    """
+    hit = text_contains(db, DatasetValue.value_text, search or "")
+    columns = [
+        CodeApplication.code_id.label("code_id"),
+        CodeApplication.dataset_value_id.label("dataset_value_id"),
+        case((CodeApplication.magnitude.isnot(None), 1), else_=0).label("n_rated"),
+        CodeApplication.magnitude.label("lowest"),
+        CodeApplication.magnitude.label("highest"),
+        case((CodeApplication.magnitude_conflict.isnot(None), 1), else_=0).label("n_conflicts"),
+        (literal(1) if hit is None else case((hit, 1), else_=0)).label("hit"),
+    ]
+    if placed:
+        columns += [DatasetValue.column_id.label("column_id"), DatasetValue.row_id.label("row_id")]
+    query = db.query(*columns).join(Code, CodeApplication.code_id == Code.id).filter(
+        CodeApplication.dataset_value_id.isnot(None),
+        Code.project_id == project_id,
+        *_own_clauses(user_id),
+        *code_clauses,
     )
+    if placed or hit is not None:
+        query = query.join(DatasetValue, CodeApplication.dataset_value_id == DatasetValue.id)
     if code_id is not None:
         query = query.filter(CodeApplication.code_id == code_id)
-    return query
+    return query.subquery()
 
 
-def _count(db: Session, query) -> int:
-    """Rows a (possibly grouped) query would return, without materialising them."""
-    return db.query(func.count()).select_from(query.order_by(None).subquery()).scalar() or 0
+def _is_rated(entries):
+    """🔴 THE rule (D431): any member holds a rating."""
+    return entries.c.n_rated > 0
 
 
-def _per_code_counts(db: Session, query) -> dict[int, int]:
-    """`{code_id: buckets}` over the same grain, in one round trip."""
-    sub = query.order_by(None).subquery()
-    rows = db.query(sub.c.code_id, func.count()).group_by(sub.c.code_id).all()
-    return {code_id: n for code_id, n in rows}
+def _view_clause(entries, view: str):
+    if view == VIEW_UNRATED:
+        return ~_is_rated(entries)
+    if view == VIEW_RATED:
+        return _is_rated(entries)
+    return true()
 
 
-def _name_code_counts(db: Session, counts: dict[int, int]) -> tuple[RatingQueueCodeCount, ...]:
+def _second_look_clause(entries):
+    """D432 — two different numbers of the coder's in one group, or a merged
+    copy's other number. `lowest != highest` is `merge_unit_rating`'s conflict
+    as SQL: both skip an unrated member, and both call equal numbers one."""
+    return or_(entries.c.lowest != entries.c.highest, entries.c.n_conflicts > 0)
+
+
+# ───────────────────────── the counts ──────────────────────────────────────────
+
+
+@dataclass
+class _Tally:
+    """One code's counts over both arms."""
+
+    unrated: int = 0
+    rated: int = 0
+    unrated_second: int = 0
+    rated_second: int = 0
+
+    def add(self, unrated, rated, unrated_second, rated_second) -> None:
+        self.unrated += unrated
+        self.rated += rated
+        self.unrated_second += unrated_second
+        self.rated_second += rated_second
+
+
+def _tally_codes(db: Session, arms) -> dict[int, _Tally]:
+    """`{code_id: counts}` over every arm, one round trip per arm.
+
+    A code whose entries all miss the search keeps its key, at zero.
+    """
+    out: dict[int, _Tally] = {}
+    for entries in arms:
+        found = entries.c.hit == 1
+        second = and_(found, _second_look_clause(entries))
+        rows = db.query(
+            entries.c.code_id,
+            *[
+                func.sum(case((clause, 1), else_=0))
+                for clause in (
+                    and_(found, ~_is_rated(entries)), and_(found, _is_rated(entries)),
+                    and_(second, ~_is_rated(entries)), and_(second, _is_rated(entries)),
+                )
+            ],
+        ).group_by(entries.c.code_id).all()
+        for cid, *numbers in rows:
+            out.setdefault(cid, _Tally()).add(*numbers)
+    return out
+
+
+def _codes_by_id(db: Session, code_ids) -> dict[int, Code]:
+    """⚠️ Bounded by the CODEBOOK, never by rows — the `.in_()` bind ceiling #842
+    documents applies to row-scaled lists, and a project's codes are not one."""
+    if not code_ids:
+        return {}
+    return {c.id: c for c in db.query(Code).filter(Code.id.in_(list(code_ids))).all()}
+
+
+def _name_code_counts(db: Session, tallies: dict[int, _Tally]) -> tuple[RatingQueueCodeCount, ...]:
     """Attach each code's name, most-outstanding first.
 
-    ⚠️ Bounded by the CODEBOOK (one `IN` over the codes that have outstanding
-    work), never by rows — the `.in_()` bind ceiling #842 documents applies to
-    row-scaled lists, and a project's scaled codes are a handful.
-
-    ⚠️ Ties break on NAME so the chip order is stable between two requests that
+    ⚠️ Ties break on NAME so the order is stable between two requests that
     return the same numbers; dict order would otherwise leak query order into
     the interface.
     """
-    if not counts:
-        return ()
-    names = dict(
-        db.query(Code.id, Code.name).filter(Code.id.in_(list(counts))).all()
-    )
+    codes = _codes_by_id(db, tallies)
     out = [
         RatingQueueCodeCount(
-            code_id=cid, code_name=names.get(cid, ""), outstanding=n,
+            code_id=cid, code_name=codes[cid].name, outstanding=t.unrated, rated=t.rated,
         )
-        for cid, n in counts.items()
+        for cid, t in tallies.items()
     ]
     out.sort(key=lambda c: (-c.outstanding, c.code_name, c.code_id))
     return tuple(out)
+
+
+def _count_not_ratable(db: Session, project_id: int, user_id: int) -> tuple[NotRatableCodeCount, ...]:
+    """D433 — how many ratings sit on a code that is inactive or has no scale.
+
+    ⚠️ The clause on `magnitude` is safe HERE and only here: this counts entries
+    holding at least one rating, and dropping a group's unrated members changes
+    no such count. It spares a project with no such rating from reading every
+    coding of every code without a scale.
+    """
+    clauses = (*_unratable_code_clauses(), CodeApplication.magnitude.isnot(None))
+    counts: dict[int, int] = {}
+    for arm in (_segment_entries, _value_entries):
+        entries = arm(db, project_id, user_id, clauses)
+        for cid, n in db.query(entries.c.code_id, func.count()).group_by(entries.c.code_id).all():
+            counts[cid] = counts.get(cid, 0) + n
+    codes = _codes_by_id(db, counts)
+    out = [
+        NotRatableCodeCount(
+            code_id=cid, code_name=codes[cid].name, ratings=n,
+            is_active=codes[cid].is_active, has_scale=has_scale(codes[cid]),
+        )
+        for cid, n in counts.items()
+    ]
+    out.sort(key=lambda c: (c.code_name, c.code_id))
+    return tuple(out)
+
+
+# ───────────────────────── the order, and a place in it ────────────────────────
+
+_SEGMENT_ARM = "s"
+_VALUE_ARM = "v"
+
+#: Arm → the columns it is ordered by. A segment: by source, then position; the
+#: two ids after it make the order TOTAL, which is what lets a page start after an
+#: entry without skipping its equal. A cell's is total as it stands: a record has
+#: one cell per variable.
+_ORDER_FIELDS = {
+    _SEGMENT_ARM: ("source_rank", "source_id", "position", "segment_id", "code_id"),
+    _VALUE_ARM: ("column_id", "row_id", "code_id"),
+}
+
+
+def _place(arm: str, row) -> str:
+    """A row's place in the order, as the token the next request sends back.
+
+    The PLACE and not the entry's id: an entry that has since been cleared,
+    regrouped or deleted still says where the list had got to.
+    """
+    return ".".join([arm, *(str(getattr(row, f)) for f in _ORDER_FIELDS[arm])])
+
+
+def _parse_place(token: str) -> tuple[str, tuple[int, ...]]:
+    arm, *rest = token.split(".")
+    fields = _ORDER_FIELDS.get(arm)
+    if fields is None or len(rest) != len(fields) or not all(r.isdecimal() for r in rest):
+        raise RatingQueueError("That is not a place in the list. Open the list again.")
+    return arm, tuple(int(r) for r in rest)
+
+
+def _page(db: Session, entries, arm: str, *, view: str, second_look: bool, after, limit: int):
+    order = [entries.c[f] for f in _ORDER_FIELDS[arm]]
+    query = db.query(entries).filter(entries.c.hit == 1, _view_clause(entries, view))
+    if second_look:
+        query = query.filter(_second_look_clause(entries))
+    if after is not None:
+        query = query.filter(tuple_(*order) > tuple_(*after))
+    return query.order_by(*order).limit(limit).all()
 
 
 def build_rating_queue(
@@ -346,100 +614,167 @@ def build_rating_queue(
     *,
     code_id: int | None = None,
     limit: int = DEFAULT_QUEUE_LIMIT,
+    view: str = VIEW_UNRATED,
+    search: str | None = None,
+    second_look: bool = False,
+    after: str | None = None,
 ) -> RatingQueue:
-    """This coder's outstanding rating acts, first `limit` of them.
+    """One view of this coder's rating acts, `limit` of them.
 
-    See the module docstring for the five filters, the group collapse and why
-    there is deliberately no offset.
+    See the module docstring for the five filters, the group collapse, what
+    makes an entry rated, and why there is no offset.
     """
+    if view not in RATING_VIEWS:
+        raise RatingQueueError(f"Unknown view: {view}")
+    if after is not None and view == VIEW_UNRATED:
+        raise RatingQueueError("The unrated view has no next page. Ask for it again instead.")
+    place = _parse_place(after) if after is not None else None
     limit = max(1, min(limit, MAX_QUEUE_LIMIT))
 
-    seg_q = _segment_buckets(db, project_id, user_id, code_id)
-    val_q = _value_buckets(db, project_id, user_id, code_id)
-
-    seg_total = _count(db, seg_q)
-    val_total = _count(db, val_q)
-    total = seg_total + val_total
-
-    # 🔴 `per_code` spans the WHOLE queue, never the filter — it IS the picker,
-    # and a picker narrowed to its own selection cannot be used to leave one
-    # (#979). It is also what this module promises: the counts exist so a
-    # researcher can see which code's coverage is thin, which is a statement
-    # about the queue rather than about the current selection.
-    # ⚠️ The unfiltered queries are built ONLY when a filter is active; with no
-    # filter they are the same two queries, so the common path costs nothing.
-    if code_id is None:
-        counts_seg_q, counts_val_q = seg_q, val_q
-    else:
-        counts_seg_q = _segment_buckets(db, project_id, user_id, None)
-        counts_val_q = _value_buckets(db, project_id, user_id, None)
-
-    counts = _per_code_counts(db, counts_seg_q)
-    for cid, n in _per_code_counts(db, counts_val_q).items():
-        counts[cid] = counts.get(cid, 0) + n
-    per_code = _name_code_counts(db, counts)
+    # 🔴 Counted over EVERY code, whatever `code_id` says — `per_code` IS the
+    # picker, and a picker narrowed to its own selection cannot be used to leave
+    # one (#979). The selected code's numbers are one row of the same answer.
+    tallies = _tally_codes(db, [
+        arm(db, project_id, user_id, _scaled_code_clauses(), search=search)
+        for arm in (_segment_entries, _value_entries)
+    ])
+    scope = _Tally()
+    for cid, t in tallies.items():
+        if code_id is None or cid == code_id:
+            scope.add(t.unrated, t.rated, t.unrated_second, t.rated_second)
+    counts = RatingQueueViewCounts(scope.unrated, scope.rated, scope.unrated + scope.rated)
+    second_looks = RatingQueueViewCounts(
+        scope.unrated_second, scope.rated_second, scope.unrated_second + scope.rated_second,
+    )
+    total = getattr(second_looks if second_look else counts, view)
 
     # Segments first, then cells — a stated order, not an accident of query
     # sequence. The two arms commit through different endpoints and read as
-    # different material.
-    seg_rows = (
-        seg_q.order_by(
-            _SEGMENT_SOURCE_RANK,
-            _SEGMENT_SOURCE_ID,
-            func.min(Segment.sequence_order),
-            CodeApplication.code_id,
-        )
-        .limit(limit)
-        .all()
-    )
-    val_rows = []
-    if len(seg_rows) < limit:
-        val_rows = (
-            val_q.order_by(
-                DatasetValue.column_id,
-                DatasetValue.row_id,
-                CodeApplication.code_id,
+    # different material. One row past the page says whether another follows.
+    seg_rows, val_rows = [], []
+    wanted = limit + 1
+    if total:
+        narrowed = {"code_id": code_id, "search": search}
+        page = {"view": view, "second_look": second_look}
+        if place is None or place[0] == _SEGMENT_ARM:
+            entries = _segment_entries(db, project_id, user_id, _scaled_code_clauses(), **narrowed)
+            seg_rows = _page(
+                db, entries, _SEGMENT_ARM, **page,
+                after=place[1] if place else None, limit=wanted,
             )
-            .limit(limit - len(seg_rows))
-            .all()
+        if len(seg_rows) < wanted:
+            entries = _value_entries(
+                db, project_id, user_id, _scaled_code_clauses(), **narrowed, placed=True,
+            )
+            val_rows = _page(
+                db, entries, _VALUE_ARM, **page,
+                after=place[1] if place and place[0] == _VALUE_ARM else None,
+                limit=wanted - len(seg_rows),
+            )
+
+    truncated = len(seg_rows) + len(val_rows) > limit
+    if truncated:
+        # The extra row is the last of whichever arm the page ends in.
+        (val_rows or seg_rows).pop()
+    next_after = None
+    if truncated and view != VIEW_UNRATED:
+        next_after = (
+            _place(_VALUE_ARM, val_rows[-1]) if val_rows else _place(_SEGMENT_ARM, seg_rows[-1])
         )
 
-    entries = _hydrate(db, project_id, seg_rows, val_rows)
     return RatingQueue(
-        entries=entries,
+        entries=_hydrate(db, user_id, seg_rows, val_rows),
         total=total,
-        truncated=total > len(entries),
-        per_code=per_code,
+        truncated=truncated,
+        next_after=next_after,
+        per_code=_name_code_counts(db, tallies),
+        counts=counts,
+        second_looks=second_looks,
+        not_ratable=_count_not_ratable(db, project_id, user_id),
     )
 
 
-def _hydrate(db: Session, project_id: int, seg_rows, val_rows) -> tuple[RatingQueueEntry, ...]:
-    """Attach code, text and source label to the page's buckets.
+# ───────────────────────── one page's words, names and ratings ─────────────────
 
-    Batched per page: one code query, one segment-text query, one value query
-    and at most four label queries, whatever the page holds.
+
+def _bucket(row) -> tuple[str, int]:
+    return ("group", row.group_id) if row.group_id is not None else ("segment", row.solo_id)
+
+
+def _segments_of(db: Session, rows) -> dict[tuple[str, int], list]:
+    """Each bucket's VISIBLE segments in transcript order.
+
+    A group's are ALL of them, one this coder did not code included: a group is
+    one passage and is shown as one. ⚠️ `from_parent=True` for the reason
+    `_segment_hit` gives.
+    """
+    out: dict[tuple[str, int], list] = {}
+    buckets = {_bucket(r) for r in rows}
+    for kind, column in (("group", Segment.group_id), ("segment", Segment.id)):
+        ids = [i for k, i in buckets if k == kind]
+        if not ids:
+            continue
+        for key, *segment in db.query(
+            column, Segment.id, Segment.text, Segment.start_time, Segment.end_time,
+        ).filter(
+            column.in_(ids), *visible_segment_filter(from_parent=True),
+        ).order_by(Segment.sequence_order, Segment.id).all():
+            out.setdefault((kind, key), []).append(segment)
+    return out
+
+
+def _own_ratings(db: Session, user_id: int, target, target_ids, code_ids) -> dict[tuple[int, int], tuple]:
+    """`{(target, code): (rating, the merged copy's rating)}`, this coder's only."""
+    if not target_ids:
+        return {}
+    return {
+        (tid, cid): (rating, conflict)
+        for tid, cid, rating, conflict in db.query(
+            target, CodeApplication.code_id,
+            CodeApplication.magnitude, CodeApplication.magnitude_conflict,
+        ).filter(
+            target.in_(target_ids), CodeApplication.code_id.in_(code_ids),
+            *_own_clauses(user_id),
+        ).all()
+    }
+
+
+def _rating_facts(held) -> dict[str, Any]:
+    """What an entry says about its rating, from its members' `(rating, conflict)`."""
+    unit = None
+    for rating, _conflict in held:
+        unit = merge_unit_rating(unit, rating)
+    differ = unit is GROUP_RATING_CONFLICT
+    return {
+        "rating": None if differ else unit,
+        "group_ratings": tuple(sorted({r for r, _c in held if r is not None})) if differ else (),
+        "other_copy_ratings": tuple(sorted({c for _r, c in held if c is not None})),
+    }
+
+
+def _hydrate(db: Session, user_id: int, seg_rows, val_rows) -> tuple[RatingQueueEntry, ...]:
+    """Attach code, words, ratings and source label to the page's buckets.
+
+    Batched per page: a bounded number of queries, whatever the page holds.
     """
     if not seg_rows and not val_rows:
         return ()
 
     code_ids = {r.code_id for r in seg_rows} | {r.code_id for r in val_rows}
-    codes = {
-        c.id: c for c in db.query(Code).filter(Code.id.in_(code_ids)).all()
-    }
+    codes = _codes_by_id(db, code_ids)
     # ⚠️ `read_scale` re-checks the stored SHAPE, so a hand-edited row cannot
     # reach the renderers as a half-declared instrument. Cached per code
     # because a page is many entries over few codes.
     scales = {cid: read_scale(c) for cid, c in codes.items()}
 
-    seg_ids = [r.segment_id for r in seg_rows]
-    seg_text: dict[int, tuple[str, float | None, float | None]] = {}
-    if seg_ids:
-        for sid, text, start, end in db.query(
-            Segment.id, Segment.text, Segment.start_time, Segment.end_time
-        ).filter(Segment.id.in_(seg_ids)).all():
-            seg_text[sid] = (text or "", start, end)
+    segments = _segments_of(db, seg_rows)
+    seg_held = _own_ratings(
+        db, user_id, CodeApplication.segment_id,
+        {sid for members in segments.values() for sid, *_ in members}, code_ids,
+    )
 
     val_ids = [r.dataset_value_id for r in val_rows]
+    val_held = _own_ratings(db, user_id, CodeApplication.dataset_value_id, val_ids, code_ids)
     val_info: dict[int, tuple[str, str | None]] = {}
     if val_ids:
         for vid, text, identifier in (
@@ -460,26 +795,28 @@ def _hydrate(db: Session, project_id: int, seg_rows, val_rows) -> tuple[RatingQu
     out: list[RatingQueueEntry] = []
     for r in seg_rows:
         tag, source_id = _segment_source_key(r)
-        text, start, end = seg_text.get(r.segment_id, ("", None, None))
         code = codes.get(r.code_id)
         if code is None or scales.get(r.code_id) is None:
             continue
+        ids, texts, starts, ends = zip(*segments[_bucket(r)])
         out.append(RatingQueueEntry(
             code_id=r.code_id,
             code_name=code.name,
             code_color=code.color,
             scale=scales[r.code_id],
             target_kind="segment",
-            segment_id=r.segment_id,
+            segment_id=min(ids),
             dataset_value_id=None,
             source_type=_TYPE_FOR_TAG[tag],
             source_id=source_id,
             source_label=labels.get((tag, source_id), ""),
-            text=text[:TEXT_PREVIEW_CHARS],
-            start_time=start,
-            end_time=end,
+            text="\n".join(t for t in texts if t),
+            start_time=min((t for t in starts if t is not None), default=None),
+            end_time=max((t for t in ends if t is not None), default=None),
             record_identifier=None,
             n_targets=r.n_targets,
+            rated=r.n_rated > 0,
+            **_rating_facts([seg_held[(i, r.code_id)] for i in ids if (i, r.code_id) in seg_held]),
         ))
     for r in val_rows:
         text, identifier = val_info.get(r.dataset_value_id, ("", None))
@@ -497,11 +834,13 @@ def _hydrate(db: Session, project_id: int, seg_rows, val_rows) -> tuple[RatingQu
             source_type="column",
             source_id=r.column_id,
             source_label=labels.get(("col", r.column_id), ""),
-            text=text[:TEXT_PREVIEW_CHARS],
+            text=text,
             start_time=None,
             end_time=None,
             record_identifier=identifier,
             n_targets=1,
+            rated=r.n_rated > 0,
+            **_rating_facts([val_held[(r.dataset_value_id, r.code_id)]]),
         ))
     return tuple(out)
 

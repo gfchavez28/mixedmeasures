@@ -32,7 +32,12 @@ MEMO_ENTITY_TYPES: tuple[str, ...] = (
     "dataset_row",
     "dataset_column",
     "canvas",
+    "participant",
 )
+
+#: A memo about a PERSON (ROADMAP row 63). Its own rules (what a withdrawal and a delete do to it,
+#: and that its words never enter the audit trail) are `services/participant_memos.py`.
+PARTICIPANT_MEMO = "participant"
 
 
 class Memo(Base):

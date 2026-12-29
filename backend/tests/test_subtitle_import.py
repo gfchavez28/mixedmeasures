@@ -55,14 +55,14 @@ It had no speakers at all.
 
 
 def test_voice_tags_extract_speakers_and_strip_markup():
-    cues = parse_subtitle_cues(VTT_VOICE_TAGS)
+    cues = parse_subtitle_cues(VTT_VOICE_TAGS).cues
     assert [c["speaker"] for c in cues] == ["Alice Rivera", "Alice Rivera", "Ben Okafor"]
     assert cues[0]["text"] == "Thanks everyone for joining."
     assert "<" not in cues[0]["text"]
 
 
 def test_zoom_name_prefix_and_cue_id_lines():
-    cues = parse_subtitle_cues(ZOOM_STYLE)
+    cues = parse_subtitle_cues(ZOOM_STYLE).cues
     # Numeric + UUID cue-identifier lines are skipped; names come from the prefix.
     assert [c["speaker"] for c in cues] == ["Alice Rivera", "Alice Rivera", "Ben Okafor"]
     assert cues[0]["text"] == "Thanks everyone for joining."
@@ -71,14 +71,14 @@ def test_zoom_name_prefix_and_cue_id_lines():
 
 
 def test_srt_defaults_to_single_speaker():
-    cues = parse_subtitle_cues(SRT_NO_SPEAKER, default_speaker="Narrator")
+    cues = parse_subtitle_cues(SRT_NO_SPEAKER, default_speaker="Narrator").cues
     assert [c["speaker"] for c in cues] == ["Narrator", "Narrator"]
     assert cues[0]["start"] == pytest.approx(1.0)
     assert cues[1]["end"] == pytest.approx(8.0)
 
 
 def test_same_speaker_cues_merge_into_turns():
-    turns = merge_same_speaker_cues(parse_subtitle_cues(VTT_VOICE_TAGS))
+    turns = merge_same_speaker_cues(parse_subtitle_cues(VTT_VOICE_TAGS).cues)
     assert len(turns) == 2, "two Alice cues collapse into one turn"
     assert turns[0]["speaker"] == "Alice Rivera"
     assert turns[0]["text"] == "Thanks everyone for joining. Let's start with the fidelity data."
@@ -87,14 +87,16 @@ def test_same_speaker_cues_merge_into_turns():
 
 
 def test_csv_bytes_flow_through_existing_preview_and_timestamp_parser():
-    blob = subtitles_to_csv_bytes(VTT_VOICE_TAGS.encode("utf-8"))
+    converted = subtitles_to_csv_bytes(VTT_VOICE_TAGS.encode("utf-8"))
+    blob = converted.csv
+    assert converted.read.warnings == []
     lines = blob.decode("utf-8").splitlines()
     assert lines[0] == "Speaker,Text,Start,End"
     # The emitted HH:MM:SS.mmm parses with the pipeline's own timestamp parser.
     first_start = lines[1].split(",")[2]
     assert parse_timestamp(first_start) == pytest.approx(1.0)
 
-    result = preview_csv(blob, "utf-8")
+    result = preview_csv(blob)
     assert result.total_rows == 2
     assert set(result.unique_speakers) == {"Alice Rivera", "Ben Okafor"}
     # Column auto-detection maps the canonical headers without user remapping.

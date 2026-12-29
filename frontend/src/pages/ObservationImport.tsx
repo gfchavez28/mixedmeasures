@@ -294,6 +294,7 @@ export default function ObservationImport() {
     try {
       const renamed = await observationsApi.update(projectId, current.id, { name: wanted })
       const next = { id: renamed.id, name: renamed.name }
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       invalidateObservationQueries()
       if (mountedRef.current) setStaged(next)
       return next

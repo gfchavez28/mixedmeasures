@@ -21,12 +21,17 @@
  * plot or a dumbbell is a picture of the groups with no statistic in it. That
  * asymmetry is deliberate — dropping the strip here would export a figure with
  * no test attached to it, which is the thing a canvas is for.
+ *
+ * ⚠️ **What the stars read is said INSIDE the figure, once (#1859):** a Word file prints
+ * the figure's picture and not its note. The analysis view says it under each box and Q–Q
+ * panel, because there each panel is exported alone; here one picture holds them all.
  */
 import DumbbellChart from '@/components/charts/DumbbellChart'
 import BoxPlotChart from '@/components/charts/BoxPlotChart'
 import QQPlotChart from '@/components/charts/QQPlotChart'
 import GroupedScalarBarChart from '@/components/charts/GroupedScalarBarChart'
 import GroupComparisonTable from '@/components/charts/GroupComparisonTable'
+import ComparisonMethodNote from '@/components/analysis/ComparisonMethodNote'
 import ComparisonTestStrip from '@/components/analysis/ComparisonTestStrip'
 import {
   shapeComparisonDumbbell,
@@ -35,6 +40,7 @@ import {
 } from '@/lib/chart-data'
 import type { ComparisonChartType } from '@/lib/comparison-chart-types'
 import type { GroupComparisonResponse } from '@/lib/api'
+import { isNotCompared } from '@/lib/untested-groups'
 
 interface ComparisonChartRouterProps {
   data: GroupComparisonResponse
@@ -43,10 +49,13 @@ interface ComparisonChartRouterProps {
   nonparametric: boolean
   postHocExpanded: boolean
   formatting: ChartFormatting
+  /** #1607 session E — the saved chart's groups left out by choice and its groupings-tried line. */
+  excluded?: readonly string[]
+  tried?: string | null
 }
 
 export default function ComparisonChartRouter({
-  data, chartType, sigLevels, nonparametric, postHocExpanded, formatting,
+  data, chartType, sigLevels, nonparametric, postHocExpanded, formatting, excluded, tried,
 }: ComparisonChartRouterProps) {
   switch (chartType) {
     case 'comparison_dumbbell':
@@ -58,7 +67,8 @@ export default function ComparisonChartRouter({
             metricType="mean"
             formatting={formatting}
           />
-          <ComparisonTestStrip rows={data.rows} sigLevels={sigLevels} />
+          <ComparisonTestStrip rows={data.rows} sigLevels={sigLevels} basis={data} />
+          <ComparisonMethodNote comparison={data} excluded={excluded} tried={tried} />
         </>
       )
 
@@ -71,8 +81,10 @@ export default function ComparisonChartRouter({
             showCI
             metricType="mean"
             formatting={formatting}
+            isAnimationActive={false}
           />
-          <ComparisonTestStrip rows={data.rows} sigLevels={sigLevels} />
+          <ComparisonTestStrip rows={data.rows} sigLevels={sigLevels} basis={data} />
+          <ComparisonMethodNote comparison={data} excluded={excluded} tried={tried} />
         </>
       )
 
@@ -85,10 +97,13 @@ export default function ComparisonChartRouter({
         <>
           {data.rows.map(row => (
             <div key={row.source_id} className="mb-4 last:mb-0">
-              <BoxPlotChart groups={row.group_stats} formatting={formatting} valueLabel={row.full_label} />
-              <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} />
+              {!isNotCompared(row) && (
+                <BoxPlotChart groups={row.group_stats} formatting={formatting} valueLabel={row.full_label} />
+              )}
+              <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} basis={data} />
             </div>
           ))}
+          <ComparisonMethodNote comparison={data} excluded={excluded} tried={tried} />
         </>
       )
 
@@ -97,10 +112,13 @@ export default function ComparisonChartRouter({
         <>
           {data.rows.map(row => (
             <div key={row.source_id} className="mb-4 last:mb-0">
-              <QQPlotChart qq={row.qq} formatting={formatting} valueLabel={row.full_label} />
-              <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} />
+              {!isNotCompared(row) && (
+                <QQPlotChart qq={row.qq} formatting={formatting} valueLabel={row.full_label} />
+              )}
+              <ComparisonTestStrip rows={[row]} sigLevels={sigLevels} basis={data} />
             </div>
           ))}
+          <ComparisonMethodNote comparison={data} excluded={excluded} tried={tried} />
         </>
       )
 
@@ -110,6 +128,9 @@ export default function ComparisonChartRouter({
           groups={data.groups}
           rows={data.rows}
           sigLevels={sigLevels}
+          basis={data}
+          excluded={excluded}
+          tried={tried}
           nonparametric={nonparametric}
           // The canvas has no expand/collapse affordance to offer, so the post-hoc
           // block follows what the researcher saved rather than a fixed default.

@@ -1,5 +1,17 @@
 import { describe, it, expect } from 'vitest'
-import { generateMaterialAutoName } from './material-auto-name'
+import { generateMaterialAutoName, type MaterialAutoNameInput } from './material-auto-name'
+import shared from './material-auto-name.cases.json'
+
+/**
+ * #2248 — the server reads these names back to change a renamed dataset's part of them
+ * (`backend/app/services/chart_names.py`). A new wording here goes into the shared list, and into what
+ * reads it, or a chart named that way keeps the old name: `test_chart_names_2248.py` holds the other half.
+ */
+describe('the names the server reads back (#2248)', () => {
+  it.each(shared.cases.map(c => [c.what, c] as const))('%s', (_what, c) => {
+    expect(generateMaterialAutoName({ rcView: undefined, ...c.input } as MaterialAutoNameInput)).toBe(c.name)
+  })
+})
 
 describe('generateMaterialAutoName (#419)', () => {
   it('descriptives: keeps the metric-type label and joins up to 3 variables', () => {
@@ -92,6 +104,25 @@ describe('generateMaterialAutoName (#419)', () => {
     })
     expect(name.length).toBe(500)
     expect(name.endsWith('…')).toBe(true)
+  })
+})
+
+describe('row 62 — a grouped chart is named for its groups', () => {
+  const chart = { activeTab: 'descriptives', metricType: 'mean', metricLabels: ['Wellbeing'] }
+
+  it('two charts of one variable by two codes have two names', () => {
+    expect(generateMaterialAutoName({ ...chart, groupByLabel: 'Trust (code)' })).toBe('Mean · Wellbeing by Trust (code)')
+    expect(generateMaterialAutoName({ ...chart, groupByLabel: 'School', groupBy2Label: 'Trust (code)' }))
+      .toBe('Mean · Wellbeing by School × Trust (code)')
+    expect(generateMaterialAutoName({ ...chart, groupByLabel: 'dataset' })).toBe('Mean · Wellbeing by dataset')
+  })
+
+  it('not where the chart draws no groups apart: a histogram, a cross-tab, none', () => {
+    const grouped = { ...chart, groupByLabel: 'School' }
+    expect(generateMaterialAutoName({ ...grouped, metricType: 'frequency_distribution', descriptiveChartType: 'histogram' }))
+      .toBe('Freq Dist · Wellbeing')
+    expect(generateMaterialAutoName({ ...grouped, descriptiveChartType: 'cross_tab' })).toBe('Cross-tab · Wellbeing')
+    expect(generateMaterialAutoName({ ...chart, groupByLabel: null, groupBy2Label: 'School' })).toBe('Mean · Wellbeing')
   })
 })
 

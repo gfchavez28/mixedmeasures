@@ -56,7 +56,7 @@ from .startup_errors import emit_fatal_startup
 from .models.user import Session as SessionModel
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import JSONResponse
-from .routers import auth, projects, conversations, segments, codes, coding, notes, memos, export, search, participants, dataset, recode, equivalence, code_equivalence, code_sets, coding_import, analysis_domains, crosswalk, metrics, materials, code_analysis, statistical_tests, text_coding, text_analysis, excerpts, all_notes, correlations, comparisons, joint_display, scratchpad, data_quality, quote_board, codebook, documents, backup, project_portability, canvas, media, observations
+from .routers import auth, projects, conversations, segments, codes, code_variables, coding, coding_marks, notes, memos, export, search, participants, dataset, recode, equivalence, code_equivalence, code_sets, coding_import, analysis_domains, crosswalk, metrics, materials, code_analysis, statistical_tests, text_coding, text_analysis, excerpts, all_notes, correlations, comparisons, joint_display, scratchpad, data_quality, quote_board, codebook, documents, backup, project_portability, canvas, media, observations, audit_trail
 
 
 def cleanup_expired_sessions():
@@ -411,9 +411,8 @@ async def lifespan(app: FastAPI):
         )
         cleanup_expired_sessions()
         # The data repairs every opened database gets — here and after a restore
-        # (#1026). In a thread: the media backfill opens files, and media IO on the
-        # event loop is what stalls Electron's /health probe. Bounded: a settled
-        # install does a few queries and opens nothing.
+        # (#1026). In a thread, off the event loop. Bounded: a settled install does a
+        # few queries and opens nothing.
         from .services.data_repairs import run_data_repairs
         await asyncio.to_thread(run_data_repairs, SessionLocal)
         # #1742: the first request's reads, made here and rolled back. A database
@@ -440,10 +439,15 @@ async def lifespan(app: FastAPI):
             "Automatic backups are OFF (MM_AUTO_BACKUP_INTERVAL_HOURS=0). Backup now, "
             "Download Backup and the on-quit backup still work."
         )
+    # #2195: the lengths of recordings that have none. It opens a file for each, so the
+    # start never waits for it: 96 MB made to be slow cost 18 s, at every start.
+    from .services.media_backfill import fill_beside_the_app
+    stop_filling_lengths = await asyncio.to_thread(fill_beside_the_app, SessionLocal)
 
     yield
 
     # Shutdown: cancel loops, create final backup
+    await asyncio.to_thread(stop_filling_lengths)
     for _task in tasks:
         _task.cancel()
     for _task in tasks:
@@ -458,7 +462,7 @@ _startup_settings = get_settings()
 app = FastAPI(
     title="Mixed Measures",
     description="Mixed-methods research analysis platform",
-    version="1.9.0",
+    version="1.10.0",
     lifespan=lifespan,
     docs_url="/docs" if _startup_settings.enable_api_docs else None,
     redoc_url="/redoc" if _startup_settings.enable_api_docs else None,
@@ -702,6 +706,8 @@ app.include_router(recode.router)
 app.include_router(equivalence.router)
 app.include_router(code_equivalence.router)
 app.include_router(code_sets.router)
+app.include_router(coding_marks.router)
+app.include_router(code_variables.router)
 app.include_router(coding_import.router)
 app.include_router(analysis_domains.router)
 app.include_router(crosswalk.router)
@@ -723,6 +729,7 @@ app.include_router(codebook.router)
 app.include_router(documents.router)
 app.include_router(backup.router)
 app.include_router(project_portability.router)
+app.include_router(audit_trail.router)
 app.include_router(canvas.router, prefix="/api/projects/{project_id}/canvases", tags=["canvases"])
 app.include_router(canvas.image_router, prefix="/api/projects/{project_id}/canvas-images", tags=["canvas-images"])
 app.include_router(media.router, prefix="/api/projects/{project_id}/conversations/{conversation_id}/media", tags=["media"])

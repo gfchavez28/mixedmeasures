@@ -46,6 +46,8 @@ vi.mock('@/hooks/useQuickCompute', () => ({
 }))
 
 import AnalysisView from './AnalysisView'
+// #1607 session E: the page keeps the groupings this visit tried per signed-in person (`useGroupingsTried`).
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 
 class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
 beforeEach(() => {
@@ -55,13 +57,13 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const testResult = (test_type: string) => ({
-  test_type, statistic: 3.1, df: 2, df2: 30, p: 0.04, effect_size: 0.2,
+  test_type, statistic: 3.1, df: 2, df2: 30, p: 0.04, p_adjusted: 0.04, effect_size: 0.2,
   effect_size_type: 'eta_squared', effect_size_label: null, omega_squared: 0.15,
   omega_squared_label: null, post_hoc: null, effect_size_ci_lower: null, effect_size_ci_upper: null,
 })
 const answer = (row: { test: ReturnType<typeof testResult> | null; test_omitted_reason: string | null }) => ({
-  groups: ['A', 'B', 'C'], group_column_label: 'School', bonferroni_warning: false,
-  bonferroni_threshold: null, stale_domain_ids: [],
+  groups: ['A', 'B', 'C'], group_column_label: 'School', correction: 'holm',
+  family_size: 1, stale_domain_ids: [],
   rows: [{ label: 'Score', full_label: 'Score', source_id: 5, source_type: 'column', group_stats: [], ...row }],
 })
 const ANOVA = answer({ test: testResult('one_way_anova'), test_omitted_reason: null })

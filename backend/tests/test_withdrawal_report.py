@@ -198,6 +198,9 @@ class TestReachability:
             # #1674 D357 — beside the report too; no canvas here (the count's own tests
             # are `test_withdrawal_joint_display_1674.py`).
             "canvas_drift_stamps": 0,
+            # Row 63 (D421) — none written about them here (`test_participant_memos.py`).
+            "memos_about": 0,
+            "canvas_memo_copies": 0,
             # #1606 D234/D235 — beside the report too; one project here, and the
             # suite's own backup folder holds no update copy (their own tests are
             # `test_withdrawal_copies_elsewhere_1606.py`).

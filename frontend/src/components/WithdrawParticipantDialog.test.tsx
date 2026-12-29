@@ -30,6 +30,7 @@ const report = (over: Partial<WithdrawalReport> = {}): WithdrawalReport => ({
   canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] },
   canvas_misfit_cases: 0,  // joint display slice 2 (r3-6)
   canvas_drift_stamps: 0,  // #1674 (D357)
+  memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
   other_projects_with_identifier: { projects: [], total: 0 },
   pre_update_copies: { count: 0, folder: '/home/r/backups' },
   conversations: [{

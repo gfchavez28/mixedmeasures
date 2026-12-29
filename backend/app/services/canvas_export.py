@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
@@ -25,6 +26,21 @@ from .canvas import mention_text
 from .xml_text import xml_safe_text, xml_safe_tree
 
 logger = logging.getLogger(__name__)
+
+#: A Canvas picture's name, as the upload makes it. `ImageEmbedView.tsx` has the same pattern.
+IMAGE_NAME = re.compile(r"[a-zA-Z0-9_-]+\.[a-z]+")
+
+
+def canvas_image_path(project_id: int, image_id: object) -> Path | None:
+    """Where a Canvas picture is, or None for what is not a picture's name.
+
+    🔴 The ONE place that turns the name in a section into a path (#2194). The name is whatever the
+    section or a project file says: a full path or `../` leaves the folder, and on Windows
+    `//computer/share/x.png` makes it contact that computer when it is only looked at. So it is
+    refused before anything asks whether the file is there."""
+    if not isinstance(image_id, str) or not IMAGE_NAME.fullmatch(image_id):
+        return None
+    return get_media_dir() / str(project_id) / "canvas" / image_id
 
 
 # ── Chart tables ──────────────────────────────────────────────────────────────
@@ -53,6 +69,9 @@ class ChartTable:
     # #1899 — printed under the chart's IMAGE as well as its table (the note only under a table):
     # what a captured image no longer says, a blind Timeline's scope.
     caption: str = ""
+    # Row 62 (3c-2) — why there is no chart, the sentence the Markdown and HTML exports print in
+    # its place (nobody in a group; hidden while blind). ``headers``/``rows`` are then empty.
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -446,6 +465,8 @@ def _render_node(
             pass  # image already added
         elif table_data is not None and table_data.too_large:
             _muted_line(doc, _TOO_LARGE)
+        elif table_data is not None and table_data.message:
+            _write_note(doc, table_data.message)
         elif table_data is not None:
             _write_table(doc, table_data.headers, table_data.rows)
             _write_note(doc, table_data.note)
@@ -464,13 +485,14 @@ def _render_node(
             r.font.color.rgb = RGBColor(0x6B, 0x72, 0x80)
 
     elif ntype == "memo-embed":
-        num_id = attrs.get("numericId", "")
+        num_id = attrs.get("numericId")
         title = attrs.get("title", "")
         preview = attrs.get("preview", "")
         tag = attrs.get("materialTag")
 
         p = doc.add_paragraph()
-        label = f"Memo M-{num_id}"
+        # A memo a withdrawal removed has no number left (row 63, D421).
+        label = "Memo" if num_id is None else f"Memo M-{num_id}"
         if title:
             label += f": {title}"
         r = p.add_run(label)
@@ -520,8 +542,8 @@ def _render_node(
         tag = attrs.get("materialTag")
 
         if image_id:
-            path = get_media_dir() / str(project_id) / "canvas" / str(image_id)
-            if path.is_file():
+            path = canvas_image_path(project_id, image_id)
+            if path is not None and path.is_file():
                 try:
                     doc.add_picture(str(path), width=Inches(5))
                 except Exception:
@@ -639,6 +661,7 @@ def export_canvas_docx(
                 too_large=t.too_large,
                 note=xml_safe_text(t.note),
                 caption=xml_safe_text(t.caption),
+                message=xml_safe_text(t.message),
             )
             for mid, t in chart_tables.items()
         }

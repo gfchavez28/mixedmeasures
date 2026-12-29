@@ -3,6 +3,8 @@ import { Download, Image, CircleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { exportAsSvg, exportAsPng } from '@/lib/chart-export'
 import { mergeFormatting, type ChartFormatting } from '@/lib/chart-data'
+import { chartNText } from '@/lib/aggregate-basis'
+import { ChartGroupedBy, ChartGroupNotes } from '@/components/charts/ChartGroupLines'
 
 interface ChartExportWrapperProps {
   title?: string
@@ -11,9 +13,15 @@ interface ChartExportWrapperProps {
   supportsSvg?: boolean
   filename?: string
   chartN?: number
+  /** Where `chartN` counts a variable group's pooled answers, the records behind them. */
+  chartNRecords?: number | null
   showChartN?: boolean
   hasVaryingN?: boolean
   autoFootnote?: string
+  /** *Grouped by …* (`lib/chart-groups.ts::groupedByLine`). */
+  groupedBy?: string | null
+  /** Who is in no group, and what is not drawn (`chartGroupNotes`). */
+  groupNotes?: readonly string[]
   formatting?: Partial<ChartFormatting>
   fillHeight?: boolean
   children: React.ReactNode
@@ -26,9 +34,12 @@ export default function ChartExportWrapper({
   supportsSvg = true,
   filename = 'chart',
   chartN,
+  chartNRecords,
   showChartN,
   hasVaryingN,
   autoFootnote,
+  groupedBy,
+  groupNotes,
   fillHeight = false,
   formatting: fmtProp,
   children,
@@ -36,6 +47,7 @@ export default function ChartExportWrapper({
   const fmt = mergeFormatting(fmtProp)
   const chartRef = useRef<HTMLDivElement>(null)
   const [exportError, setExportError] = useState<string | null>(null)
+  const nText = showChartN && chartN != null ? chartNText(chartN, chartNRecords) : null
 
   const handleSvgExport = useCallback(() => {
     if (chartRef.current) exportAsSvg(chartRef.current, filename)
@@ -81,7 +93,7 @@ export default function ChartExportWrapper({
         ref={chartRef}
         role="figure"
         aria-label={
-          (title || 'Chart') + (showChartN && chartN != null ? `, N = ${chartN}` : '')
+          (title || 'Chart') + (nText != null ? `, N = ${nText}` : '')
         }
         className={`bg-mm-surface p-4${fillHeight ? ' flex-1 min-h-0' : ''}`}
       >
@@ -95,13 +107,15 @@ export default function ChartExportWrapper({
             {subtitle}
           </div>
         )}
-        {showChartN && chartN != null && (
+        {nText != null && (
           <div className="text-mm-text-secondary" style={{ fontSize: fmt.labelFontSize, fontWeight: 500 }}>
-            N = {chartN}{hasVaryingN ? ' *' : ''}
+            N = {nText}{hasVaryingN ? ' *' : ''}
           </div>
         )}
-        {(subtitle || (showChartN && chartN != null)) && <div className="mb-3" />}
+        <ChartGroupedBy line={groupedBy} fontSize={fmt.labelFontSize} />
+        {(subtitle || nText != null || groupedBy) && <div className="mb-3" />}
         {children}
+        <ChartGroupNotes notes={groupNotes} />
         {footnote && (
           <div className="mt-3 text-mm-text-muted" style={{ fontSize: 11, fontStyle: 'italic' }}>
             {footnote}

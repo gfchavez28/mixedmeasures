@@ -1,7 +1,7 @@
 import api from './client'
 import { downloadFromApi } from './download'
 import type { CodeAnalysisFilterParams } from './code-analysis'
-import type { CodedSegmentsParams, QualCsvParams } from '@/lib/qual-comparison'
+import type { CodedSegmentsParams, QualComparisonCsvParams, QualCsvParams } from '@/lib/qual-comparison'
 
 // Export options type
 export interface ExportOptions {
@@ -134,7 +134,7 @@ export const exportApi = {
     const qs = new URLSearchParams(params as Record<string, string>).toString()
     return downloadFromApi(`/projects/${projectId}/code-analysis/source-frequencies/csv${qs ? '?' + qs : ''}`, 'source-frequencies.csv')
   },
-  demographicComparisonCsv: (projectId: number, params: QualCsvParams) => {
+  demographicComparisonCsv: (projectId: number, params: QualComparisonCsvParams) => {
     const qs = new URLSearchParams(params as Record<string, string>).toString()
     return downloadFromApi(`/projects/${projectId}/code-analysis/demographic-comparison/csv${qs ? '?' + qs : ''}`, 'demographic-comparison.csv')
   },

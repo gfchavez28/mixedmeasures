@@ -52,7 +52,7 @@ async function handedTo(over: Record<string, unknown>) {
   vi.mocked(comparisonsApi.groupComparison).mockResolvedValue({
     groups: ['A', 'B'], group_column_label: 'school',
     rows: [{ label: 'Post', full_label: 'Post', source_id: 1, source_type: 'column', group_stats: [], test: null, test_omitted_reason: null }],
-    bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+    correction: 'holm', family_size: 1, unavailable_reason: null,
   } as never)
   const content = {
     column_ids: [6], domain_ids: [], compare_by: 2, rc_view: 'comparisons', rc_chart_type: 'comparison_grouped_bar',

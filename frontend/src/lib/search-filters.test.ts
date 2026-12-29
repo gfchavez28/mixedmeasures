@@ -18,13 +18,13 @@ import {
  * adding a member to the type without putting it in a cluster fails the suite.
  */
 
-// Exhaustive by construction: the `satisfies` makes TypeScript reject this
-// literal if it ever omits a union member OR contains one that isn't a
-// category, so the runtime check below cannot silently go stale.
-const EVERY_CATEGORY = [
-  'conversations', 'documents', 'observations', 'text', 'canvases',
-  'codes', 'notes', 'memos',
-] as const satisfies readonly FilterCategory[]
+// Exhaustive by construction: a `Record` over the union, so TypeScript rejects this if it omits a
+// category OR names one that is not. (A list under `satisfies readonly FilterCategory[]` stood here
+// and said the same; it rejects only the second, so a kind added to the type alone went unseen.)
+const EVERY_CATEGORY = Object.keys({
+  conversations: true, documents: true, observations: true, datasets: true, participants: true,
+  canvases: true, codes: true, notes: true, memos: true,
+} satisfies Record<FilterCategory, true>) as FilterCategory[]
 
 describe('filter taxonomy completeness (#651)', () => {
   it('renders every category in exactly one cluster', () => {
@@ -55,9 +55,9 @@ describe('filter taxonomy completeness (#651)', () => {
   })
 
   it('orders sources like the TopRail and Overview do', () => {
-    // Conversations · Datasets(=text) · Documents · Observations is the app-wide
-    // order; search keeps conversations/documents/observations adjacent so the
-    // three segment-bearing sources read together.
+    // Conversations · Datasets · Documents · Observations is the app-wide order;
+    // search keeps conversations/documents/observations adjacent so the three
+    // segment-bearing sources read together.
     expect(SOURCE_FILTERS.indexOf('documents')).toBeLessThan(SOURCE_FILTERS.indexOf('observations'))
     expect(SOURCE_FILTERS.indexOf('conversations')).toBeLessThan(SOURCE_FILTERS.indexOf('documents'))
   })

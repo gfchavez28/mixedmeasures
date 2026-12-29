@@ -119,7 +119,8 @@ export default function PostHocTable({
           <tfoot>
             <tr>
               <td colSpan={5} className="px-2 pt-1.5 text-[10px] text-mm-text-faint italic">
-                Tukey HSD post-hoc comparisons
+                {/* #1859: said because the star above these allows for the variables, not the pairs. */}
+                Tukey HSD post-hoc comparisons: p adjusted for this variable&apos;s pairs only
               </td>
             </tr>
           </tfoot>

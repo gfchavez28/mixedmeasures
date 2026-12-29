@@ -39,7 +39,7 @@ const CODES = [
 ] as unknown as Code[]
 
 const text = (id: number, value_text: string, counted_as_no_response: boolean) => ({
-  dataset_value_id: id, value_text, word_count: 1, row_identifier: `R${id}`,
+  dataset_value_id: id, dataset_row_id: id + 200, column_id: 4, value_text, word_count: 1, row_identifier: `R${id}`,
   dataset_name: 'Survey', column_name: 'Q1', applied_code_ids: [FOCUS],
   applied_code_details: [{ code_id: FOCUS, user_id: 1 }], counted_as_no_response,
 })

@@ -34,6 +34,9 @@ but please read this guide first — a little alignment up front saves everyone 
 ```
 backend/    FastAPI + SQLAlchemy app, Alembic migrations, pytest suite
 frontend/   React 19 + Vite + TypeScript app, vitest suite
+electron/   Desktop shell and packaging
+guide/      The user guide, one page for each task
+examples/   The worked example's walkthrough
 ```
 
 The backend serves a JSON API under `/api`; the frontend is a single-page app that
@@ -71,7 +74,7 @@ Run these before opening a PR; a contribution should leave them all green.
 |-------|----------------|-------|
 | Backend tests | `python -m pytest tests/` (`backend/`, venv active) | A large suite — run a single file while you iterate (below). Tests that check numbers against R skip when `Rscript` is absent; CI installs R and sets `MM_REQUIRE_R=1`, which turns a missing R into a failure. |
 | Frontend tests | `npm test` (`frontend/`) | Vitest, one-shot. |
-| Frontend lint | `npm run lint` (`frontend/`) | ESLint flat config; should pass clean. |
+| Frontend lint | `npm run lint` (`frontend/`) | ESLint flat config; no errors. Some warnings are known. |
 | Frontend typecheck/build | `npm run build` (`frontend/`) | `tsc` gates the build — a type error fails it. |
 | Chart check (real browser) | `npm run test:charts` (`frontend/`) | Draws every chart in Chromium, in the app's own font, and fails on labels printed on one another, text cut off at the edge, text drawn smaller than it was set, or groups drawn alike. Install its browser once with `npx playwright install --no-shell chromium`. A new chart component needs a case in `src/test-support/chart-gallery.tsx` — `npm test` fails until it has one. |
 

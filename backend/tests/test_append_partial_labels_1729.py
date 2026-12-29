@@ -95,7 +95,7 @@ def _append(db, ds, col, user, cells, *, skip_duplicates=False):
             "column_mapping": [{"csv_column_index": 0, "column_id": col.id}],
             "skip_duplicates": skip_duplicates,
         }),
-        encoding="utf-8", user=user, db=db,
+        user=user, db=db,
     ))
     db.expire_all()
     return resp

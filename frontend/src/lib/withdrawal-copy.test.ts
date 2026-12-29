@@ -5,7 +5,7 @@ import {
   WITHDRAWAL_RESIDUAL_NOTE, WITHDRAWAL_BACKUP_RESIDUAL, WITHDRAWAL_RECORD_ITEM,
   WITHDRAWAL_CONFIRM_DETAILS, WITHDRAWAL_SCOPE_DETAILS,
   unlinkedRecordsNote, unplacedCanvasQuotesNote, otherProjectsNote, preUpdateCopiesNote,
-  withdrawalFailureMessage, WITHDRAWAL_FAILED_SENTENCE,
+  withdrawalFailureMessage, WITHDRAWAL_FAILED_SENTENCE, memosRemovedNote, memosKeptOnDeleteNote,
 } from './withdrawal-copy'
 import { ApiError, UNANSWERED_MARK } from '@/lib/api/client'
 import { NO_ANSWER_SENTENCE } from '@/lib/api/error-utils'
@@ -55,6 +55,7 @@ const report = (over: Partial<WithdrawalReport> = {}): WithdrawalReport => ({
   canvas_quotes_unplaced: { quotes: 0, sections: [], snapshots: [] },
   canvas_misfit_cases: 0,  // joint display slice 2 (r3-6)
   canvas_drift_stamps: 0,  // #1674 (D357)
+  memos_about: 0, canvas_memo_copies: 0,  // row 63 (D421)
   other_projects_with_identifier: { projects: [], total: 0 },
   pre_update_copies: { count: 0, folder: '/home/r/backups' },
   ...over,
@@ -204,6 +205,34 @@ describe('withdrawalHeadline', () => {
   })
 })
 
+describe('memos about the person (ROADMAP row 63, D421)', () => {
+  const none = { conversations: [], datasets: [], documents: [], total_items: 1 }
+
+  it('a withdrawal lists them as removed, with their copies, and never as kept', () => {
+    const r = report({ memos_about: 1, canvas_memo_copies: 2 })
+    expect(removedSummary(r)).toContain('The memo about them, and 2 copies on a canvas')
+    expect(keptSummary(r).join(' ')).not.toMatch(/about them, moved/)
+    expect(memosRemovedNote(report({ memos_about: 3 }))).toBe('The 3 memos about them')
+    expect(memosRemovedNote(report({ canvas_memo_copies: 1 }))).toBe('1 copy on a canvas of a memo about them')
+  })
+
+  it('a plain delete says they are kept, and where', () => {
+    expect(memosKeptOnDeleteNote(report({ memos_about: 2 })))
+      .toBe('The 2 memos about them, moved to the project’s memos')
+  })
+
+  it('CONTROL: with none, neither act mentions them', () => {
+    expect(memosRemovedNote(report())).toBeNull()
+    expect(memosKeptOnDeleteNote(report())).toBeNull()
+  })
+
+  it('someone with only a memo is not said to be linked to nothing', () => {
+    expect(withdrawalHeadline(report({ ...none, memos_about: 1, total_items: 2 })))
+      .toBe('Only 1 memo about them is linked to this participant.')
+    expect(withdrawalHeadline(report(none))).toMatch(/^Nothing else/)
+  })
+})
+
 describe('WITHDRAWAL_SCOPE_NOTE (#1136)', () => {
   it('says what the withdrawal does, not that the software cannot do it', () => {
     expect(WITHDRAWAL_SCOPE_NOTE).not.toMatch(/no erase function|manual/)
@@ -314,8 +343,10 @@ describe('#1190 — what the withdrawal leaves behind on purpose', () => {
   })
 
   it('#1472 (D76): says the NAMES are remembered, what is not caught, and what older withdrawals kept', () => {
-    expect(record).toMatch(/a name this project knew them by/)
-    expect(record).toMatch(/A name this project never used for them is not recognised/)
+    expect(record).toMatch(/a name this project still holds for them/)
+    // #2281: since #2052 a name an ID was typed over is gone, so no import can recognise it.
+    expect(record).not.toMatch(/knew them by/)
+    expect(record).toMatch(/A name you replaced with an ID, or one this project never used for them, is not recognised/)
     expect(record).toMatch(/recognises the names it kept only as they were written/)
     expect(record).toMatch(/oldest versions kept their ID only/)
     // No version is named: the record has outlived two, and the next number is not decided.

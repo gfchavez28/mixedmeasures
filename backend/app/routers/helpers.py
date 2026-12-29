@@ -1,5 +1,8 @@
 """Shared helper functions for router modules."""
 
+from collections.abc import Iterator
+from typing import IO
+
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -41,6 +44,23 @@ def visible_segment_filter(*, from_parent: bool = False):
     if from_parent:
         return (func.coalesce(Segment.merged_into_id, Segment.split_into_id).is_(None),)
     return (Segment.merged_into_id == None, Segment.split_into_id == None)
+
+
+#: How much of a built file one piece of a download holds.
+DOWNLOAD_PIECE = 1024 * 1024
+
+
+def in_pieces(file: IO) -> Iterator:
+    """A built file, as a ``StreamingResponse`` should send it: 1 MB at a time, closed at the end.
+
+    🔴 Never hand the response the file itself (#2283). Iterating a file gives its LINES, and in a
+    recording a line is about 256 bytes, each sent on its own: 31 MB took 80 seconds, and a project
+    with some 300 MB of recordings outlasted the 15 minutes the app waits.
+    ``test_download_pieces_2283.py`` fails a new download that does.
+    """
+    with file:
+        while piece := file.read(DOWNLOAD_PIECE):
+            yield piece
 
 
 async def read_upload_with_limit(file: UploadFile, max_size: int = MAX_UPLOAD_SIZE) -> bytes:
@@ -267,17 +287,6 @@ def _fmt_stat(value: float | None, digits: int = 2) -> str:
     if value is None:
         return ""
     return f"{value:.{digits}f}"
-
-
-ALLOWED_ENCODINGS = {"utf-8", "utf-8-sig", "latin-1", "iso-8859-1", "cp1252", "ascii"}
-
-
-def validate_encoding(encoding: str) -> None:
-    if encoding.lower().strip() not in ALLOWED_ENCODINGS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unsupported encoding '{encoding}'. Allowed: {', '.join(sorted(ALLOWED_ENCODINGS))}",
-        )
 
 
 def _validate_column_in_project(db: Session, column_id: int, project_id: int) -> None:

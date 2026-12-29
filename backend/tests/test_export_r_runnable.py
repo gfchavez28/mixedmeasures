@@ -122,7 +122,7 @@ class TestExportRRunnable:
         # (factored) columns; it must be coerced via .mm_num (positive proof the
         # wrap is actually applied at an emission site, not just defined).
         r = _build(db_session)
-        assert "cor(.mm_num(data[" in r
+        assert "cor_data <- .mm_num(data[, cor_vars])" in r
 
     def test_codebook_comment_labels_usage_counts(self, db_session):
         """#511: the codebook comment reports USAGE counts (facilitator

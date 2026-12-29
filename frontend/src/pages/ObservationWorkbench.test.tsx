@@ -2616,6 +2616,61 @@ describe('#868 (c) — the rating strip on the observation workbench', () => {
     await new Promise(r => setTimeout(r, 50))
     expect(setMagnitude).not.toHaveBeenCalled()
   })
+
+  // 🔴 #2221 — another CLIP of the same observation left it open, and the next number went to the clip before.
+  // What *Follow* does to it is `usePlayback.test.tsx`'s and the hook's (this harness has no player); driven.
+  it('🔴 #2221: another clip chosen closes the scale, by click, right-click and arrow', async () => {
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    const acts: [string, () => void][] = [
+      ['a click', () => fireEvent.click(rows[0])],
+      ['a right-click', () => fireEvent.contextMenu(rows[0])],
+      ['an arrow', () => fireEvent.keyDown(document.body, { key: 'ArrowUp' })],
+    ]
+    for (const [what, act] of acts) {
+      fireEvent.click(rows[1])   // clip 14: Engagement rated 0
+      fireEvent.keyDown(window, { key: 'r' })
+      await screen.findByTestId('magnitude-strip')   // positive control
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      act()
+      await waitFor(() => expect(screen.queryByTestId('magnitude-strip'), what).toBeNull())
+      if (screen.queryByRole('menu')) fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    }
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  // Found driving #2224: a label's box opened without the keyboard, and with a scale open its first digit would rate.
+  it('🔴 #2257: *Rename Label* from the row’s menu has the keyboard in the label, a scale open or not', async () => {
+    for (const scale of [false, true]) {
+      renderWorkbench()
+      const rows = await screen.findAllByRole('option')
+      fireEvent.click(rows[1])
+      if (scale) { fireEvent.keyDown(window, { key: 'r' }); await screen.findByTestId('magnitude-strip') }
+      fireEvent.contextMenu(rows[1])
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename Label' }))
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      await waitFor(() => expect(screen.getByLabelText('Clip label')).toHaveFocus())
+      await new Promise(r => setTimeout(r, 30))
+      expect(screen.getByLabelText('Clip label'), `scale open: ${scale}`).toHaveFocus()
+      cleanup()
+    }
+  })
+
+  it('#2221: a search that hides the clip leaves its scale open and names it by its time; deleting it closes the scale', async () => {
+    renderWorkbench()
+    fireEvent.click((await screen.findAllByRole('option'))[1])
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    const search = screen.getByRole('textbox', { name: 'Search clips' })
+    fireEvent.change(search, { target: { value: 'Arrival' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getByTestId('magnitude-passage')).toHaveTextContent('16:40.0–18:20.0: “Coded moment”')
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Delete clip 16:40\.0/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete clip' }))
+    await waitFor(() => expect(deleteClip).toHaveBeenCalledWith(1, 5, 14))
+    await waitFor(() => expect(screen.queryByTestId('magnitude-strip')).toBeNull())
+  })
 })
 
 /**

@@ -14,7 +14,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
-import { LAST_FILTER_HINT, QUOTED_ONLY_IDLE_HINT } from '@/lib/search-filters'
+import { ALL_FILTERS, LAST_FILTER_HINT, QUOTED_ONLY_IDLE_HINT } from '@/lib/search-filters'
 
 const api = vi.hoisted(() => ({ search: vi.fn() }))
 vi.mock('@/lib/api', async () => {
@@ -37,7 +37,7 @@ function renderSearch() {
 }
 const box = (name: string) => screen.getByRole('checkbox', { name: new RegExp(`^${name}$`, 'i') })
 const untickAllBut = (keep: string[]) => {
-  for (const name of ['conversations', 'documents', 'observations', 'text', 'canvases', 'codes', 'notes', 'memos']) {
+  for (const name of ALL_FILTERS) {
     if (!keep.includes(name)) fireEvent.click(box(name))
   }
 }
@@ -153,7 +153,9 @@ describe('#1764 OT-9 — the last ticked box says it stays', () => {
     const codes = Array.from({ length: 8 }, (_, i) => ({
       id: i + 1, numeric_id: i + 1, name: `belonging ${i + 1}`, description: null, usage_count: 1, is_active: true,
     }))
-    api.search.mockResolvedValue({ codes: { count: 8, items: codes.slice(0, 5) } })
+    // Five for the first list, every one for *Show all* (which asks for one kind by name).
+    api.search.mockImplementation(async (_pid: number, _q: string, kinds: string | string[]) =>
+      ({ codes: { count: 8, items: Array.isArray(kinds) ? codes.slice(0, 5) : codes } }))
     renderSearch()
     untickAllBut(['codes'])
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'belonging' } })

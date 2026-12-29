@@ -53,6 +53,10 @@
   "body": null,
   "query": []
  },
+ "DELETE /api/projects/{project_id}/codes/{code_id}": {
+  "body": null,
+  "query": []
+ },
  "DELETE /api/projects/{project_id}/conversations/{conversation_id}": {
   "body": null,
   "query": []
@@ -241,6 +245,25 @@
   "body": null,
   "query": []
  },
+ "GET /api/projects/{project_id}/audit-trail": {
+  "body": null,
+  "query": [
+   "before",
+   "coder_ids",
+   "date_from",
+   "date_to",
+   "fold",
+   "kind",
+   "lines",
+   "since_id"
+  ]
+ },
+ "GET /api/projects/{project_id}/audit-trail/people": {
+  "body": null,
+  "query": [
+   "coder_ids"
+  ]
+ },
  "GET /api/projects/{project_id}/canvas-images/{image_id}": {
   "body": null,
   "query": []
@@ -349,6 +372,7 @@
    "exclude_facilitator",
    "group_by_column_id",
    "group_by_subtype",
+   "groupings_tried",
    "layer_scope",
    "observation_ids",
    "participant_filter_label",
@@ -421,6 +445,7 @@
    "conversation_ids",
    "document_ids",
    "exclude_facilitator",
+   "group_by_column_id",
    "group_by_subtype",
    "layer_scope",
    "observation_ids",
@@ -449,6 +474,12 @@
   "body": null,
   "query": []
  },
+ "GET /api/projects/{project_id}/code-variables": {
+  "body": null,
+  "query": [
+   "include_team"
+  ]
+ },
  "GET /api/projects/{project_id}/codebook/tree": {
   "body": null,
   "query": [
@@ -472,6 +503,15 @@
  "GET /api/projects/{project_id}/codes/{code_id}": {
   "body": null,
   "query": []
+ },
+ "GET /api/projects/{project_id}/coding-marks": {
+  "body": null,
+  "query": [
+   "conversation_id",
+   "document_id",
+   "include_others",
+   "text_column_ids"
+  ]
  },
  "GET /api/projects/{project_id}/conversations": {
   "body": null,
@@ -548,8 +588,10 @@
   "body": null,
   "query": [
    "coder_ids",
+   "find",
    "limit",
-   "offset"
+   "offset",
+   "row_ids"
   ]
  },
  "GET /api/projects/{project_id}/datasets/{dataset_id}/domain-scores": {
@@ -564,6 +606,24 @@
    "limit",
    "offset",
    "q"
+  ]
+ },
+ "GET /api/projects/{project_id}/datasets/{dataset_id}/record-list": {
+  "body": null,
+  "query": [
+   "coder_ids",
+   "descending",
+   "filter",
+   "find",
+   "sort"
+  ]
+ },
+ "GET /api/projects/{project_id}/datasets/{dataset_id}/record-list/filter": {
+  "body": null,
+  "query": [
+   "coder_ids",
+   "find",
+   "variable"
   ]
  },
  "GET /api/projects/{project_id}/datasets/{dataset_id}/removal-plan": {
@@ -761,9 +821,9 @@
  "GET /api/projects/{project_id}/metrics/correlation-matrix/csv": {
   "body": null,
   "query": [
-   "bonferroni",
    "coder_ids",
    "column_ids",
+   "correction",
    "correlation_type",
    "domain_ids"
   ]
@@ -773,12 +833,22 @@
   "query": [
    "coder_ids",
    "column_ids",
+   "correction",
    "domain_ids",
    "exclude_groups",
    "grouping_column_id",
    "grouping_column_id_2",
+   "groupings_tried",
    "nonparametric",
    "test_type"
+  ]
+ },
+ "GET /api/projects/{project_id}/metrics/group-comparison/datasets": {
+  "body": null,
+  "query": [
+   "coder_ids",
+   "grouping_column_id",
+   "grouping_column_id_2"
   ]
  },
  "GET /api/projects/{project_id}/metrics/row-matrix": {
@@ -841,11 +911,23 @@
   "body": null,
   "query": []
  },
+ "GET /api/projects/{project_id}/participant-code-counts": {
+  "body": null,
+  "query": [
+   "coder_ids"
+  ]
+ },
  "GET /api/projects/{project_id}/participants": {
   "body": null,
   "query": []
  },
  "GET /api/projects/{project_id}/participants/{participant_id}": {
+  "body": null,
+  "query": [
+   "coder_ids"
+  ]
+ },
+ "GET /api/projects/{project_id}/participants/{participant_id}/codes": {
   "body": null,
   "query": [
    "coder_ids"
@@ -862,8 +944,12 @@
  "GET /api/projects/{project_id}/rating-queue": {
   "body": null,
   "query": [
+   "after",
    "code_id",
-   "limit"
+   "limit",
+   "search",
+   "second_look",
+   "view"
   ]
  },
  "GET /api/projects/{project_id}/reverse-scored-columns": {
@@ -1720,6 +1806,7 @@
    "conversation_ids",
    "document_ids",
    "exclude_facilitator",
+   "group_by_column_id",
    "group_by_subtype",
    "layer_scope",
    "observation_ids",
@@ -1783,6 +1870,20 @@
    "code_ids"
   ],
   "query": []
+ },
+ "POST /api/projects/{project_id}/code-variables/preview": {
+  "body": [
+   "basis",
+   "code_ids",
+   "coder_id",
+   "mark",
+   "question_ids",
+   "unmark"
+  ],
+  "query": [
+   "for_code",
+   "include_team"
+  ]
  },
  "POST /api/projects/{project_id}/codebook/freeze": {
   "body": [
@@ -1894,7 +1995,9 @@
  },
  "POST /api/projects/{project_id}/datasets/participants/refresh": {
   "body": null,
-  "query": []
+  "query": [
+   "include_team"
+  ]
  },
  "POST /api/projects/{project_id}/datasets/preview": {
   "body": null,
@@ -2276,8 +2379,8 @@
  },
  "POST /api/projects/{project_id}/metrics/correlation-matrix": {
   "body": [
-   "bonferroni",
    "column_ids",
+   "correction",
    "correlation_type",
    "domain_ids"
   ],
@@ -2298,6 +2401,7 @@
  "POST /api/projects/{project_id}/metrics/group-comparison": {
   "body": [
    "column_ids",
+   "correction",
    "domain_ids",
    "exclude_groups",
    "grouping_column_id",
@@ -2480,6 +2584,14 @@
   ],
   "query": []
  },
+ "POST /api/projects/{project_id}/speakers": {
+  "body": [
+   "confirm_withdrawn",
+   "is_facilitator",
+   "name"
+  ],
+  "query": []
+ },
  "POST /api/projects/{project_id}/statistical-tests": {
   "body": [
    "config",
@@ -2585,9 +2697,30 @@
   ],
   "query": []
  },
+ "PUT /api/projects/{project_id}/code-variables": {
+  "body": [
+   "basis",
+   "code_ids",
+   "coder_id",
+   "mark",
+   "question_ids",
+   "unmark"
+  ],
+  "query": [
+   "for_code",
+   "include_team"
+  ]
+ },
  "PUT /api/projects/{project_id}/codes/{code_id}/magnitude-scale": {
   "body": [
    "scale"
+  ],
+  "query": []
+ },
+ "PUT /api/projects/{project_id}/coding-marks": {
+  "body": [
+   "marked",
+   "sources"
   ],
   "query": []
  },

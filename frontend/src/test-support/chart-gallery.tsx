@@ -325,7 +325,7 @@ const scatterPair = (xi: number, yi: number): ScatterPair => {
 }
 const SCATTER_PAIRS = [scatterPair(0, 1), scatterPair(0, 2), scatterPair(1, 2)]
 const CORRELATIONS: CorrelationCell[][] = SCATTER_VARS.map((_, i) =>
-  SCATTER_VARS.map((__, j) => ({ r: i === j ? 1 : 0.42, p: i === j ? null : 0.01, n: 40, undefined_reason: null })))
+  SCATTER_VARS.map((__, j) => ({ r: i === j ? 1 : 0.42, p: i === j ? null : 0.01, p_adjusted: i === j ? null : 0.03, n: 40, undefined_reason: null })))
 
 const NINE_SCHOOL_COMPARISON = {
   groups: NINE_SCHOOLS,
@@ -489,7 +489,7 @@ export const GALLERY: readonly GalleryCase[] = [
     id: 'qual-grouped-inside',
     component: 'components/qualitative-analysis/QualBarChart.tsx',
     render: () => (
-      <QualBarChart data={qualByRole({ Staff: 400, Visitor: 1, Family: 60 })} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} groupBy="role" dataLabels="inside" />
+      <QualBarChart data={qualByRole({ Staff: 400, Visitor: 1, Family: 60 })} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} grouped dataLabels="inside" />
     ),
     legendEntries: 3,
   },
@@ -497,7 +497,7 @@ export const GALLERY: readonly GalleryCase[] = [
     id: 'qual-grouped-outside',
     component: 'components/qualitative-analysis/QualBarChart.tsx',
     render: () => (
-      <QualBarChart data={qualByRole({ Staff: 400, Visitor: 1, Family: 60 })} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} groupBy="role" dataLabels="outside" />
+      <QualBarChart data={qualByRole({ Staff: 400, Visitor: 1, Family: 60 })} valueMode="count" denominatorMode="total" sortOrder="import" customOrder={[]} grouped dataLabels="outside" />
     ),
     legendEntries: 3,
   },
@@ -620,7 +620,7 @@ export const GALLERY: readonly GalleryCase[] = [
     id: 'scatter-matrix-three',
     component: 'components/charts/ScatterMatrix.tsx',
     render: () => (
-      <ScatterMatrix labels={SCATTER_VARS} fullLabels={SCATTER_VARS.map(v => `Student Assessments: ${v}`)} pairs={SCATTER_PAIRS} correlationMatrix={CORRELATIONS} showRegLine showJitter={false} />
+      <ScatterMatrix labels={SCATTER_VARS} fullLabels={SCATTER_VARS.map(v => `Student Assessments: ${v}`)} pairs={SCATTER_PAIRS} correlationMatrix={CORRELATIONS} correlationBasis={{ correction: 'holm', family_size: 3 }} showRegLine showJitter={false} />
     ),
   },
   // …and with jitter, which can lift a point above the plot's top (#1930's strip allows for it): the
@@ -635,6 +635,7 @@ export const GALLERY: readonly GalleryCase[] = [
         fullLabels={SCATTER_VARS.map(v => `Student Assessments: ${v}`)}
         pairs={SCATTER_PAIRS.map(p => ({ ...p, record_ids: p.record_ids.map((id, i) => (p.y[i] === Math.max(...p.y) ? 4463 : id)) }))}
         correlationMatrix={CORRELATIONS}
+        correlationBasis={{ correction: 'holm', family_size: 3 }}
         showRegLine
         showJitter
       />

@@ -86,7 +86,7 @@ function bar(denominatorMode: QualDenominatorMode, opts: { grouped?: boolean; co
   return render(
     <QualBarChart data={payload(opts.codes ?? MIXED, opts.grouped)} valueMode="segment_proportion"
       denominatorMode={denominatorMode} sortOrder="import" customOrder={[]}
-      groupBy={opts.grouped ? 'role' : null} dataLabels="none" />,
+      grouped={opts.grouped ?? false} dataLabels="none" />,
   )
 }
 

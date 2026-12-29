@@ -107,9 +107,24 @@ ZERO_CELL = "zero_cell"
 #: is a different test, or excluding groups until two remain.
 MORE_THAN_TWO_GROUPS = "more_than_two_groups"
 
+#: Row 62 (3a) — a VARIABLE GROUP over two datasets that share participants, compared by a variable
+#: read through participants: each of a person's records would join that person's group, and the
+#: test would count them twice (`people_grouping.counted_twice`). The remedy is one dataset's own
+#: variables. ⚠️ Not a data problem, and not about the groups: the same variable group is fine
+#: where its datasets hold different people.
+PEOPLE_COUNTED_TWICE = "people_counted_twice"
+
+#: Row 62 (3b) — the variable compared is the one that forms the groups. Every group then holds one
+#: value, so the answer is known before the test: a rank test called it p = .00002, with stars, and
+#: counted it as one more variable tested, which made every other variable's correction stricter.
+#: Reachable before with an imported category that has codes; ordinary since yes/no and rating
+#: variables may form the groups (#2026, #2027).
+FORMS_THE_GROUPS = "forms_the_groups"
+
 UNDEFINED_REASONS = frozenset({
     INSUFFICIENT_N, EMPTY_GROUP, NO_VARIANCE, DEGENERATE, NOT_NUMERIC,
     SCORES_NOT_COMPUTED, NO_SEGMENTS, ZERO_CELL, MORE_THAN_TWO_GROUPS,
+    PEOPLE_COUNTED_TWICE, FORMS_THE_GROUPS,
 })
 
 
@@ -157,6 +172,8 @@ DOMAIN_SCORES_NOT_COMPUTED = "domain_scores_not_computed"
 #: a column in either of them (also verified) — which is why the offer must be
 #: gated on "does the grouping column's dataset appear among the analysed rows",
 #: never on "are these two datasets linked".
+#: ⚠️ One exception since row 62's session 3a: a variable of the PARTICIPANT TABLE answers for a
+#: person and is read through participants (`people_grouping`), so there the links do decide.
 NO_GROUP_VALUES = "no_group_values"
 
 #: Fewer than two distinct groups survive the column's missing rules and the
@@ -199,3 +216,8 @@ def finite_or_none(value: float | int | None, digits: int | None = None) -> floa
     if not math.isfinite(v):
         return None
     return round(v, digits) if digits is not None else v
+
+#: Row 62 (3c-2) — why a GROUPED CHART has no group to draw (`metrics.groups_of_a_result`, the
+#: metric's `unavailable_reason`). Not the set above: a comparison says the second of one ROW, and a
+#: chart can have none of the others. The client's twin is `lib/chart-groups.ts::NoGroupsReason`.
+NO_GROUPS_REASONS = frozenset({NO_GROUP_VALUES, PEOPLE_COUNTED_TWICE})

@@ -8,15 +8,17 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
+import { MemoryRouter } from 'react-router'
 import { RelationshipsSidebar, type RelationshipsSidebarProps } from './RelationshipsPanel'
 import { DEFAULT_FORMATTING } from '@/lib/chart-data'
+import { groupingVariables } from '@/test-support/grouping-variables'
 
 afterEach(cleanup)
 
 function renderSidebar(comparisonChartMode: 'table' | 'bar', setComparisonPatterns = vi.fn()) {
   const qa = {
     relView: 'comparisons', setRelView: vi.fn(),
-    groupBy: null, setGroupBy: vi.fn(),
+    grouping: null, setGrouping: vi.fn(),
     comparisonChartMode, setComparisonChartMode: vi.fn(),
     comparisonPalette: 'default', setComparisonPalette: vi.fn(),
     comparisonPatterns: 'off', setComparisonPatterns,
@@ -26,7 +28,8 @@ function renderSidebar(comparisonChartMode: 'table' | 'bar', setComparisonPatter
     showEffectSize: true, setShowEffectSize: vi.fn(),
     formatting: DEFAULT_FORMATTING,
   } as unknown as RelationshipsSidebarProps['qa']
-  render(<RelationshipsSidebar qa={qa} demoFilters={[]} setSrAnnouncement={vi.fn()} />)
+  render(<RelationshipsSidebar pid={1} qa={qa} demoFilters={[]} groupingVariables={groupingVariables()}
+    setSrAnnouncement={vi.fn()} />, { wrapper: MemoryRouter })
   fireEvent.click(screen.getByRole('button', { name: /Chart Options/ }))
 }
 

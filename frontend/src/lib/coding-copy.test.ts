@@ -8,7 +8,7 @@ const ME = 7
 
 const coder = (over: Partial<MergeCoderPreview>): MergeCoderPreview => ({
   original_id: 1, username: 'Researcher', coder_type: 'human', archived: false,
-  file_app_count: 2, local_match: null, name_in_use: null, match_options: [],
+  file_app_count: 2, file_mark_count: 0, local_match: null, name_in_use: null, match_options: [],
   machine_provenance: null, create_username: 'Researcher', ...over,
 })
 const match = (id: number, basis: MergeCoderMatch['basis']): MergeCoderMatch => ({
@@ -45,8 +45,15 @@ describe('D2 — who the question lists (codingCopyCandidates)', () => {
       coder({ coder_type: 'ai' }), coder({ coder_type: 'unattributed' }), coder({ coder_type: 'consensus' }),
     ])).toEqual([])
   })
-  it('leaves out a person with no codings in the file', () => {
-    expect(codingCopyCandidates([coder({ file_app_count: 0 })])).toEqual([])
+  it('🔴 #2017 — lists a person with no codings: one who only marked, wrote or was a chart’s coder', () => {
+    // A coding copy makes each person it names who is not you a person of their own, so a
+    // lead who codes nothing must be able to say "this is me" on their new computer.
+    const marker = coder({ original_id: 1, username: 'Lead', file_app_count: 0, file_mark_count: 3 })
+    const author = coder({ original_id: 2, username: 'Author', file_app_count: 0 })
+    expect(codingCopyCandidates([marker, author])).toEqual([marker, author])
+  })
+  it('#2017 — a file whose only person coded nothing still asks', () => {
+    expect(shouldAskWhoYouAre([coder({ file_app_count: 0, file_mark_count: 1 })], ME)).toBe(true)
   })
   it('knows nothing when the server sent nothing (an older server, or a merge)', () => {
     expect(codingCopyCandidates(undefined)).toEqual([])

@@ -1,20 +1,24 @@
 import { useMemo } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { ScrollableTable } from '@/components/ui/ScrollableTable'
-import { getCorrCellStyle, getSignificanceStars, formatP, formatPValue, type ChartFormatting } from '@/lib/chart-data'
+import { getCorrCellStyle, getSignificanceStars, formatP, type ChartFormatting } from '@/lib/chart-data'
+import { describeListP, isAdjusted, pairsMethodNote, starredP, type ListBasis, type ListCell } from '@/lib/list-correction'
 import { useTheme } from '@/lib/theme-context'
 import type { CorrelationCell } from '@/lib/api'
 import { NO_VALUE, undefinedTooltip } from '@/lib/stat-format'
 
 type CellFormat = 'r_stars' | 'r_p' | 'r_only'
 
+/** What each format prints beside r, for the note under the table. */
+const CELL_SHOWS = { r_stars: 'stars', r_p: 'p', r_only: 'none' } satisfies Record<CellFormat, ListCell>
+
 interface CorrelationMatrixProps {
   labels: string[]
   fullLabels: string[]
   matrix: CorrelationCell[][]
   sigLevels: { show_05: boolean; show_01: boolean; show_001: boolean }
-  bonferroni: boolean
-  adjustedAlpha?: number | null
+  /** #1859 — the correction the server applied and how many pairs it tested. */
+  basis: ListBasis
   cellFormat: CellFormat
   formatting?: Partial<ChartFormatting>
   heatmapPreset?: string
@@ -37,11 +41,14 @@ function formatCellContent(cell: CorrelationCell, format: CellFormat, sigLevels:
     return <span className="text-mm-text-faint">{NO_VALUE}</span>
   }
   const rStr = formatR(cell.r)
-  const stars = getSignificanceStars(cell.p, sigLevels)
+  // #1859 — the stars and the p in brackets are the ADJUSTED p; the pair's own is in the
+  // cell's description and the CSV.
+  const shownP = starredP(cell)
+  const stars = shownP == null ? '' : getSignificanceStars(shownP, sigLevels)
 
   switch (format) {
     case 'r_p':
-      return <>{rStr} <span className="text-[0.7em] opacity-70">({formatP(cell.p)})</span></>
+      return <>{rStr} <span className="text-[0.7em] opacity-70">({shownP == null ? NO_VALUE : formatP(shownP)})</span></>
     case 'r_only':
       return <>{rStr}</>
     case 'r_stars':
@@ -55,8 +62,7 @@ export default function CorrelationMatrixTable({
   fullLabels,
   matrix,
   sigLevels,
-  bonferroni,
-  adjustedAlpha,
+  basis,
   cellFormat,
   formatting,
   heatmapPreset,
@@ -83,6 +89,8 @@ export default function CorrelationMatrixTable({
   }, [matrix, k])
 
   const cellFontSize = formatting?.axisFontSize ?? 13
+  const starP = isAdjusted(basis) ? 'adjusted p' : 'p'
+  const methodNote = pairsMethodNote(basis, (k * (k - 1)) / 2, CELL_SHOWS[cellFormat])
 
   if (k < 2) {
     return (
@@ -99,13 +107,6 @@ export default function CorrelationMatrixTable({
         <div className="flex items-center gap-2 mb-3 px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs">
           <TriangleAlert className="w-3.5 h-3.5 flex-shrink-0" />
           <span>Pairwise deletion applied. Sample sizes vary from {minN} to {maxN} across pairs. Hover cells for per-pair n.</span>
-        </div>
-      )}
-
-      {/* Bonferroni note */}
-      {bonferroni && adjustedAlpha != null && (
-        <div className="mb-3 px-3 py-1.5 rounded-md bg-mm-bg border border-mm-border-subtle text-xs text-mm-text-muted">
-          Bonferroni adjusted &alpha; = {adjustedAlpha.toFixed(4)} for {k * (k - 1) / 2} comparisons
         </div>
       )}
 
@@ -175,7 +176,7 @@ export default function CorrelationMatrixTable({
                     : undefined
                   const reasonText = undefinedTooltip(cell.undefined_reason)
                   const describe = cell.r != null && cell.p != null
-                    ? `r = ${cell.r.toFixed(2)}, ${formatPValue(cell.p)}, n = ${cell.n}`
+                    ? `r = ${cell.r.toFixed(2)}, ${describeListP(cell, basis)}, n = ${cell.n}`
                     : `${reasonText} n = ${cell.n}`
 
                   return (
@@ -198,12 +199,17 @@ export default function CorrelationMatrixTable({
 
       {/* Footer legend */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-mm-text-faint">
-        {sigLevels.show_05 && <span>* p &lt; .05</span>}
-        {sigLevels.show_01 && <span>** p &lt; .01</span>}
-        {sigLevels.show_001 && <span>*** p &lt; .001</span>}
-        <span className="text-mm-text-faint">|</span>
+        {cellFormat === 'r_stars' && (
+          <>
+            {sigLevels.show_05 && <span>* {starP} &lt; .05</span>}
+            {sigLevels.show_01 && <span>** {starP} &lt; .01</span>}
+            {sigLevels.show_001 && <span>*** {starP} &lt; .001</span>}
+            <span className="text-mm-text-faint">|</span>
+          </>
+        )}
         <span>Hover cells for details</span>
       </div>
+      {methodNote && <p className="mt-2 max-w-prose text-[11px] text-mm-text-faint">{methodNote}</p>}
     </div>
   )
 }

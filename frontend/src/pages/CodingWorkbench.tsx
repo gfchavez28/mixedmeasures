@@ -20,6 +20,7 @@ import {
   mediaApi,
   retryUnanswered,
   isNotFoundAnswer,
+  saveFailureMessage,
 } from '@/lib/api'
 import { parseRouteId } from '@/lib/route-id'
 import { NotFoundState } from '@/components/NotFoundState'
@@ -34,13 +35,15 @@ import {
   SelectTrigger,
 } from '@/components/ui/select'
 import SegmentProgressBar from '@/components/SegmentProgressBar'
+import FullyCodedButton from '@/components/FullyCodedButton'
+import type { CodedCount } from '@/lib/fully-coded'
 import BlindModeToggle from '@/components/BlindModeToggle'
 import CoderCountBadge from '@/components/CoderCountBadge'
 import { useBlindMode } from '@/hooks/useBlindMode'
 import TranscriptPanel, { type PlaybackHandle } from '@/components/TranscriptPanel'
 import MagnitudeStrip from '@/components/MagnitudeStrip'
 import { CodeSetStrip } from '@/components/CodeSetStrip'
-import { liveRatingCode, ratableCodes } from '@/lib/rating-targets'
+import { liveRatingCode, ratableCodes, ratedPassageWords } from '@/lib/rating-targets'
 import { scaleSignature } from '@/lib/magnitude'
 import { useCollapsibleColumn } from '@/hooks/useCollapsibleColumn'
 import { useSegmentSelection } from '@/hooks/useSegmentSelection'
@@ -51,6 +54,7 @@ import {
   NOTE_PASSAGE_HIDDEN_MESSAGE,
   NOTE_PASSAGE_HIDDEN_TOAST_ID,
 } from '@/lib/note-passage-hidden'
+import { useScaleClosesOnChoice } from '@/hooks/useScaleClosesOnChoice'
 import { useSelectOnSource } from '@/hooks/useSelectOnSource'
 import { passesSpeakerFilter, passesQuotedFilter } from '@/lib/transcript-filters'
 import { useCodeChordShortcuts } from '@/hooks/useCodeChordShortcuts'
@@ -80,6 +84,10 @@ import type { TextEditDoor } from '@/lib/text-edit-quotes'
 import { excerptRestorePayload } from '@/lib/excerpt-shape'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import NewSpeakerDialog from '@/components/NewSpeakerDialog'
+import { newSpeakerMessage } from '@/lib/new-speaker'
+import { forgetCachedProjectPages } from '@/lib/project-cache'
+import type { CreatedSpeaker } from '@/lib/api/speakers'
 import FloatingCreateCode, { type FloatingCoords } from '@/components/FloatingCreateCode'
 import FloatingCreateNote from '@/components/FloatingCreateNote'
 import { coordsFromElement, selectionPrefill } from '@/lib/floating-utils'
@@ -140,6 +148,12 @@ export default function CodingWorkbench() {
     // rating from THIS page's cache (no such turn → null) and wrote "unrated" over the stored one.
     setRatingTarget(null)
   }
+  // #2221 — and to its turn: it closes when the researcher chooses another, not when a playing recording does.
+  const closeScale = useCallback(() => setRatingTarget(null), [])
+  const { choose: chooseSegments, follow: followRecording } = useScaleClosesOnChoice({
+    selectedIds: selectedSegments, setSelectedIds: setSelectedSegments,
+    ratedId: ratingTarget?.segmentId ?? null, closeScale,
+  })
   // #1800 — an undo or redo replayed after that move selects nothing here.
   const selectOnSource = useSelectOnSource(cid, setSelectedSegments)
   const [savedIndicator, setSavedIndicator] = useState(false)
@@ -435,7 +449,11 @@ export default function CodingWorkbench() {
     setPanelStates(prev => (prev.codes.collapsed ? { ...prev, codes: { collapsed: false } } : prev))
     codePanelRef.current?.focusCode(codeId)
   }, [rightColumn])
-  const progress = coverage.total > 0 ? Math.round((coverage.codedVisible / coverage.total) * 100) : 0
+  const codedCount: CodedCount = {
+    coded: coverage.codedVisible,
+    total: coverage.total,
+    scope: blind ? 'blind' : lensHidesAnyCoder(effectiveHidden) ? 'filtered' : 'all',
+  }
   const conversations = useMemo(() => conversationsData?.conversations ?? [], [conversationsData?.conversations])
 
   // Handle search navigation params: ?segment=ID&q=term (Issue 115)
@@ -589,6 +607,7 @@ export default function CodingWorkbench() {
   const updateTitleMutation = useMutation({
     mutationFn: (name: string) => conversationsApi.update(pid, cid, { name }),
     onSuccess: () => {
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       queryClient.invalidateQueries({ queryKey: ['conversation', pid, cid] })
       queryClient.invalidateQueries({ queryKey: ['conversations', pid] })
       setIsEditingTitle(false)
@@ -612,6 +631,13 @@ export default function CodingWorkbench() {
     updateTitleMutation.mutate(trimmed)
   }, [titleDraft, conversation?.name, updateTitleMutation])
 
+  // After a merge, an unmerge, and either one undone. #2242: the notes list says which turn shows each
+  // note's words, so it is out of date too, and a note pressed next would go to the turn that has gone.
+  const invalidateAfterMerge = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['segments', cid] })
+    queryClient.invalidateQueries({ queryKey: ['notes', cid] })
+  }, [queryClient, cid])
+
   // Merge segments with undo support
   const handleMergeSegments = useCallback(
     (segmentIds: number[]) => {
@@ -622,14 +648,14 @@ export default function CodingWorkbench() {
         redo: async () => {
           const result = await segmentsApi.merge(cid, segmentIds)
           mergedSegmentId = result.merged_segment.id
-          queryClient.invalidateQueries({ queryKey: ['segments', cid] })
+          invalidateAfterMerge()
           invalidateDerivedCounts(queryClient, pid)  // #450: merge changes coverage counts
           selectOnSource(cid, [result.merged_segment.id])
         },
         undo: async () => {
           if (mergedSegmentId) {
             const result = await segmentsApi.unmerge(cid, mergedSegmentId)
-            queryClient.invalidateQueries({ queryKey: ['segments', cid] })
+            invalidateAfterMerge()
             queryClient.invalidateQueries({ queryKey: ['codes', pid] })
             if (result.restored_segments.length > 0) {
               selectOnSource(cid, [result.restored_segments[0].id])
@@ -639,7 +665,7 @@ export default function CodingWorkbench() {
       })
       showSaved()
     },
-    [cid, pid, history, queryClient, showSaved, selectOnSource]
+    [cid, pid, history, queryClient, showSaved, selectOnSource, invalidateAfterMerge]
   )
 
   // Unmerge segment with undo support
@@ -652,7 +678,7 @@ export default function CodingWorkbench() {
         redo: async () => {
           const result = await segmentsApi.unmerge(cid, segmentId)
           restoredSegmentIds = result.restored_segments.map(s => s.id)
-          queryClient.invalidateQueries({ queryKey: ['segments', cid] })
+          invalidateAfterMerge()
           queryClient.invalidateQueries({ queryKey: ['codes', pid] })
           invalidateDerivedCounts(queryClient, pid)  // #450: unmerge changes coverage counts
           if (result.restored_segments.length > 0) {
@@ -662,14 +688,14 @@ export default function CodingWorkbench() {
         undo: async () => {
           if (restoredSegmentIds.length > 0) {
             const result = await segmentsApi.merge(cid, restoredSegmentIds)
-            queryClient.invalidateQueries({ queryKey: ['segments', cid] })
+            invalidateAfterMerge()
             selectOnSource(cid, [result.merged_segment.id])
           }
         },
       })
       showSaved()
     },
-    [cid, pid, history, queryClient, showSaved, selectOnSource]
+    [cid, pid, history, queryClient, showSaved, selectOnSource, invalidateAfterMerge]
   )
 
   // #1334 — a group of turns counts ONCE in reliability and in a participant's
@@ -953,6 +979,9 @@ export default function CodingWorkbench() {
   // (and a rename) reaches it; the mount keys on the scale's signature so a
   // new step remounts it with a fresh cursor (`lib/rating-targets.ts`).
   const ratingCode = ratingTarget ? liveRatingCode(ratingTarget.code, codeMap) : null
+  // #2221 — said on the scale while its turn is not the one selected.
+  const ratedElsewhere = ratingTarget && !(selectedSegments.length === 1 && selectedSegments[0] === ratingTarget.segmentId)
+    ? allSegmentsMap.get(ratingTarget.segmentId) : undefined
 
   // Optimistically patch ONE coder's rating, mirroring the backend's group fan-out
   // exactly as `patchSegmentCodes` does for the code itself.
@@ -1566,6 +1595,15 @@ export default function CodingWorkbench() {
     setEditingSegmentId(null)
   }, [])
 
+  // #2053 — *New speaker…* on a turn. The speaker is made first and stays in the list; giving
+  // the turn to them is the undoable step, the same one choosing from the list takes.
+  const [newSpeakerFor, setNewSpeakerFor] = useState<number | null>(null)
+  const handleSpeakerCreated = (speaker: CreatedSpeaker) => {
+    if (newSpeakerFor === null) return
+    handleSegmentEdit(newSpeakerFor, { speaker_id: speaker.id })
+    toast.success(newSpeakerMessage(speaker))
+  }
+
   // Jump to the next uncoded participant segment, client-side (Track J · J1 item 3c).
   // Coder-aware: a segment coded only by a HIDDEN coder counts as uncoded-for-me, so
   // `j` walks to it. Iterates the displayed (filtered) list so the selection-driven
@@ -1719,7 +1757,15 @@ export default function CodingWorkbench() {
   // the split-result segments.
   const handleUnsplitSegment = useCallback(
     async (segmentId: number) => {
-      const result = await segmentsApi.unsplit(cid, segmentId)
+      let result: Awaited<ReturnType<typeof segmentsApi.unsplit>>
+      try {
+        result = await segmentsApi.unsplit(cid, segmentId)
+      } catch (e) {
+        // #2086: off the undo stack, so nothing else reports it. The engine refuses while
+        // another part of the split has been merged or split again, and says what to undo.
+        toast.error(saveFailureMessage(e))
+        return
+      }
       queryClient.invalidateQueries({ queryKey: ['segments', cid] })
       queryClient.invalidateQueries({ queryKey: ['codes', pid] })
       queryClient.invalidateQueries({ queryKey: ['notes', cid] })
@@ -1778,7 +1824,7 @@ export default function CodingWorkbench() {
     items: segments,
     getId: (s) => s.id,
     selectedIds: selectedSegments,
-    onSelectionChange: setSelectedSegments,
+    onSelectionChange: chooseSegments,
     enabled: editingSegmentId === null,
   })
 
@@ -1878,7 +1924,7 @@ export default function CodingWorkbench() {
         return true
       },
     },
-    clearSelection: () => setSelectedSegments([]),
+    clearSelection: () => chooseSegments([]),
     // Video theater/PiP exit — the overlay Escape layer (slab 4).
     onEscapeOverlay: () => playbackRef.current?.exitVideoOverlay() ?? false,
     onEscapeFallback: () => {
@@ -2235,56 +2281,33 @@ export default function CodingWorkbench() {
           * segments not counting is no surprise to the analyst). Computed
           * client-side (Track J · J1 item 3c) so it reflects the per-coder
           * filter; the count/bar/% all read `codedVisible`. */}
-        {/* #963 Tier 2 — the gauge measures the transcript, so it says NOTHING
-          * until the transcript is an answer. `ObservationWorkbench`'s shape,
-          * for its reason: with no list in hand the region carries no
-          * progressbar semantics AT ALL rather than announcing a fake 0% over
-          * an `aria-valuemax` of 0, which is a degenerate range as well as a
-          * false one.
+        {/* #963 Tier 2 — the count measures the transcript, so it says NOTHING
+          * until the transcript is an answer.
           * ⚠️ While merely LOADING this slot is silent: `TranscriptPanel`
           * below already mounts a `role="status"` line reading "Loading
           * segments…", and a second copy is a duplicate on screen and a second
-          * announcement. A FAILURE does get a word here, because the gauge slot
+          * announcement. A FAILURE does get a word here, because the slot
           * would otherwise sit blank beside a transcript-shaped hole. */}
-        <div
-          className="flex items-center gap-2"
-          {...(segmentsKnown
-            ? {
-                role: 'progressbar' as const,
-                'aria-label': 'Coding progress',
-                'aria-valuenow': coverage.codedVisible,
-                'aria-valuemin': 0,
-                'aria-valuemax': coverage.total,
-                'aria-valuetext': blind
-                  // #503: not "by you" — archived colleagues' codings still count
-                  // in gauges under blind (#451 CHIPS-ONLY rule + DEC-G roster-
-                  // derived hidden set), so the value can exceed your own work.
-                  ? `${coverage.codedVisible} of ${coverage.total} participant segments coded (colleagues hidden)`
-                  : lensHidesAnyCoder(effectiveHidden)
-                    ? `${coverage.codedVisible} of ${coverage.total} participant segments coded by visible coders`
-                    : `${coverage.codedVisible} of ${coverage.total} participant segments coded`,
-              }
-            : {})}
-        >
-          {segmentsKnown ? (
-            <>
-              <span
-                className="text-sm text-mm-text-secondary font-mono tabular-nums"
-                title={blind
-                  // #517: the conversations list shows ALL-coder coverage, so while
-                  // blind the two numbers legitimately disagree — say so at the gauge.
-                  ? "Colleagues' coding is hidden (blind coding) — this count reflects only coding visible to you. The conversations list and Overview show all coders' coverage. Facilitator segments are excluded."
-                  : 'Facilitator segments are excluded from coding progress.'}
-              >
-                {coverage.codedVisible}/{coverage.total} participant segments coded
-              </span>
-              <SegmentProgressBar segments={allSegments} hiddenCoderIds={effectiveHidden} machineCoderIds={machineCoderIds} className="w-32" />
-              <span className="text-sm font-medium font-mono tabular-nums">{progress}%</span>
-            </>
-          ) : segmentsLoad.status === 'failed' ? (
-            <span className="text-sm text-mm-text-faint">Coding progress unavailable</span>
-          ) : null}
-        </div>
+        {segmentsKnown ? (
+          // Keyed: the route is not, and an open panel belongs to ITS conversation (#1629).
+          <FullyCodedButton
+            key={cid}
+            projectId={pid}
+            type="conversation"
+            sources={[{ id: cid, count: codedCount }]}
+            count={codedCount}
+            bar={<SegmentProgressBar segments={allSegments} hiddenCoderIds={effectiveHidden} machineCoderIds={machineCoderIds} className="w-16 h-1.5" />}
+            title={blind
+              // #517: the conversations list shows ALL-coder coverage, so while
+              // blind the two numbers legitimately disagree — say so at the gauge.
+              ? "Colleagues' coding is hidden (blind coding) — this count reflects only coding visible to you. The conversations list and Overview show all coders' coverage. Facilitator segments are excluded."
+              : 'Facilitator segments are excluded from coding progress.'}
+            codes={codesData?.codes}
+            onShowUncoded={handleJumpToNextUncoded}
+          />
+        ) : segmentsLoad.status === 'failed' ? (
+          <span className="text-sm text-mm-text-faint">Coding progress unavailable</span>
+        ) : null}
 
         {multiHumanCoder && <BlindModeToggle blind={blind} onToggle={toggleReveal} surface="workbench" />}
         <CoderCountBadge projectId={pid} conversationId={cid} enabled={multiCoder} withholding={withholding} />
@@ -2299,6 +2322,16 @@ export default function CodingWorkbench() {
 
       {/* #1319 — the quotes a text edit would change, before it is saved. */}
       <TextEditQuotesDialog {...textEditDialogProps} />
+
+      {newSpeakerFor !== null && (
+        <NewSpeakerDialog
+          key={newSpeakerFor}
+          projectId={pid}
+          open
+          onClose={() => setNewSpeakerFor(null)}
+          onCreated={handleSpeakerCreated}
+        />
+      )}
 
       {/* Remove audio confirmation */}
       <ConfirmDialog
@@ -2353,7 +2386,8 @@ export default function CodingWorkbench() {
             segments={segments}
             allSegments={allSegments}
             selectedSegments={selectedSegments}
-            onSelectionChange={setSelectedSegments}
+            onSelectionChange={chooseSegments}
+            onFollow={followRecording}
             conversationId={cid}
             codes={codes}
             segmentsLoad={segmentsLoad}
@@ -2371,6 +2405,7 @@ export default function CodingWorkbench() {
             onStartEdit={handleStartEdit}
             onCancelEdit={handleCancelEdit}
             onSaveEdit={handleSegmentEdit}
+            onNewSpeaker={setNewSpeakerFor}
             speakers={speakers}
             quotedFilter={quotedFilter}
             onQuotedFilterChange={setQuotedFilter}
@@ -2440,8 +2475,9 @@ export default function CodingWorkbench() {
                 codeName={ratingCode.name}
                 scale={ratingCode.magnitude_scale}
                 value={currentMagnitude(ratingTarget.segmentId, ratingTarget.code.id)}
+                passage={ratedElsewhere && ratedPassageWords(ratedElsewhere.speaker_name, ratedElsewhere.text)}
                 onCommit={commitMagnitude}
-                onSkip={() => setRatingTarget(null)}
+                onSkip={closeScale}
               />
             </div>
           )}

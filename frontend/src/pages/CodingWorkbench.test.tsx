@@ -13,11 +13,11 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/lib/theme-context'
-import type { Code, Conversation, Segment } from '@/lib/api'
+import type { Code, CodingMarksResponse, Conversation, Segment } from '@/lib/api'
 import { ApiError } from '@/lib/api/client'
 
 const getConversation = vi.fn()
@@ -39,6 +39,7 @@ const bulkCode = vi.fn()
 const setMagnitude = vi.fn()
 const listCodeSets = vi.fn()
 const selectOnSegment = vi.fn()
+const listMarks = vi.fn(async (..._a: unknown[]) => ({ marks: [], others: null }) as CodingMarksResponse)
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -63,6 +64,7 @@ vi.mock('@/lib/api', async () => {
     authApi: { ...actual.authApi, listCoders: (...a: unknown[]) => listCoders(...a) },
     excerptsApi: { ...actual.excerptsApi, list: (...a: unknown[]) => listExcerpts(...a) },
     codeAnalysisApi: { ...actual.codeAnalysisApi, coderCoverage: (...a: unknown[]) => coderCoverage(...a) },
+    codingMarksApi: { ...actual.codingMarksApi, list: (...a: unknown[]) => listMarks(...a) },
     codeSetsApi: {
       ...actual.codeSetsApi,
       list: (...a: unknown[]) => listCodeSets(...a),
@@ -461,8 +463,7 @@ describe('#964 — an unanswered coder roster keeps colleagues hidden', () => {
     const rows = await screen.findAllByRole('option')
     await waitFor(() => expect(within(rows[1]).getByText('Engagement')).toBeInTheDocument())
     expect(within(rows[0]).queryByText('Disruption')).not.toBeInTheDocument()
-    const gauge = screen.getAllByRole('progressbar', { name: 'Coding progress' })[0]
-    expect(gauge).toHaveAttribute('aria-valuetext', '1 of 2 participant segments coded by visible coders')
+    expect(gauge()).toHaveAccessibleName('1/2 coded, 1 of 2 participant segments has a code from the coders shown')
     // The claim waits: no toggle, and the gauge does not say "(colleagues hidden)".
     expect(screen.queryByRole('button', { name: /Colleagues/ })).not.toBeInTheDocument()
   })
@@ -530,9 +531,7 @@ describe('#1029 — a machine coder never makes a turn coded on the gauge', () =
 
     const rows = await screen.findAllByRole('option')
     await waitFor(() => expect(within(rows[0]).getByText('Disruption')).toBeInTheDocument())
-    const bar = await screen.findByRole('progressbar', { name: 'Coding progress' })
-    expect(bar).toHaveAttribute('aria-valuenow', '1')
-    expect(bar).toHaveAttribute('aria-valuetext', expect.stringContaining('1 of 2 participant segments coded'))
+    expect(gauge()).toHaveAccessibleName(/^1\/2 coded, 1 of 2 participant segments/)
   })
 
   it('an ARCHIVED machine, which only the archive-inclusive roster names, is still left out', async () => {
@@ -550,9 +549,7 @@ describe('#1029 — a machine coder never makes a turn coded on the gauge', () =
     renderWorkbench()
 
     await waitFor(() => expect(listCoders).toHaveBeenCalledWith(true))
-    await waitFor(() => expect(
-      screen.getByRole('progressbar', { name: 'Coding progress' }),
-    ).toHaveAttribute('aria-valuenow', '1'))
+    await waitFor(() => expect(gauge()).toHaveAccessibleName(/^1\/2 coded/))
   })
 })
 
@@ -670,31 +667,102 @@ function renderWithAppRetry() {
   )
 }
 
-const gauge = () => screen.queryByRole('progressbar', { name: 'Coding progress' })
+/** The count, which is the "fully coded" button's label since #1629. */
+const gauge = () => screen.queryByRole('button', { name: /participant segments? (has|have) a code/ })
+
+describe('#1629 — the "fully coded" button on the conversation page', () => {
+  const openPanel = async () => {
+    await waitFor(() => expect(gauge()).not.toBeNull())
+    fireEvent.click(gauge()!)
+    return screen.findByRole('dialog')
+  }
+
+  it('blind, its count says so', async () => {
+    listCoders.mockResolvedValue([
+      { id: 1, username: 'Alice', display_color: null, archived: false },
+      { id: 2, username: 'Bob', display_color: null, archived: false },
+    ])
+    renderWorkbench()
+    await waitFor(() => expect(gauge()).toHaveAccessibleName(
+      '1/2 coded, 1 of 2 participant segments has a code (colleagues hidden)'))
+  })
+
+  it('its link is the page’s own jump to a turn without a code', async () => {
+    renderWorkbench()
+    const panel = await openPanel()
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Show the segment without one' }))
+    await waitFor(() => expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true'))   // turn 51
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('a code made anywhere in the app re-reads the marks, through this page’s own list', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderWorkbench(qc)
+    await waitFor(() => expect(listMarks).toHaveBeenCalledWith(1, { conversation_id: 9 }))
+    await screen.findAllByRole('option')
+    const asked = listMarks.mock.calls.length
+    listCodes.mockResolvedValue({ codes: [...CODES, makeCode(9, 3, 'Grading')], total: 3 })
+    await act(() => qc.invalidateQueries({ queryKey: ['codes', 1] }))
+    await waitFor(() => expect(listMarks.mock.calls.length).toBe(asked + 1))
+  })
+
+  it('an open panel does not follow a move to another conversation already read', async () => {
+    const CONV10 = { ...CONVERSATION, id: 10, name: 'Interview 10' }
+    getConversation.mockImplementation(async (_p: number, id: number) => (id === 10 ? CONV10 : CONVERSATION))
+    listConversations.mockResolvedValue([CONVERSATION, CONV10])
+    listSegments.mockImplementation(async (cid: number) => ({
+      segments: cid === 10 ? [segment(61, 0, 'Ten one.', { conversation_id: 10 })] : SEGMENTS,
+      total: 2, coded_count: 0, participant_total: 2, participant_coded: 0,
+    }))
+    function Go() {
+      const navigate = useNavigate()
+      return <>{[9, 10].map(id => (
+        <button key={id} type="button" onClick={() => navigate(`/projects/1/conversations/${id}`)}>go-to-{id}</button>
+      ))}</>
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ThemeProvider><TooltipProvider>
+          <MemoryRouter initialEntries={['/projects/1/conversations/10']}>
+            <Go />
+            <VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 48 }}>
+              <Routes>
+                <Route path="/projects/:projectId/conversations/:conversationId" element={<CodingWorkbench />} />
+              </Routes>
+            </VirtuosoMockContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider></ThemeProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    fireEvent.click(screen.getByText('go-to-9'))
+    await waitFor(() => expect(document.getElementById('segment-51')).not.toBeNull())
+    await openPanel()
+    fireEvent.click(screen.getByText('go-to-10'))   // cached, so the toolbar never unmounts
+    await waitFor(() => expect(document.getElementById('segment-61')).not.toBeNull())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
 
 describe('#963 — the gauge and the transcript wait for the segment list', () => {
   it('READY: the gauge states the real coverage and the transcript renders (positive control)', async () => {
     renderWithAppRetry()
 
-    const bar = await screen.findByRole('progressbar', { name: 'Coding progress' })
-    expect(bar).toHaveAttribute('aria-valuenow', '1')
-    expect(bar).toHaveAttribute('aria-valuemax', '2')
-    expect(bar).toHaveAttribute('aria-valuetext', expect.stringContaining('1 of 2 participant segments coded'))
+    await waitFor(() => expect(gauge()).toHaveAccessibleName('1/2 coded, 1 of 2 participant segments has a code'))
     expect(screen.queryByText('Loading segments…')).not.toBeInTheDocument()
     expect(screen.queryByText('No segments found')).not.toBeInTheDocument()
   })
 
-  it('LOADING: no progressbar at all, and the transcript says it is loading', async () => {
+  it('LOADING: no count at all, and the transcript says it is loading', async () => {
     listSegments.mockReturnValue(new Promise(() => {})) // never settles
     renderWithAppRetry()
 
     // The page gate resolves first (project + conversation), so the toolbar is up.
     expect(await screen.findByRole('button', { name: 'Codebook' })).toBeInTheDocument()
 
-    // A fake 0-of-0 is worse than no gauge: `aria-valuemax="0"` is a degenerate
-    // range AND the number is false.
+    // A fake 0-of-0 is worse than no count: the number is false.
     expect(gauge()).toBeNull()
-    expect(screen.queryByText(/participant segments coded/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\d+\/\d+ coded/)).not.toBeInTheDocument()
     expect(screen.queryByText('No segments found')).not.toBeInTheDocument()
 
     const notice = await screen.findByText('Loading segments…')
@@ -740,16 +808,14 @@ describe('#963 — the gauge and the transcript wait for the segment list', () =
     await waitFor(() => expect(listSegments).toHaveBeenCalledTimes(2))
   })
 
-  it('ONE gauge, not two — the bar inside the region carries no semantics of its own', async () => {
-    // #351/#352 gave `SegmentProgressBar` its own `role="progressbar"` named
-    // "Coding progress"; J1 3c wrapped it in a region with the SAME role and
-    // name. Two nested progressbars stated the same count, and only the OUTER
-    // one carries the blind-scope qualifier. Pinned as an ARITY check: a
-    // `length > 0` assertion is satisfied by exactly the state that was wrong.
+  it('the count is said ONCE — the bar inside the button carries no semantics of its own', async () => {
+    // #351/#352 gave `SegmentProgressBar` its own `role="progressbar"` inside a region
+    // with the SAME role and name, so one count was stated twice, and only the outer one
+    // said whose coding it was. The button's name says both since #1629; the bar is drawing.
     renderWithAppRetry()
 
-    await screen.findByRole('progressbar', { name: 'Coding progress' })
-    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
+    await waitFor(() => expect(gauge()).toBeInTheDocument())
+    expect(screen.queryAllByRole('progressbar')).toHaveLength(0)
   })
 
   it('"Jump to uncoded" cannot act on an unknown list, so it is not operable', async () => {
@@ -1139,6 +1205,63 @@ describe('#1766 — a selection holds only the segments the filters show', () =>
     await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(52, 7, 6))
   })
 
+  // 🔴 #2221 — RUN in both browsers: `r` on one turn, a click on another, 3, and the FIRST turn had the 3.
+  it('🔴 #2221: another turn chosen closes the scale, by mouse, by arrow and by Escape', async () => {
+    renderWorkbench()
+    const rows = await screen.findAllByRole('option')
+    const acts: [string, () => void][] = [
+      ['a click', () => fireEvent.mouseDown(rows[0], { button: 0 })],
+      ['an arrow', () => fireEvent.keyDown(document.body, { key: 'ArrowUp' })],
+      ['Escape on the list', () => fireEvent.keyDown(document.body, { key: 'Escape' })],
+    ]
+    for (const [what, act] of acts) {
+      fireEvent.mouseDown(rows[1], { button: 0 })   // turn 52: Engagement rated 0
+      fireEvent.keyDown(window, { key: 'r' })
+      await screen.findByTestId('magnitude-strip')   // positive control
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      act()
+      expect(screen.queryByTestId('magnitude-strip'), what).toBeNull()
+    }
+    expect(setMagnitude).not.toHaveBeenCalled()
+  })
+
+  // Decided 2026-12-27: the recording moves on by itself, so the scale stays, names its turn and rates it. (No
+  // recording is attached here: the transcript's own clock drives the same selection.)
+  it('🔴 #2221: a turn that plays on leaves the scale open; it names its turn, and rates that one', async () => {
+    const at = [segment(51, 0, 'The first turn of the interview.', { ...SEGMENTS[1], id: 51, text: 'The first turn of the interview.', sequence_order: 0, start_time: 0, end_time: 0.3 }),
+      segment(52, 1, 'The second turn.', { start_time: 0.3, end_time: 60 })]
+    listSegments.mockResolvedValue({ segments: at, total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 })
+    renderWorkbench()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[0], { button: 0 })
+    fireEvent.keyDown(window, { key: 'r' })
+    const strip = await screen.findByTestId('magnitude-strip')
+    expect(within(strip).queryByTestId('magnitude-passage')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Play transcript/ }))
+    await waitFor(() => expect(document.getElementById('segment-52')).toHaveAttribute('aria-selected', 'true'), { timeout: 3000 })
+    expect(within(strip).getByTestId('magnitude-passage')).toHaveTextContent('P1: “The first turn of the interview.”')
+    // Clicking the turn it moved on to is the researcher's choice, though the selection does not change.
+    const second = document.getElementById('segment-52')!
+    fireEvent.keyDown(within(strip).getByRole('radiogroup'), { key: '4' })
+    await waitFor(() => expect(setMagnitude).toHaveBeenCalledWith(51, 7, 4))
+    fireEvent.keyDown(window, { key: '1' })   // Engagement on turn 52: its own scale opens
+    expect(within(await screen.findByTestId('magnitude-strip')).queryByTestId('magnitude-passage')).toBeNull()
+    fireEvent.mouseDown(second, { button: 0 })
+    expect(screen.getByTestId('magnitude-strip'), 'its own turn, clicked').toBeInTheDocument()
+  })
+
+  it('#2221: a filter that hides the turn just coded leaves its scale open, and the scale names the turn', async () => {
+    const two = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' }]
+    listSegments.mockResolvedValue({ segments: two, total: 2, coded_count: 1, participant_total: 2, participant_coded: 1 })
+    renderWorkbench()
+    fireEvent.mouseDown((await screen.findAllByRole('option'))[1], { button: 0 })
+    fireEvent.keyDown(window, { key: 'r' })
+    await screen.findByTestId('magnitude-strip')
+    fireEvent.click(screen.getByRole('button', { name: /^Speaker/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'P2' }))   // hide P2 (turn 52)
+    await waitFor(() => expect(document.getElementById('segment-52')).toBeNull())
+    expect(screen.getByTestId('magnitude-passage')).toHaveTextContent('P2: “The second turn.”')
+  })
+
   it('a link to a turn a filter hides clears that filter, so the turn is shown and selected — not dropped', async () => {
     const twoSpeakers = [SEGMENTS[0], { ...SEGMENTS[1], speaker_id: 2, speaker_name: 'P2' }]
     listSegments.mockResolvedValue({ ...quotedPage, segments: twoSpeakers })
@@ -1264,7 +1387,12 @@ describe('#1841 (b) — a ?segment= link to a turn a merge hid says so', () => {
     // applied twice was never reset, so every later `?segment=` was ignored (the review's find).
     function LinkTo51() {
       const navigate = useNavigate()
-      return <button type="button" onClick={() => navigate(linked(51))}>link-to-51</button>
+      return (
+        <>
+          <button type="button" onClick={() => navigate(linked(51))}>link-to-51</button>
+          <output>{useLocation().search || 'spent'}</output>
+        </>
+      )
     }
     const info = vi.spyOn(toast, 'info')
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -1285,6 +1413,9 @@ describe('#1841 (b) — a ?segment= link to a turn a merge hid says so', () => {
       </QueryClientProvider>,
     )
     await waitFor(() => expect(info).toHaveBeenCalledWith(LINKED_PASSAGE_HIDDEN_MESSAGE, { id: LINKED_PASSAGE_HIDDEN_TOAST_ID }))
+    // The sentence is said BEFORE the cleared address lands, and the flag holds until it does:
+    // a click in between is the same link still, which no researcher can make.
+    await screen.findByText('spent')
     fireEvent.click(screen.getByText('link-to-51'))
     await waitFor(() => expect(screen.getByRole('listbox')).toHaveAttribute('aria-activedescendant', 'segment-51'))
   })

@@ -14,6 +14,8 @@ import {
 } from '@/lib/coding-progress'
 import type { CoderLens } from '@/lib/coder-color'
 import type { ListStatus } from '@/lib/list-status'
+import { useCodebookGuard } from '@/lib/codebook-guard'
+import { typedCodeMatch } from '@/lib/typed-code'
 
 interface InlineCodeActionsProps {
   projectId: number
@@ -216,6 +218,25 @@ export default function InlineCodeActions({
   // #961 — `exactMatch` is only a check once the list has answered.
   const canCreateTyped = codesStatus === 'ready' && searchTrimmed.length > 0 && !exactMatch
 
+  const guardCodebook = useCodebookGuard()
+  const createTyped = () => guardCodebook('add', () => createAndApplyMutation.mutate(searchTrimmed))
+
+  const pickCode = (codeId: number) => {
+    if (viewerApplied(codeId)) return
+    if (onApplyCode) {
+      // The host records history and opens the rating strip; this component still owns its
+      // own popover state.
+      setAddCodeOpen(false)
+      setCodeSearch('')
+      onApplyCode(codeId)
+    } else {
+      addCodeMutation.mutate(codeId)
+    }
+  }
+
+  // #2061 — the Codes panels' rule: Enter picks the match, and creates only when there is none.
+  const typedMatch = codesStatus === 'ready' ? typedCodeMatch(filteredCodes, codeSearch) : undefined
+
   // Render one chip per (code, coder) via the single INV-3 chokepoint (#441) when
   // we have per-application details. Otherwise (no attribution to show) collapse
   // to distinct codes, so a per-coder bare array doesn't render the same code N
@@ -308,15 +329,22 @@ export default function InlineCodeActions({
           aria-label="Add a code"
           className="w-56 p-2"
           align="start"
-          onFocusOutside={keepOpenOnFocusOutside ? (e) => e.preventDefault() : undefined}
+          // Stays open under the frozen-codebook warning, so *Cancel* returns to the typed name.
+          onFocusOutside={(e) => {
+            if (keepOpenOnFocusOutside || (e.target as Element).closest('[role="alertdialog"]')) e.preventDefault()
+          }}
         >
           <Input
             value={codeSearch}
             onChange={e => setCodeSearch(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Enter' && canCreateTyped) {
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+              if (typedMatch) {
                 e.preventDefault()
-                createAndApplyMutation.mutate(searchTrimmed)
+                pickCode(typedMatch.id)
+              } else if (canCreateTyped) {
+                e.preventDefault()
+                createTyped()
               }
             }}
             placeholder="Search or create code…"
@@ -329,19 +357,8 @@ export default function InlineCodeActions({
               return (
                 <button
                   key={c.id}
-                  className={`w-full flex items-center gap-2 px-2 py-1 rounded text-xs text-left hover:bg-mm-surface-hover ${applied ? 'opacity-50 cursor-default' : ''}`}
-                  onClick={() => {
-                    if (applied) return
-                    if (onApplyCode) {
-                      // The host records history and opens the rating strip; this
-                      // component still owns its own popover state.
-                      setAddCodeOpen(false)
-                      setCodeSearch('')
-                      onApplyCode(c.id)
-                    } else {
-                      addCodeMutation.mutate(c.id)
-                    }
-                  }}
+                  className={`w-full flex items-center gap-2 px-2 py-1 rounded text-xs text-left hover:bg-mm-surface-hover ${applied ? 'opacity-50 cursor-default' : ''} ${c === typedMatch ? 'bg-mm-surface-hover' : ''}`}
+                  onClick={() => pickCode(c.id)}
                   disabled={applied}
                 >
                   <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: getCodeColor(c) }} />
@@ -353,7 +370,7 @@ export default function InlineCodeActions({
             {canCreateTyped && (
               <button
                 className="w-full flex items-center gap-2 px-2 py-1 rounded text-xs text-left hover:bg-mm-surface-hover text-mm-blue-text font-medium"
-                onClick={() => createAndApplyMutation.mutate(searchTrimmed)}
+                onClick={createTyped}
                 disabled={createAndApplyMutation.isPending}
               >
                 <Plus className="w-3 h-3 flex-shrink-0" />

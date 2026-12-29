@@ -10,7 +10,9 @@ import json
 import math
 import re
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from collections import defaultdict
 
 from ..database import get_db
@@ -35,7 +37,9 @@ from ..services.coding_layers import (
     visible_target_filter,
 )
 from ..services.metrics import (
-    COMPOSITE_SEPARATOR, VALID_OPERATORS, resolve_dataset_column, resolve_input_source_labels,
+    COMPOSITE_SEPARATOR, VALID_OPERATORS, DecomposeResult, effective_grouping_column_ids, resolve_dataset_column,
+    resolve_dataset_domain, resolve_input_source_labels, _apply_decompose_filter,
+    _domain_member_column_ids, _resolve_grouping_siblings, decompose_domain_sources,
 )
 from ..services.scale_scores import scale_score_metrics  # #1177
 from ..services.participant_scores import (  # #1608
@@ -44,8 +48,14 @@ from ..services.participant_scores import (  # #1608
 )
 from ..services.rating_withholding import rating_withholding  # #1615
 from ..services.statistical_tests import _order_columns_by_domain_sequence  # #1244
-from ..services.grouping import load_grouping_values, order_value_labels
+from ..services.comparison_basis import CORRECTION_CSV_LABEL
+from ..services.comparisons import compared_groups
+from ..services.groupings_tried import saved_sentence as groupings_tried_sentence  # #1607 E-2
+from ..services.participant_dataset import MANAGED_KIND_PARTICIPANTS
+from ..services.people_grouping import left_out_note
+from ..services.grouping import MISSING_GROUP_LABEL, order_value_labels
 from ..services.missing_values import column_missing_rules, is_missing
+from ..services.multiplicity import saved_comparison_correction, saved_list_correction  # #2018, #1859
 from ..services.value_labels import answer_label_resolver  # #1332, D56
 from ..services.recode import (
     _parse_exclude_values,
@@ -66,7 +76,7 @@ from ..services.code_sets import (
 from ..services.undefined_stats import UNDEFINED_REASONS
 from ..auth import get_current_user
 from .helpers import (
-    _get_project_or_404, coder_scope_filename_suffix, coder_scope_names, parse_int_list,
+    _get_project_or_404, coder_scope_filename_suffix, coder_scope_names, in_pieces, parse_int_list,
 )
 from .export_helpers import _build_category_tree_and_chains, csv_safe
 
@@ -269,6 +279,21 @@ def _emits_text_cell(col: DatasetColumn) -> bool:
     return col.column_type in _TEXT_CELL_TYPES
 
 
+def _without_numbers(db: Session, columns: list[DatasetColumn]) -> set[int]:
+    """The columns an analysis of NUMBERS must leave out, as the app does (#2018, #1550 a).
+
+    The app reads ``value_numeric``. A category's cells are text in the script's data, and
+    ``.mm_num`` falls back to the 1..K position of each label, so a correlation or a test
+    of one is of the alphabet. ⚠️ Asked of the VALUES, never of the type: a category with
+    declared codes holds numbers, and the app does compare it."""
+    return {
+        col.id for col in columns
+        if _emits_text_cell(col) and not db.query(DatasetValue.id).filter(
+            DatasetValue.column_id == col.id, DatasetValue.value_numeric.isnot(None),
+        ).first()
+    }
+
+
 def _fmt_level_number(v):
     """Render a numeric level the way the CSV does — `2`, not `2.0`.
 
@@ -412,6 +437,9 @@ def _get_factor_mapping(
         # Same int-when-integral rendering the numeric branch uses, so the
         # registry reads `c(1, 2)` on both paths rather than `c(1.0, 2.0)`.
         codes = [c if c is None else _fmt_level_number(c) for c in codes]
+        # 🔴 #2214 — and the cell of an answer that starts like a formula carries `csv_safe`'s
+        # quote. Without it here, everybody who answered "@ana" was NA; the label has none.
+        levels = [csv_safe(l) for l in levels]
     else:
         # The cell is `value_numeric`. For a REVERSE primary that is the
         # REFLECTED score, not the mapping's forward code (#583) — the offset
@@ -509,14 +537,18 @@ def _observed_unnumbered_answers(db: Session, column: DatasetColumn) -> list[tup
     return [(a, counts[a]) for a in order_value_labels(set(counts))]
 
 
-def _unnumbered_answers_note(r_name: str, answers: list[tuple[str, int]]) -> str:
+def _unnumbered_answers_note(
+    r_name: str, answers: list[tuple[str, int]], *, answers_read: bool = False,
+) -> str:
     """#1677 D365 — the one sentence the script says about a column's answers with no number,
-    as a comment AND a printed line."""
+    as a comment AND a printed line. ``answers_read``: a saved analysis groups by the answers
+    themselves or counts them (`_needs_its_answers`), so there the script does count them."""
     total = sum(n for _, n in answers)
     which = ", ".join(f"“{a}” {n}" for a, n in answers)
     noun = "answer has" if total == 1 else "answers have"
     return (f"{r_name}: {total} {noun} no number ({which}); Mixed Measures counts them as a "
-            "category, this script cannot.")
+            "category, this script "
+            + ("only in the saved analyses below." if answers_read else "cannot."))
 
 
 def _get_observed_values(db: Session, column: DatasetColumn) -> list[str]:
@@ -547,6 +579,168 @@ def _get_observed_values(db: Session, column: DatasetColumn) -> list[str]:
     )
 
 
+def _primary_recode(col: DatasetColumn) -> RecodeDefinition | None:
+    return next((rd for rd in col.recode_definitions if rd.is_primary), None)
+
+
+def _answer_levels(db: Session, col: DatasetColumn) -> list[str]:
+    """A variable's answers in the order the app lists them (`compute_frequency_distribution`):
+    its declared labels, chosen or not, then every other answer given. Without the space around
+    one: the app counts it so, and `read_csv` trims the cell."""
+    rules = column_missing_rules(col)
+    try:
+        declared = json.loads(col.scale_labels) if isinstance(col.scale_labels, str) else col.scale_labels
+    except json.JSONDecodeError:
+        declared = None
+    declared = [str(l) for l in declared if not is_missing(str(l), rules)] if isinstance(declared, list) else []
+    return list(dict.fromkeys(v.strip() for v in [*declared, *_get_observed_values(db, col)]))
+
+
+def _number_as_r_writes_it(number: float) -> str:
+    """`as.character()` of a number: 15 digits, and the shorter of the two notations, so 100000
+    is `1e+05` in R where the answer in the app is `100000` (checked against R 4.3.3)."""
+    d = Decimal(format(float(number), ".15g")).normalize()
+    if not d.is_finite() or d == 0:
+        return "0" if d == 0 else str(number)
+    sign, digits, _ = d.as_tuple()
+    rest = "".join(map(str, digits[1:]))
+    power = d.adjusted()
+    short = "%d%s%se%+03d" % (digits[0], "." if rest else "", rest, power)
+    whole = format(abs(d), "f")
+    return ("-" if sign else "") + (short if len(short) < len(whole) else whole)
+
+
+def _needs_its_answers(db: Session, col: DatasetColumn, cells: set[tuple]) -> bool:
+    """Whether the script would name this variable's answers differently from the app: as its
+    groups (row 62, 3b), and where an analysis counts them, looks for one by its words, or leaves
+    one out (#2163 — the share of *Yes* read 0%, and `999.0` stayed in a mean).
+
+    The app names a group by the ANSWER (`answer_label_resolver` over the stored text). A
+    yes/no or rating variable's cell in the data file is its NUMBER, and R names that by the
+    factor's label, or by the number itself. The two agree for an answer stored as its declared
+    label. They do not for digits with labels declared beside them ("1" in the app, "Never" in
+    R), or for words with none ("Often" in the app, 2 in R): the script's groups then had other
+    names, and since a group is EXCLUDED by its name, the script went on testing one the app had
+    left out (p = .655 over four groups, .563 over three), without a word.
+
+    ``cells`` are the column's distinct ``(value_text, value_numeric)`` pairs.
+    """
+    if _emits_text_cell(col):
+        return False
+    # A computed variable is given no factor: its cell stays a number.
+    mapping = None if col.source == "computed" else _get_factor_mapping(db, col, _primary_recode(col))
+    label_of = {float(v): str(l) for v, l in zip(mapping["levels"], mapping["labels"])
+                if isinstance(v, (int, float))} if mapping else None
+    rules = column_missing_rules(col)
+    as_label = answer_label_resolver(col)
+    for text, number in cells:
+        app = as_label(text) if text and not is_missing(text, rules) else None
+        if number is None:
+            script = None
+        elif label_of is None:
+            script = _number_as_r_writes_it(number)
+        else:
+            script = label_of.get(float(number))
+        if app != script:
+            return True
+    return False
+
+
+#: Which keys of a saved analysis name the variables that form its groups, by the tab it was saved
+#: on. (A cross-tab's two variables are axes, not groups, and have their own levels.)
+_GROUPING_KEYS = {
+    "comparisons": ("compare_by", "compare_by_2"),
+    "descriptives": ("grouping_column_id", "grouping_column_id_2"),
+}
+
+
+def _saved_grouping_ids(db: Session, materials: list[Material], metrics: list[MetricDefinition]) -> list[int]:
+    """The variables that form the groups of a saved comparison, chart, metric or test, each once.
+    ``metrics``: the saved metrics and those a saved test was run on, whose own siblings in a
+    variable group's other datasets form its groups too."""
+    ids: dict[int, None] = {}
+    for m in materials:
+        try:
+            cfg = json.loads(m.config) if isinstance(m.config, str) else m.config
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(cfg, dict):
+            ids.update(dict.fromkeys(
+                cid for key in _GROUPING_KEYS.get(m.source_tab, ())
+                if isinstance(cid := cfg.get(key), int) and not isinstance(cid, bool)))
+    cache: dict = {}
+    for metric in metrics:
+        ids.update(dict.fromkeys(sorted(effective_grouping_column_ids(db, metric, _cache=cache))))
+    return list(ids)
+
+
+def _answers_a_saved_analysis_reads(
+    db: Session, materials: list[Material], metrics: list[MetricDefinition],
+) -> dict[int, bool]:
+    """#2163 — the variables a saved analysis reads by their WORDS, each once: True where it
+    counts them (a frequency, a cross-tab), False where it only looks for some of them (a rule
+    over words, the answers left out). ``metrics``: the saved ones and those a saved test was
+    run on."""
+    read: dict[int, bool] = {}
+
+    def add(ids, counts: bool) -> None:
+        for i in ids:
+            if isinstance(i, int) and not isinstance(i, bool):
+                read[i] = read.get(i, False) or counts
+
+    def listed(cfg: dict, key: str) -> list:
+        return value if isinstance(value := cfg.get(key), list) else []
+
+    for m in materials:
+        try:
+            cfg = json.loads(m.config) if isinstance(m.config, str) else m.config
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(cfg, dict):
+            continue
+        if cfg.get("cross_tab_column_id"):
+            add([*listed(cfg, "column_ids")[:1], cfg["cross_tab_column_id"]], True)
+        if m.source_tab != "descriptives":
+            continue
+        rule = cfg.get("proportion_config")
+        by_words = (cfg.get("metric_type") == "proportion" and isinstance(rule, dict)
+                    and rule.get("mode", "numeric") != "numeric")
+        counts = cfg.get("metric_type") == "frequency_distribution"
+        if counts or by_words or listed(cfg, "exclude_values"):
+            add(listed(cfg, "column_ids"), counts)
+            for did in listed(cfg, "domain_ids"):
+                if isinstance(did, int):
+                    add(sorted(_domain_member_column_ids(db, did)), counts)
+    for metric in metrics:
+        counts = metric.metric_type == "frequency_distribution"
+        if counts or _parse_exclude_values(metric):
+            add([metric.input_source_id] if metric.input_source_type == "dataset_column" else
+                sorted(_domain_member_column_ids(db, metric.input_source_id)), counts)
+    return read
+
+
+class _AnswerColumns:
+    """Where the script reads a variable's ANSWERS (#2163): its own column, or the one beside it
+    that holds the app's words when the two differ (`_needs_its_answers`). A variable group, and a
+    part of one, is a reference to several R names, so its answers are several names as well."""
+
+    def __init__(self, names: dict[str, str]):
+        self._names = names                          # R name -> the R name of its answers
+        self._members: dict[str, list[str]] = {}     # a group's reference -> its variables
+
+    def know_group(self, ref: str, members: list[str]) -> None:
+        self._members[ref] = members
+
+    def of(self, r_name: str) -> str:
+        """The R name, or the group's reference, to read the answers from."""
+        if not _is_domain_ref(r_name):
+            return self._names.get(r_name, r_name)
+        members = self._members[r_name]      # a group nobody named here is a mistake, never a guess
+        if not any(m in self._names for m in members):
+            return r_name
+        return _r_string_vector([self._names.get(m, m) for m in members])
+
+
 # Qualifying column types for R export
 _R_EXPORT_TYPES = {
     ColumnType.ORDINAL,
@@ -556,43 +750,6 @@ _R_EXPORT_TYPES = {
     ColumnType.PERCENTAGE,
     ColumnType.DEMOGRAPHIC,
 }
-
-
-def _effective_group_values(
-    db: Session,
-    project_id: int,
-    grouping_column_id: int,
-    exclude_groups: list[str],
-) -> list[str]:
-    """The groups a comparison actually runs over, in the app's own order.
-
-    Single-sourced against `services/comparisons.py::compute_group_comparison`,
-    which builds `order_value_labels(set(g for g in group_map.values() if g))`
-    and then drops `exclude_groups`. Three details are all load-bearing:
-
-    * `load_grouping_values` applies the column's missing rules (#384/#592), so
-      an "N/A"-class label is not a group.
-    * **falsy values are dropped** — the previous inline version kept `""`,
-      which could inflate the count past the 2-group boundary and flip the
-      emitted test.
-    * `order_value_labels` (#406) is what makes "the first two groups" mean the
-      same thing here as in `_run_t_test`.
-    """
-    grp_col = db.get(DatasetColumn, grouping_column_id)
-    if grp_col is None:
-        return []
-    grp_row_ids = [
-        rid for (rid,) in db.query(DatasetRow.id)
-        .filter(DatasetRow.dataset_id == grp_col.dataset_id).all()
-    ]
-    grp_vals = load_grouping_values(
-        db, grouping_column_id, grp_row_ids, project_id=project_id
-    )
-    excluded = set(exclude_groups)
-    return [
-        g for g in order_value_labels({g for g in grp_vals.values() if g})
-        if g not in excluded
-    ]
 
 
 # #1636: `metrics.COMPOSITE_SEPARATOR` as the body of an R string literal, its
@@ -608,19 +765,47 @@ def _r_string_vector(values: list[str]) -> str:
     return "c(" + ", ".join(f'"{_escape_r_string(v)}"' for v in values) + ")"
 
 
-def _metric_group_values(db: Session, metric_def: MetricDefinition) -> list[str]:
-    """The groups the app shows for a saved metric over ONE column, in its order (#1636).
+#: A saved chart or metric grouped by a variable the script has no column for.
+_NOT_CARRIED_R = "# Skipped: grouped in Mixed Measures by a variable this export does not carry."
 
-    The groups are the app's own: `metrics.resolve_dataset_column` groups the
-    metric's rows (the grouping column's missing rules, #384; a record missing
-    either variable of a two-variable grouping is in no group), and the app shows
-    every group but that no-group bucket, ordered by `order_value_labels` (#406).
-    Asked once here rather than re-derived, so the script's groups cannot drift
-    from the app's — the comparisons' `_effective_group_values` reads the
-    grouping column alone, which is not the set a metric's results hold.
+#: Why the app makes no groups of a variable group, where the script would (`PEOPLE_COUNTED_TWICE`).
+_COUNTED_TWICE_R = ("its datasets share participants, so one person would count more than once"
+                    " (as in Mixed Measures).")
+
+
+@dataclass(frozen=True)
+class _AppGroups:
+    """The groups the app makes of a saved metric, for the script that must reproduce them."""
+
+    #: In the app's order.
+    values: list[str]
+    #: `people_grouping.records_left_out`, when the groups are read through participants.
+    left_out: dict | None = None
+    #: Why the app makes none (`PEOPLE_COUNTED_TWICE`).
+    refused: str | None = None
+
+
+def _groups_in_the_app(db: Session, metric_def) -> _AppGroups:
+    """The groups the app shows for a metric, saved or only described by a saved chart (#1636).
+
+    Asked of the app's own resolvers (the grouping column's missing rules, #384; a record missing
+    either variable of a two-variable grouping is in no group; a participant's answer for a
+    variable of the participant table, D410), and the app shows every group but the no-group
+    bucket, ordered by `order_value_labels` (#406). Asked rather than re-derived, so the script's
+    groups cannot drift from the app's: the grouping column read alone is not the set a metric's
+    results hold.
     """
-    grouped = resolve_dataset_column(metric_def, db)
-    return order_value_labels({g for g in grouped if g is not None})
+    if metric_def.input_source_type == "dataset_domain":
+        resolved = resolve_dataset_domain(metric_def, db)
+        found = {g for by_group in resolved.values() for g in by_group}
+    else:
+        resolved = resolve_dataset_column(metric_def, db)
+        found = set(resolved)
+    return _AppGroups(
+        values=order_value_labels(found - {None}),
+        left_out=resolved.left_out,
+        refused=resolved.refused,
+    )
 
 
 def _is_domain_ref(r_name: str) -> bool:
@@ -634,8 +819,12 @@ def _is_domain_ref(r_name: str) -> bool:
 
     Every emission that interpolates a metric input as `data$<name>` has to ask
     this question; the two helpers below answer it once each.
+
+    #2047: so does one PART of a group a chart splits by item — its variables as a
+    `c("…")` of R names (`_r_string_vector`), pooled as the whole group's are. An R
+    name never starts with `c(` (the slug family: letters, digits, `_`).
     """
-    return r_name.startswith("domains$")
+    return r_name.startswith(("domains$", "c("))
 
 
 def _numeric_vector_r(r_name: str) -> str:
@@ -655,20 +844,31 @@ def _numeric_vector_r(r_name: str) -> str:
     return f'.mm_num(data${r_name}, "{r_name}")'
 
 
-def _text_vector_r(r_name: str) -> str:
+def _text_vector_r(r_name: str, answers: _AnswerColumns) -> str:
     """The R expression yielding this metric input's values as TEXT (levels).
 
     The frequency/proportion emissions count LABELS, so they must not go
     through `.mm_num`. ⚠️ `unlist` on a data.frame of factors returns the
     integer level positions — factors lose their class — so the columns are
     coerced with `as.character` first.
+
+    🔴 #2163: ``answers`` has no default. A yes/no or number variable's own column holds numbers,
+    so *Yes* and `999.0` are looked for in the column of its answers.
     """
+    r_name = answers.of(r_name)
     if _is_domain_ref(r_name):
         return (
             f"unlist(lapply(data[, {r_name}, drop = FALSE], as.character),"
             " use.names = FALSE)"
         )
     return f"data${r_name}"
+
+
+def _items_text_r(r_name: str, items: str, answers: _AnswerColumns) -> str:
+    """A group's items to read as text, a column each: ``items``, the frame already made of them,
+    or the frame of their answers where one of them holds numbers for words (#2163)."""
+    read_from = answers.of(r_name)
+    return items if read_from == r_name else f"data[, {read_from}, drop = FALSE]"
 
 
 def _exclusion_vector_r(exclude_values) -> str | None:
@@ -692,9 +892,21 @@ def _exclusion_vector_r(exclude_values) -> str | None:
     return "c(" + ", ".join(f'"{_escape_r_string(v)}"' for v in vals) + ")"
 
 
+def _values_kept_r(r_name: str, excl_r: str | None, answers: _AnswerColumns, *, numbers: bool) -> str:
+    """This input's values as NUMBERS or as TEXT, less the answers the analysis leaves out —
+    judged by the answer's TEXT (a factor's label), the numbers kept in the same order. What a
+    saved mean or proportion computes over, and what a chart of one draws (#2043)."""
+    text_src = _text_vector_r(r_name, answers)
+    src = _numeric_vector_r(r_name) if numbers else text_src
+    if excl_r:
+        src = f".mm_drop_excluded({src}, {excl_r}, by = {text_src})"
+    return src
+
+
 def _emit_domain_aggregate_r_lines(
     members_by_dataset: dict[str, list[str]] | None,
     r_name_for_full_set: str,
+    item_values: dict[str, str] | None = None,
 ) -> list[str]:
     """Emit R lines for a domain_aggregate metric, with a #293 cross-dataset
     transparency block when members span 2+ datasets.
@@ -711,8 +923,21 @@ def _emit_domain_aggregate_r_lines(
             falls back to the original behavior.
         r_name_for_full_set: the R variable already declared for the full
             flattened member list (e.g., "domains$wellness").
+        item_values: item R name → the R expression for the values it counts, where
+            that is not simply its column: an analysis that leaves answers out, or a
+            group with an item that has no numbers, which is not in it (#2171).
+
+    ``na.rm``: an item nobody answered has no mean, and the app leaves it out.
     """
     lines: list[str] = []
+    full_set = [
+        f"domain_means <- colMeans(.mm_num(data[, {r_name_for_full_set}, drop = FALSE]), na.rm = TRUE)"
+    ] if item_values is None else [
+        "domain_means <- c(",
+        ",\n".join(f'  "{n}" = mean({values}, na.rm = TRUE)' for n, values in item_values.items()),
+        ")",
+    ]
+    full_set.append("mean(domain_means, na.rm = TRUE)")
     cross_dataset = members_by_dataset is not None and len(members_by_dataset) > 1
     if not cross_dataset:
         # #693: the equal-weighting caveat is NOT a cross-dataset-only fact. A
@@ -722,9 +947,7 @@ def _emit_domain_aggregate_r_lines(
         # screen. The two must not disagree about what they computed.
         lines.append("# Unweighted mean of item means: each item counts equally,")
         lines.append("# regardless of how many respondents answered it.")
-        lines.append(f"domain_means <- colMeans(.mm_num(data[, {r_name_for_full_set}, drop = FALSE]), na.rm = TRUE)")
-        lines.append("mean(domain_means)")
-        return lines
+        return lines + full_set
 
     # Cross-dataset: the all-up form mirrors compute_domain_aggregate
     # (mean of per-item means). Make the interpretation explicit.
@@ -734,23 +957,27 @@ def _emit_domain_aggregate_r_lines(
     lines.append("# respondent populations (e.g. BQ1 from Board, SQ1 from Staff), so")
     lines.append("# the final mean equally weights each item across datasets.")
     lines.append("# Per-dataset breakdowns follow for transparency.")
-    lines.append(f"domain_means <- colMeans(.mm_num(data[, {r_name_for_full_set}, drop = FALSE]), na.rm = TRUE)")
-    lines.append("mean(domain_means)")
+    lines.extend(full_set)
     lines.append("")
     # Sort dataset names for deterministic output.
     for ds_name in sorted(members_by_dataset.keys()):
-        r_names = members_by_dataset[ds_name]
+        r_names = [n for n in members_by_dataset[ds_name] if item_values is None or n in item_values]
         if not r_names:
             continue
         slug = _dataset_r_prefix(ds_name)
         members_str = ", ".join(f'"{n}"' for n in r_names)
-        ds_name_escaped = _escape_r_string(ds_name)
+        ds_name_escaped = _escape_r_string(csv_safe(ds_name))  # as the file's cell has it (#2214)
         lines.append(f"# {_escape_r_string(ds_name)} subset")
+        if item_values is not None:
+            # An item is in one dataset, so its mean above is its mean there.
+            lines.append(f"{slug}_means <- domain_means[c({members_str})]")
+            lines.append(f"mean({slug}_means, na.rm = TRUE)")
+            continue
         lines.append(
             f"{slug}_subset <- data[data$dataset == \"{ds_name_escaped}\", c({members_str})]"
         )
         lines.append(f"{slug}_means <- colMeans(.mm_num({slug}_subset), na.rm = TRUE)")
-        lines.append(f"mean({slug}_means)")
+        lines.append(f"mean({slug}_means, na.rm = TRUE)")
     return lines
 
 
@@ -798,6 +1025,7 @@ def _build_r_script(
     agreement_left_out_for: list[str] | None = None,
     ratings_left_out: int = 0,
     rating_groups_left_out: int = 0,
+    has_participants: bool = False,
 ) -> str:
     """Build the R script content. Returns the full script string with UTF-8 BOM.
 
@@ -858,7 +1086,7 @@ def _build_r_script(
     if ratings_left_out:
         # #1608 — what the data CSV does not hold, where its reader looks first.
         r_lines.append(
-            f"# {ratings_left_out} participant-table rating column(s) left out. "
+            f"# {ratings_left_out} participant-table column(s) left out. "
             f"{RATING_COLUMNS_WITHHELD_NOTE}"
         )
         if rating_groups_left_out:
@@ -875,9 +1103,12 @@ def _build_r_script(
     # demographic `45,000` became the number 45000, an all-`F` column the
     # logical FALSE and a `1.0` the number 1 — none matches its text level, so
     # `factor()` made every such cell NA, silently.
-    char_cols = [m["r_name"] for m in identifier_cols or []] + [
+    # Row 62 (3a): and the participant ID, which `.mm_of_person` matches on. Guessed, an ID
+    # unlike the ones readr looked at became NA, and that person's records left their group.
+    char_cols = (["participant_id"] if has_participants else []) + [
+        m["r_name"] for m in identifier_cols or []] + [
         m["r_name"] for m in col_meta.values() if _emits_text_cell(m["col"])
-    ]
+    ] + [m["answer_r_name"] for m in col_meta.values() if "answer_r_name" in m]
     if char_cols:
         char_spec = ", ".join(f"`{n}` = col_character()" for n in char_cols)
         r_lines.append(f'data <- read_csv("{project_slug}_data.csv", {_READ_CSV_NA},')
@@ -888,6 +1119,13 @@ def _build_r_script(
         id_names = ", ".join(m["r_name"] for m in identifier_cols)
         r_lines.append(f"# Identifier column(s) ({id_names}) are participant/record IDs kept as")
         r_lines.append("# character for joining external data; no statistics are computed on IDs.")
+    with_answers = [m for m in col_meta.values() if "answer_r_name" in m]
+    words = _AnswerColumns({m["r_name"]: m["answer_r_name"] for m in with_answers})
+    if with_answers:
+        for m in with_answers:
+            r_lines.append(f"# {m['answer_r_name']}: the answers of {m['r_name']} as Mixed Measures names them.")
+        r_lines.append("# A saved analysis groups by them, counts them, and finds in them the answers it looks for")
+        r_lines.append("# or leaves out (the variable itself holds the numbers).")
     r_lines.append("")
 
     # Helper: coerce (ordered) factor columns back to numeric for numeric
@@ -949,6 +1187,23 @@ def _build_r_script(
     r_lines.append("             ci_lower = ci[, 1], ci_upper = ci[, 2],")
     r_lines.append("             row.names = NULL)")
     r_lines.append("}")
+    # #2170: a chart of a variable nobody answered stopped the script, and nothing after it ran: an
+    # empty table has no column of answers to name, and `prop.test` over nobody is an error. ⚠️
+    # Decided when the script RUNS, over the values it is about to draw: a variable is also left
+    # with none when its every answer is excluded, or was given by people in no group.
+    r_lines.append("# Whether there is an answer to draw or compute. With none it says so, and the script")
+    r_lines.append("# carries on to the next variable, as Mixed Measures does.")
+    r_lines.append('.mm_answered <- function(n, name, what = "Not drawn:") {')
+    r_lines.append('  if (n == 0) cat(what, "nobody answered", name, "(or every answer is left out).\\n")')
+    r_lines.append("  n > 0")
+    r_lines.append("}")
+    r_lines.append("# A table of answers as a data frame, a row per answer. An empty one keeps its columns.")
+    r_lines.append(".mm_rows <- function(tab) {")
+    r_lines.append('  cols <- c(if (length(dim(tab)) > 1) "group", "value", "count")')
+    r_lines.append("  if (length(tab) == 0)")
+    r_lines.append("    return(data.frame(group = factor(), value = factor(), count = integer())[cols])")
+    r_lines.append("  setNames(as.data.frame(tab), cols)")
+    r_lines.append("}")
     # #1326 STAT-07 (1.5.9, D57): the app leaves out an answer whose text,
     # trimmed and lower-cased, is in the analysis's exclusion list
     # (`metrics.py`: `val_text.strip().lower() in excludes`). The script's
@@ -999,6 +1254,23 @@ def _build_r_script(
     r_lines.append("  data.frame(count = sum(k), n = n, records = G, pct = p * 100,")
     r_lines.append("             ci_lower = ci[1], ci_upper = ci[2])")
     r_lines.append("}")
+    # #2048 (e): a chart of a group's pooled MEAN draws the app's interval over records —
+    # `metrics._ci_mean_by_record`: t on G - 1 df over the same CR1 variance, none below 3.
+    r_lines.append("# A pooled MEAN's interval counts each record once too: t on G - 1 df over the")
+    r_lines.append("# same variance, and none below three records. `y` is the items' numbers.")
+    r_lines.append(".mm_record_mean <- function(y, ok) {")
+    r_lines.append("  ok <- ok & !is.na(y)")
+    r_lines.append("  m <- rowSums(ok)")
+    r_lines.append("  t <- rowSums(ifelse(ok, y, 0))[m > 0]")
+    r_lines.append("  m <- m[m > 0]")
+    r_lines.append("  G <- length(m)")
+    r_lines.append("  n <- sum(m)")
+    r_lines.append("  est <- if (n > 0) sum(t) / n else NA_real_")
+    r_lines.append("  ci <- c(NA_real_, NA_real_)")
+    r_lines.append("  if (G >= 3) ci <- est + c(-1, 1) * qt(0.975, G - 1) *")
+    r_lines.append("    sqrt(G / (G - 1) * sum((t - est * m)^2) / n^2)")
+    r_lines.append("  data.frame(mean = est, n = n, records = G, ci_lower = ci[1], ci_upper = ci[2])")
+    r_lines.append("}")
     r_lines.append("# The same, per answer category, over a group's items frame.")
     r_lines.append(".mm_record_freq <- function(items, excl = NULL) {")
     r_lines.append("  tx <- as.matrix(as.data.frame(lapply(items, as.character),")
@@ -1008,6 +1280,61 @@ def _build_r_script(
     r_lines.append("  if (length(lv) == 0) return(data.frame(level = character(), count = integer()))")
     r_lines.append("  out <- do.call(rbind, lapply(lv, function(l) .mm_record_prop(tx == l, ok)))")
     r_lines.append("  data.frame(level = lv, out, row.names = NULL)")
+    r_lines.append("}")
+    # #2018 (2026-12-16): a saved correlation's tests, ONE form for every project. The
+    # p-values were `psych::corr.test`'s when the project also held a saved reliability
+    # test (two decimals, and Holm's above the diagonal when nobody had chosen it) and a
+    # bare `cor.test` loop otherwise (a chosen Bonferroni only in a comment). Base R, so it
+    # needs no package. 🔴 No emitted test may halt the script (#1329's rule): `cor.test`
+    # RAISES on fewer than three shared records (two for Spearman), so such a pair is not
+    # tested, as in the app, and is therefore not in the family: `p.adjust` drops an NA.
+    # ⚠️ `exact = FALSE`: R's Spearman is an EXACT test when nothing is tied, and the app's
+    # is the t approximation (scipy's), .0154 against .0102 over eight untied records.
+    r_lines.append("# One row per pair of the variables in `df`: r, the records both hold (n), the")
+    r_lines.append("# pair's own p-value, and that p allowing for every pair tested (`adjust`, a")
+    r_lines.append("# method of p.adjust): the one the stars in Mixed Measures read. A pair that")
+    r_lines.append("# shares fewer than 3 records, or whose variable does not vary in them, is not")
+    r_lines.append("# tested and says so. Spearman's p is the t approximation, as in Mixed Measures")
+    r_lines.append("# (R's default is an exact test when no values are tied).")
+    r_lines.append(".mm_cor_tests <- function(df, method, adjust, adjust_name) {")
+    r_lines.append("  ij <- utils::combn(ncol(df), 2)")
+    r_lines.append("  out <- data.frame(variable = names(df)[ij[1, ]], with = names(df)[ij[2, ]],")
+    r_lines.append("                    r = NA_real_, n = 0L, p = NA_real_, p_adjusted = NA_real_,")
+    r_lines.append("                    not_computed = \"\", stringsAsFactors = FALSE)")
+    r_lines.append("  for (k in seq_len(ncol(ij))) {")
+    r_lines.append("    x <- df[[ij[1, k]]]")
+    r_lines.append("    y <- df[[ij[2, k]]]")
+    r_lines.append("    ok <- !is.na(x) & !is.na(y)")
+    r_lines.append("    x <- x[ok]")
+    r_lines.append("    y <- y[ok]")
+    r_lines.append("    out$n[k] <- length(x)")
+    r_lines.append("    if (length(x) < 3) {")
+    r_lines.append("      out$not_computed[k] <- \"fewer than 3 shared records\"")
+    r_lines.append("    } else if (length(unique(x)) < 2 || length(unique(y)) < 2) {")
+    r_lines.append("      out$not_computed[k] <- \"no variation\"")
+    r_lines.append("    } else {")
+    r_lines.append("      test <- if (method == \"spearman\")")
+    r_lines.append("        cor.test(x, y, method = \"spearman\", exact = FALSE) else cor.test(x, y)")
+    r_lines.append("      out$r[k] <- unname(test$estimate)")
+    r_lines.append("      out$p[k] <- test$p.value")
+    r_lines.append("    }")
+    r_lines.append("  }")
+    r_lines.append("  out$p_adjusted <- p.adjust(out$p, method = adjust)")
+    r_lines.append("  print(out[names(out) != \"not_computed\"], row.names = FALSE)")
+    r_lines.append("  for (k in which(out$not_computed != \"\"))")
+    r_lines.append("    cat(\"Not computed:\", out$variable[k], \"with\", out$with[k],")
+    r_lines.append("        paste0(\"(\", out$not_computed[k], \").\\n\"))")
+    r_lines.append("  tested <- sum(!is.na(out$p))")
+    r_lines.append("  cat(\"p_adjusted: \", adjust_name, \", over the \", tested,")
+    r_lines.append("      if (tested == 1) \" pair tested.\\n\" else \" pairs tested.\\n\", sep = \"\")")
+    r_lines.append("  invisible(out)")
+    r_lines.append("}")
+    r_lines.append("# The same r as a matrix, without the pairs that table did not test.")
+    r_lines.append(".mm_cor_matrix <- function(df, method) {")
+    r_lines.append("  m <- cor(df, use = \"pairwise.complete.obs\", method = method)")
+    r_lines.append("  m[crossprod(!is.na(as.matrix(df))) < 3] <- NA")
+    r_lines.append("  diag(m) <- 1")
+    r_lines.append("  m")
     r_lines.append("}")
     # #1329 (1.5.9, D51/D52): the app leaves a group with too few values out
     # of every test of its row (`services/testable_groups.py`), and the script
@@ -1026,19 +1353,16 @@ def _build_r_script(
     r_lines.append("# is left out and named. With fewer than two groups left the reason is printed")
     r_lines.append("# and NULL returned, so the script carries on. A chosen t-test passes")
     r_lines.append("# `most_groups = 2` and its name: with more groups left than that, the app's")
-    r_lines.append("# refusal is printed. A saved test passes")
+    r_lines.append("# refusal is printed. Where nothing varies (in any group, or for a rank test at")
+    r_lines.append("# all) there is no test either. A saved test passes")
     r_lines.append("# `have_groups` (the fewest and most groups holding a value that it accepts)")
     r_lines.append("# and its name, and outside that range prints the app's refusal.")
-    r_lines.append("# `as_in_app = FALSE` where the grouping variable holds answers with no number,")
-    r_lines.append("# which Mixed Measures counts as groups and this script cannot (named above it).")
     r_lines.append("# `order` is Mixed Measures' order of the groups: the frame's groups follow it, so")
     r_lines.append("# a two-group test compares them the same way round as the app (the sign of t")
     r_lines.append("# and its interval, Mann-Whitney's W).")
     r_lines.append(".mm_testable <- function(y, g, min_n = 2, most_groups = NULL,")
-    r_lines.append("                         have_groups = NULL, test_name = NULL, as_in_app = TRUE,")
-    r_lines.append("                         order = NULL) {")
-    r_lines.append("  as_app <- if (as_in_app) \"as in Mixed Measures.\" else")
-    r_lines.append("    \"(Mixed Measures also counts this variable's answers that have no number, which this script cannot).\"")
+    r_lines.append("                         have_groups = NULL, test_name = NULL, order = NULL) {")
+    r_lines.append("  as_app <- \"as in Mixed Measures.\"")
     r_lines.append("  ok <- !is.na(y) & !is.na(g)")
     r_lines.append("  lv <- levels(factor(g[ok]))")
     # #1550 (b): R's own level order is the factor's (a declared scale's, else the
@@ -1079,11 +1403,73 @@ def _build_r_script(
     r_lines.append("    return(invisible(NULL))")
     r_lines.append("  }")
     r_lines.append("  sel <- g %in% keep")
-    r_lines.append("  data.frame(y = y[sel], g = factor(g[sel], levels = keep))")
+    r_lines.append("  y <- y[sel]")
+    r_lines.append("  g <- g[sel]")
+    # #1859's build: the app refuses a test where nothing varies (`no_variance`:
+    # `comparisons._run_test`). `t.test` RAISES there, so one item everyone answered alike
+    # halted the script, and `aov` prints an F over rounding noise (p = .17) or p = 0.
+    r_lines.append("  varies <- function(v) length(unique(v)) > 1")
+    r_lines.append("  if (!(if (min_n > 1) any(tapply(y, g, varies)) else varies(y))) {")
+    r_lines.append("    cat(\"Not computed:\", if (min_n > 1) \"no group's values vary,\" else \"every value is the same,\",")
+    r_lines.append("        paste0(as_app, \"\\n\"))")
+    r_lines.append("    return(invisible(NULL))")
+    r_lines.append("  }")
+    r_lines.append("  data.frame(y = y, g = factor(g, levels = keep))")
+    r_lines.append("}")
+    # #1191: a comparison by two variables, its groups named as the app names them
+    # (`comparisons._load_grouping_map`): a record with no second value is a group of its own.
+    r_lines.append("# The groups of a comparison by two variables: one per pair of answers.")
+    r_lines.append("# `name_blank = FALSE` where the second answers for a person: a blank is then in no group.")
+    r_lines.append(".mm_crossed <- function(g, g2, name_blank = TRUE) {")
+    r_lines.append("  g <- as.character(g)")
+    r_lines.append("  g2 <- as.character(g2)")
+    r_lines.append(
+        f'  if (name_blank) g2[is.na(g2)] <- "{MISSING_GROUP_LABEL}"'
+    )
+    r_lines.append(
+        f'  ifelse(is.na(g) | is.na(g2), NA_character_, paste(g, g2, sep = "{_R_COMPOSITE_SEPARATOR}"))'
+    )
+    r_lines.append("}")
+    # Row 62 (3a): `people_grouping.load_values_by_person`, over the data file's own column.
+    r_lines.append("# A variable of the participant table answers for a person: each record takes the answer")
+    r_lines.append("# in its own participant's row there. One with no participant, or no answer, has none.")
+    r_lines.append(".mm_of_person <- function(answer, person) {")
+    r_lines.append("  answer <- as.character(answer)")
+    r_lines.append("  known <- !is.na(answer) & !is.na(person)")
+    r_lines.append("  ifelse(is.na(answer), answer[known][match(person, person[known])], answer)")
+    r_lines.append("}")
+    # #1859: a comparison of several variables is a list of tests, corrected as the app
+    # corrects it. ⚠️ Each p is the one R just printed; a test that did not run stays NA,
+    # which `p.adjust` leaves out of the family, as the app does.
+    r_lines.append("# Prints a test and gives its p-value, for the table after a comparison's tests.")
+    r_lines.append(".mm_p <- function(test) {")
+    r_lines.append("  test <- tryCatch(test, error = function(e) {")
+    r_lines.append("    cat(\"Not computed:\", conditionMessage(e), \"\\n\")")
+    r_lines.append("    NULL")
+    r_lines.append("  })")
+    r_lines.append("  if (is.null(test)) return(NA_real_)")
+    r_lines.append("  print(test)")
+    r_lines.append("  if (inherits(test, \"summary.aov\")) test[[1]][[\"Pr(>F)\"]][1] else test$p.value")
+    r_lines.append("}")
+    r_lines.append("# One row per variable of a comparison: its own p-value, and that p allowing for")
+    r_lines.append("# every variable tested (`adjust`, a method of p.adjust): the one the stars in")
+    r_lines.append("# Mixed Measures read. Tukey's pairs are adjusted inside their own variable.")
+    r_lines.append(".mm_cmp_tests <- function(p, adjust, adjust_name) {")
+    r_lines.append("  out <- data.frame(variable = names(p), p = unname(p),")
+    r_lines.append("                    p_adjusted = p.adjust(unname(p), method = adjust),")
+    r_lines.append("                    stringsAsFactors = FALSE)")
+    r_lines.append("  print(out, row.names = FALSE)")
+    r_lines.append("  if (anyNA(out$p)) cat(\"Not tested:\",")
+    r_lines.append("                        paste(out$variable[is.na(out$p)], collapse = \", \"), \"\\n\")")
+    r_lines.append("  tested <- sum(!is.na(out$p))")
+    r_lines.append("  if (tested > 0)")
+    r_lines.append("    cat(\"p_adjusted: \", adjust_name, \", over the \", tested,")
+    r_lines.append("        if (tested == 1) \" variable tested.\\n\" else \" variables tested.\\n\", sep = \"\")")
+    r_lines.append("  invisible(out)")
     r_lines.append("}")
     r_lines.append("")
     # #1636: a saved metric GROUPED in the app is computed per group, over the
-    # app's own groups in its order (`_metric_group_values`) — the loop below
+    # app's own groups in its order (`_groups_in_the_app`) — the loop below
     # wrote the pooled mean under the grouped metric's label. A record whose
     # group is missing, or none of the app's groups, is in no group, as in the
     # app; two grouping variables make one group per pair, named as the app
@@ -1098,6 +1484,11 @@ def _build_r_script(
     r_lines.append(
         f'  ifelse(is.na(g) | is.na(g2), NA_character_, paste(g, g2, sep = "{_R_COMPOSITE_SEPARATOR}"))'
     )
+    r_lines.append("}")
+    r_lines.append("# The first of several variables a record answered: one variable two datasets share.")
+    r_lines.append(".mm_first <- function(...) {")
+    r_lines.append("  answers <- lapply(list(...), as.character)")
+    r_lines.append("  Reduce(function(a, b) ifelse(is.na(a), b, a), answers)")
     r_lines.append("}")
     r_lines.append(".mm_group_summary <- function(y, g, groups, g2 = NULL, drop = NULL) {")
     r_lines.append("  key <- .mm_group_key(g, g2)")
@@ -1158,16 +1549,34 @@ def _build_r_script(
         )
 
     # #1677 D365 — the numeric-cell factor columns holding answers with NO number: the script
-    # names them, and a test grouped by one does not claim to match the app's groups.
-    unnumbered_r_names: set[str] = set()
-
+    # names them.
     def _unnumbered_lines(r_name: str, col: DatasetColumn) -> list[str]:
         answers = _observed_unnumbered_answers(db, col)
         if not answers:
             return []
-        unnumbered_r_names.add(r_name)
-        sentence = _unnumbered_answers_note(r_name, answers)
+        sentence = _unnumbered_answers_note(
+            r_name, answers, answers_read="answer_r_name" in col_meta[col.id])
         return [f"# {_escape_r_string(sentence)}", f'cat("{_escape_r_string(sentence)}\\n")']
+
+    def _text_factor_lines(r_name: str, levels: list[str]) -> list[str]:
+        """A column of answers as a factor. A cell that starts like a formula carries
+        `csv_safe`'s quote, which its label does not (#2163, #2214)."""
+        in_file = [csv_safe(v) for v in levels]
+        return [f"data${r_name} <- factor(data${r_name},",
+                f"  levels = {_r_string_vector(in_file)}"
+                + (")" if in_file == levels else f",\n  labels = {_r_string_vector(levels)})")]
+
+    # #2163: the answers an analysis COUNTS, as a factor in the app's order, a declared answer
+    # nobody chose included: as plain text a table of them came out in the alphabet's order.
+    answer_lines: list[str] = []
+    for m in with_answers:
+        if levels := m.get("answer_levels"):
+            answer_lines += _text_factor_lines(m["answer_r_name"], levels)
+
+    def _number_note(meta: dict, kept_as: str) -> str:
+        """How a variable with no declared labels stands in the data, and where its words are."""
+        said = f"; its answers are in {meta['answer_r_name']}" if "answer_r_name" in meta else ""
+        return f" — included as {kept_as}{said}"
 
     for cid, meta in col_meta.items():
         col = meta["col"]
@@ -1263,7 +1672,7 @@ def _build_r_script(
             else:
                 script_notes.append(
                     f"# {r_name}: ordinal type but no scale labels defined"
-                    " — included as numeric"
+                    f"{_number_note(meta, 'numeric')}"
                 )
 
         elif col_type == ColumnType.BINARY:
@@ -1282,7 +1691,7 @@ def _build_r_script(
             else:
                 script_notes.append(
                     f"# {r_name}: binary type but no labels defined"
-                    " — included as 0/1 numeric"
+                    f"{_number_note(meta, '0/1 numeric')}"
                 )
 
         elif col_type == ColumnType.NOMINAL:
@@ -1301,12 +1710,7 @@ def _build_r_script(
                 # Try distinct observed values
                 observed = _get_observed_values(db, col)
                 if observed:
-                    levels_str = ", ".join(
-                        f'"{_escape_r_string(v)}"' for v in observed
-                    )
-                    nominal_lines.append(f"data${r_name} <- factor(data${r_name},")
-                    nominal_lines.append(f"  levels = c({levels_str}))")
-                    nominal_lines.append("")
+                    nominal_lines += [*_text_factor_lines(r_name, observed), ""]
                 else:
                     script_notes.append(
                         f"# {r_name}: nominal type but no levels defined"
@@ -1316,12 +1720,7 @@ def _build_r_script(
         elif col_type == ColumnType.DEMOGRAPHIC:
             observed = _get_observed_values(db, col)
             if observed:
-                levels_str = ", ".join(
-                    f'"{_escape_r_string(v)}"' for v in observed
-                )
-                nominal_lines.append(f"data${r_name} <- factor(data${r_name},")
-                nominal_lines.append(f"  levels = c({levels_str}))")
-                nominal_lines.append("")
+                nominal_lines += [*_text_factor_lines(r_name, observed), ""]
 
         # numeric / percentage: no factor calls needed
 
@@ -1335,6 +1734,13 @@ def _build_r_script(
         toc_sections.append("Nominal / demographic / binary items (unordered factors)")
         r_lines.append("# ---- Nominal / demographic / binary items (unordered factors) ----")
         r_lines.extend(nominal_lines)
+
+    if answer_lines:
+        toc_sections.append("Answers of the variables a saved analysis counts")
+        r_lines.append("# ---- Answers of the variables a saved analysis counts ----")
+        r_lines.append("# In Mixed Measures' order: the declared answers, then the others.")
+        r_lines.extend(answer_lines)
+        r_lines.append("")
 
     if scale_code_entries:
         r_lines.append("# Level VALUES per factor column — lets .mm_num recover the real")
@@ -1484,6 +1890,7 @@ def _build_r_script(
             domain_key_by_id[_did] = _unique_r_name(
                 _make_r_identifier(all_domain_name_map[_did]), _domain_keys
             )
+            words.know_group(f"domains${domain_key_by_id[_did]}", all_domain_members_map[_did])
 
     # Domain groupings
     if domain_key_by_id:
@@ -1599,9 +2006,172 @@ def _build_r_script(
         meta = col_meta.get(cid)
         return meta["r_name"] if meta else None
 
+    col_id_by_r_name = {m["r_name"]: cid for cid, m in col_meta.items()}
+
+    def _by_person(cid: int | None) -> bool:
+        return bool(cid in col_meta and col_meta[cid].get("person_r_name"))
+
+    def _group_r(cid: int | None) -> str | None:
+        """The data column holding the app's group NAMES for a saved chart, metric or test: each
+        record's participant's answer, the answers themselves, or the variable as it is."""
+        meta = col_meta.get(cid) if cid is not None else None
+        return meta and (meta.get("person_r_name") or meta.get("answer_r_name") or meta["r_name"])
+
+    def _not_carried(cfg: dict) -> bool:
+        """A saved chart grouped by a variable this export does not hold: a code or a rating score
+        withheld while blind, or one since deleted. Everyone's number must not stand under the
+        grouped chart's name (D3's rule, as for a saved metric)."""
+        return cfg.get("grouping_mode") != "dataset" and any(
+            cfg.get(key) is not None and cfg.get(key) not in col_meta
+            for key in _GROUPING_KEYS["descriptives"])
+
+    def _left_out_lines(metric, in_app: _AppGroups) -> list[str]:
+        """Who the app leaves out of this grouped metric, in its own sentence."""
+        left_out = in_app.left_out
+        columns = [col_meta[c]["col"] for c in (
+            metric.grouping_column_id, metric.grouping_column_id_2) if c in col_meta]
+        names = [c.column_name or c.column_text or "" for c in columns]
+        note = left_out_note(left_out and {**left_out, "variables": names})
+        return [f"# {_escape_r_string(note)}"] if note else []
+
+    def _like_the_chart(cfg: dict, mt: str, source_type: str, source_id: int,
+                        part: DecomposeResult | None = None) -> MetricDefinition:
+        """The metric a saved chart computes, never saved: what the app makes of its groups is
+        asked of it (`_groups_in_the_app`). ``part``: the one part of a split group."""
+        return MetricDefinition(
+            project_id=project.id, metric_type=mt,
+            config=json.dumps({
+                "mode": (cfg.get("proportion_config") or {}).get("mode", "numeric"),
+                **({"decompose_column_ids": sorted(part.column_ids)} if part is not None else {})}),
+            input_source_type=source_type, input_source_id=source_id,
+            grouping_column_id=cfg.get("grouping_column_id"),
+            grouping_column_id_2=cfg.get("grouping_column_id_2"),
+            exclude_values=json.dumps(cfg.get("exclude_values") or []),
+        )
+
+    def _grouped_args(grp_id: int, grp2_id: int | None, groups: list[str], text_src: str,
+                      excl_r: str | None) -> str:
+        """What `.mm_group_summary` and `.mm_group_table` take after the values: each record's
+        group, the app's groups in its order, the second grouping, and the answers left out —
+        judged by the answer's TEXT (a factor's label), as the app does."""
+        args = f"data${_group_r(grp_id)}, {_r_string_vector(groups)}"
+        if grp2_id is not None:
+            args += f", g2 = data${_group_r(grp2_id)}"
+        if excl_r:
+            args += f", drop = .mm_is_excluded({text_src}, {excl_r})"
+        return args
+
+    def _grouping_names(cfg: dict) -> str:
+        """What a saved chart is grouped by, in words: its variables' names, or the dataset."""
+        if cfg.get("grouping_mode") == "dataset":
+            return "dataset"
+        columns = [col_meta[c]["col"] for c in (cfg.get("grouping_column_id"),
+                                                cfg.get("grouping_column_id_2")) if c in col_meta]
+        return " and ".join(c.column_name or c.column_text or "" for c in columns)
+
+    def _not_drawn_r(cfg: dict) -> str:
+        """#2031: a grouped chart the script has no grouped form for is not drawn, and says so,
+        rather than draw everyone under the grouped chart's name (#1178's rule)."""
+        return (f"# Not drawn: this chart is grouped in Mixed Measures (by"
+                f" {_escape_r_string(_grouping_names(cfg))}), and the script has no grouped"
+                " version of it.")
+
+    def _drawn_groups(cfg: dict, mt: str, col_ids: list[int]) -> tuple[list[str], list[str]]:
+        """The groups a grouped chart draws: the app's own over every variable it draws, in the
+        app's order (`visibleGroupValues`), less those hidden on the chart; and the comment lines
+        to write above it. No groups always comes with a line saying why."""
+        found: set[str] = set()
+        for cid in col_ids:
+            in_app = _groups_in_the_app(db, _like_the_chart(cfg, mt, "dataset_column", cid))
+            if in_app.refused:
+                return [], [f"# Skipped: {_COUNTED_TWICE_R}"]
+            found.update(in_app.values)
+        hidden_cfg = cfg.get("hidden_group_values")
+        hidden = {v for v in hidden_cfg if isinstance(v, str)} if isinstance(hidden_cfg, list) else set()
+        ordered = order_value_labels(found)
+        groups = [g for g in ordered if g not in hidden]
+        notes = []
+        if len(groups) < len(ordered):
+            notes.append("# Hidden on this chart in Mixed Measures, so not drawn: " + _escape_r_string(
+                "; ".join(g for g in ordered if g in hidden)))
+        if not groups:
+            notes.append("# Not drawn: no group holds a value, as in Mixed Measures.")
+        return groups, notes
+
+    # Row 62 (3c): a participant-table variable's answers sit on the participants' own rows of
+    # the data file, so each record takes its participant's first. Once, for every saved chart,
+    # metric and test below that is grouped by one.
+    people_metas = [m for m in col_meta.values() if m.get("person_r_name")]
+    if people_metas:
+        toc_sections.append("Groups by participant")
+        r_lines.append("# ---- Groups by participant ----")
+        r_lines.append("# A variable of the participant table groups a survey's records by their participants.")
+        for m in people_metas:
+            r_lines.append(
+                f"data${m['person_r_name']} <- .mm_of_person("
+                f"data${m.get('answer_r_name', m['r_name'])}, data$participant_id)")
+        r_lines.append("")
+
+    # #2043: is this a variable a figure of NUMBERS leaves out, as the app does (#2018's
+    # question)? Asked only of the variables an analysis reads, once each.
+    _no_numbers_memo: dict[str, bool] = {}
+
+    def _has_no_numbers(r: str) -> bool:
+        if r not in _no_numbers_memo:
+            cid = col_id_by_r_name.get(r)
+            _no_numbers_memo[r] = cid is not None and bool(
+                _without_numbers(db, [col_meta[cid]["col"]]))
+        return _no_numbers_memo[r]
+
+    def _split(cfg: dict, mt: str) -> bool:
+        """🔴 #2047, #2171: does this chart show a variable group part by part? As the app reads
+        the saved flag (`if (config.decompose)`); it never splits a scale score."""
+        return bool(cfg.get("decompose")) and mt != "domain_aggregate"
+
+    def _parts_of(did: int) -> list[tuple[DecomposeResult, str | None, list[str]]]:
+        """A split group's parts, the app's own (`decompose_domain_sources`: one per equivalence
+        group, else per variable): each with its reference in R and its variables' R names. No
+        reference where the script does not carry them all, since the rest are not the app's part."""
+        parts = []
+        for part in decompose_domain_sources(db, did):
+            if not all(cid in col_meta for cid in part.column_ids):
+                parts.append((part, None, []))
+                continue
+            members = [col_meta[cid]["r_name"] for cid in part.column_ids]
+            ref = _r_string_vector(members)
+            words.know_group(ref, members)
+            parts.append((part, ref, members))
+        return parts
+
+    def _scale_score_lines(did: int, r_name: str, excl_r: str | None) -> list[str]:
+        """A group's scale score, the app's: each item less the answers left out, and no item that
+        has no numbers (`compute_domain_aggregate`; the charts' rule, #2048 d, #2171)."""
+        members = all_domain_members_map[did]
+        items = [m for m in members if not _has_no_numbers(m)]
+        by_dataset = all_domain_members_by_dataset_map.get(did)
+        if items == list(members) and not excl_r:
+            return _emit_domain_aggregate_r_lines(by_dataset, r_name)
+        if not items:
+            return ["# Not computed: no item of this group has numbers."]
+        left_out = [m for m in members if m not in items]
+        note = [f"# Left out, as in Mixed Measures: a category with no numbers has no item mean"
+                f" ({_escape_r_string(', '.join(left_out))})."] if left_out else []
+        return note + _emit_domain_aggregate_r_lines(
+            by_dataset, r_name, {m: _values_kept_r(m, excl_r, words, numbers=True) for m in items})
+
+    def _no_number_line(label: str) -> str:
+        return (f"# Not computed: {_escape_r_string(label)} — in Mixed Measures a category with"
+                " no numbers has no mean or numeric threshold.")
+
+    def _left_out_key(values) -> tuple[str, ...]:
+        """What an analysis leaves out, as the app compares it: part of WHICH analysis it is
+        (#1663)."""
+        return tuple(sorted({str(v).strip().lower() for v in values or [] if v is not None}))
+
     # Metric computation section
     metric_lines: list[str] = []
     emitted_analyses: set[tuple] = set()  # for deduplication
+    metric_objects: set[str] = set()      # the names a saved metric's own table takes
 
     # Process materials with source_tab="descriptives"
     for pe in quant_materials:
@@ -1626,8 +2196,13 @@ def _build_r_script(
         pe_name = pe.custom_name or pe.auto_name
 
         # Resolve grouping
-        grp_r = _col_r(grp_id)
-        grp2_r = _col_r(grp2_id)
+        grp_r = _group_r(grp_id)
+        grp2_r = _group_r(grp2_id)
+        by_person = grp_mode != "dataset" and (_by_person(grp_id) or _by_person(grp2_id))
+        # A record with no answer is in no group, where one answers for a person.
+        in_a_group = (
+            "filter(" + ", ".join(f"!is.na({g})" for g in (grp_r, grp2_r) if g) + ") %>% "
+            if by_person else "")
         has_grouping = bool(grp_r or grp_mode == "dataset")
 
         # Resolve target columns/domains
@@ -1636,15 +2211,36 @@ def _build_r_script(
         # domain_aggregate emitter (#293) can look up the domain's
         # per-dataset member breakdown.
         r_name_to_domain_id: dict[str, int] = {}
+        members_of: dict[str, list[str]] = {}
+        part_of: dict[str, DecomposeResult] = {}   # a split group's parts, by their reference
+        object_name: dict[str, str] = {}           # what a proportion of one is kept in
+        parts_not_carried: list[str] = []
         for did in dom_ids:
-            if did in domain_key_by_id:
-                r_name = f"domains${domain_key_by_id[did]}"
+            if did not in domain_key_by_id:
+                skipped_ids.append(did)
+                continue
+            key = domain_key_by_id[did]
+            if not _split(pe_cfg, mt):
+                r_name = f"domains${key}"
                 target_r_names.append(r_name)
                 r_name_to_domain_id[r_name] = did
-            else:
-                skipped_ids.append(did)
+                members_of[r_name] = all_domain_members_map[did]
+                object_name[r_name] = _make_r_identifier(key)
+                continue
+            for i, (part, ref, members) in enumerate(_parts_of(did), start=1):
+                if ref is None:
+                    parts_not_carried.append(part.label)
+                    continue
+                target_r_names.append(ref)
+                r_name_to_domain_id[ref] = did
+                members_of[ref] = members
+                part_of[ref] = part
+                object_name[ref] = f"{_make_r_identifier(key)}_part{i}"
 
         if not target_r_names and not dom_ids:
+            continue
+        if _not_carried(pe_cfg):
+            metric_lines.extend([f"# {_escape_r_string(pe_name)}", _NOT_CARRIED_R, ""])
             continue
 
         # #1326 STAT-07 (D57): the answers this analysis left out, by the app's
@@ -1658,22 +2254,66 @@ def _build_r_script(
                 metric_lines.append(
                     f"# Note: skipped deleted references: {_escape_r_string(str(skipped_ids))}"
                 )
+            for label in parts_not_carried:
+                metric_lines.append(
+                    f"# Not computed: {_escape_r_string(label)} — the script does not carry every"
+                    " variable of this part.")
+            # #1663: two analyses that leave out different answers, or ask for another share, are two.
+            prop_cfg = pe_cfg.get("proportion_config") or {}
+            asked = (_left_out_key(pe_cfg.get("exclude_values")),
+                     json.dumps(prop_cfg, sort_keys=True) if mt == "proportion" else None)
 
             for r_name in target_r_names:
-                is_domain_ref = r_name.startswith("domains$")
+                is_domain_ref = _is_domain_ref(r_name)
                 # Dedup key
-                dedup_key = (mt, r_name, grp_r, grp2_r, grp_mode)
+                dedup_key = (mt, r_name, _col_r(grp_id), _col_r(grp2_id), grp_mode, *asked)
                 if dedup_key in emitted_analyses:
                     continue
                 emitted_analyses.add(dedup_key)
 
-                if excl_r and mt in ("frequency_distribution", "mean", "proportion"):
+                part = part_of.get(r_name)
+                if part is not None:
+                    metric_lines.append(f"# {_escape_r_string(part.label)}:")
+                # 🔴 #2171: the charts' three questions (#2047, #2048, #2049), asked here too: one
+                # file gave two answers for one saved chart.
+                needs_numbers = mt == "mean" or (
+                    mt == "proportion" and prop_cfg.get("mode", "numeric") == "numeric")
+                if needs_numbers and any(_has_no_numbers(m) for m in members_of.get(r_name, [r_name])):
+                    metric_lines.extend([_no_number_line(
+                        part.label if part is not None
+                        else all_domain_name_map[r_name_to_domain_id[r_name]] if is_domain_ref
+                        else r_name), ""])
+                    continue
+
+                if by_person and mt in ("frequency_distribution", "mean", "proportion"):
+                    # What the app makes of it, asked as the metric this chart computes.
+                    like_it = _like_the_chart(
+                        pe_cfg, mt,
+                        "dataset_domain" if is_domain_ref else "dataset_column",
+                        r_name_to_domain_id[r_name] if is_domain_ref else col_id_by_r_name[r_name],
+                        part)
+                    in_app = _groups_in_the_app(db, like_it)
+                    if in_app.refused:
+                        metric_lines.extend([f"# Skipped: {_COUNTED_TWICE_R}", ""])
+                        continue
+                    metric_lines.extend(_left_out_lines(like_it, in_app))
+                if has_grouping and (mt == "proportion" or (
+                        mt == "frequency_distribution" and is_domain_ref)):
+                    # The grouped shapes below are a mean's and one variable's frequencies: an
+                    # ungrouped number must not pass for the grouped one the researcher saw.
+                    metric_lines.append(
+                        "# NOTE: this metric is grouped in Mixed Measures; the pooled (ungrouped)"
+                        f" {'proportion is' if mt == 'proportion' else 'frequencies are'} emitted here."
+                    )
+
+                if excl_r and mt in ("frequency_distribution", "mean", "proportion", "domain_aggregate"):
                     metric_lines.append(
                         f"# Leaves out the answers this analysis excluded: {excl_r}"
                     )
+                words_r = words.of(r_name)  # #2163: what is counted, looked for and left out
                 # dplyr's filter for the grouped shapes; empty without exclusions.
                 excl_filter = (
-                    f"filter(!.mm_is_excluded({r_name}, {excl_r})) %>% " if excl_r else ""
+                    f"filter(!.mm_is_excluded({words_r}, {excl_r})) %>% " if excl_r else ""
                 )
 
                 if mt == "frequency_distribution":
@@ -1681,16 +2321,16 @@ def _build_r_script(
                         needs_dplyr = True
                         if grp_mode == "dataset":
                             metric_lines.append(
-                                f"data %>% {excl_filter}group_by(dataset) %>% count({r_name})"
+                                f"data %>% {excl_filter}group_by(dataset) %>% count({words_r})"
                             )
                         elif grp2_r:
                             metric_lines.append(
-                                f"data %>% {excl_filter}group_by({grp_r}, {grp2_r})"
-                                f" %>% count({r_name})"
+                                f"data %>% {excl_filter}{in_a_group}group_by({grp_r}, {grp2_r})"
+                                f" %>% count({words_r})"
                             )
                         else:
                             metric_lines.append(
-                                f"data %>% {excl_filter}group_by({grp_r}) %>% count({r_name})"
+                                f"data %>% {excl_filter}{in_a_group}group_by({grp_r}) %>% count({words_r})"
                             )
                     else:
                         # queue #42: `.mm_freq` carries count, pct AND the
@@ -1698,7 +2338,7 @@ def _build_r_script(
                         # what the app displays. `table`/`prop.table` stayed as
                         # the raw view — dropping them would remove the shape R
                         # users expect for a quick eyeball.
-                        freq_src = _text_vector_r(r_name)
+                        freq_src = _text_vector_r(r_name, words)
                         if excl_r:
                             freq_src = f".mm_drop_excluded({freq_src}, {excl_r})"
                         metric_lines.append(f"table({freq_src})")
@@ -1712,7 +2352,7 @@ def _build_r_script(
                                 " (a Wilson interval on an effective n):"
                             )
                             metric_lines.append(
-                                f".mm_record_freq(data[, {r_name}, drop = FALSE]"
+                                f".mm_record_freq(data[, {words_r}, drop = FALSE]"
                                 + (f", {excl_r})" if excl_r else ")")
                             )
                         else:
@@ -1727,8 +2367,8 @@ def _build_r_script(
                         metric_lines.append(f"data %>%")
                         metric_lines.append(f"  filter(!is.na({r_name})) %>%")
                         if excl_r:
-                            metric_lines.append(f"  filter(!.mm_is_excluded({r_name}, {excl_r})) %>%")
-                        metric_lines.append(f"  group_by({grp_expr}) %>%")
+                            metric_lines.append(f"  filter(!.mm_is_excluded({words_r}, {excl_r})) %>%")
+                        metric_lines.append(f"  {in_a_group}group_by({grp_expr}) %>%")
                         metric_lines.append(f"  summarise(")
                         metric_lines.append(f'    mean = mean(.mm_num({r_name}, "{r_name}"), na.rm = TRUE),')
                         metric_lines.append(f'    sd = sd(.mm_num({r_name}, "{r_name}"), na.rm = TRUE),')
@@ -1749,38 +2389,19 @@ def _build_r_script(
                                 "# NOTE: this metric is grouped in Mixed Measures;"
                                 " the pooled (ungrouped) mean is emitted here."
                             )
-                        mean_src = _numeric_vector_r(r_name)
-                        if excl_r:
-                            # Judged by the answer's TEXT (a factor's label),
-                            # then the numbers kept in the same order.
-                            mean_src = (
-                                f".mm_drop_excluded({mean_src}, {excl_r},"
-                                f" by = {_text_vector_r(r_name)})"
-                            )
+                        mean_src = _values_kept_r(r_name, excl_r, words, numbers=True)
                         metric_lines.append(f"mean({mean_src}, na.rm = TRUE)")
                         metric_lines.append(f"sd({mean_src}, na.rm = TRUE)")
 
                 elif mt == "proportion":
-                    prop_cfg = pe_cfg.get("proportion_config", {})
                     p_mode = prop_cfg.get("mode", "numeric")
                     # #821b: a domain input pools its member columns; either way
                     # this is the vector the threshold is applied to. The
                     # `{r_name}_valid` object name is derived from the r_name, so
                     # a domain ref would otherwise emit `domains$X_valid <- …`,
                     # which assigns into the list rather than a fresh variable.
-                    prop_src = (
-                        _numeric_vector_r(r_name) if p_mode == "numeric"
-                        else _text_vector_r(r_name)
-                    )
-                    if excl_r:
-                        prop_src = (
-                            f".mm_drop_excluded({prop_src}, {excl_r},"
-                            f" by = {_text_vector_r(r_name)})"
-                        )
-                    valid_obj = (
-                        f"{_make_r_identifier(r_name.split('$', 1)[1])}_valid"
-                        if _is_domain_ref(r_name) else f"{r_name}_valid"
-                    )
+                    prop_src = _values_kept_r(r_name, excl_r, words, numbers=p_mode == "numeric")
+                    valid_obj = f"{object_name.get(r_name, r_name)}_valid"
                     if p_mode == "numeric":
                         # 🔴 #1468: both were interpolated raw into live code.
                         # One the app could not compute either is not emitted —
@@ -1808,7 +2429,8 @@ def _build_r_script(
                         )
                         metric_lines.append(
                             f"{valid_obj}_txt <- as.matrix(as.data.frame("
-                            f"lapply({valid_obj}_items, as.character), stringsAsFactors = FALSE))"
+                            f"lapply({_items_text_r(r_name, f'{valid_obj}_items', words)}, as.character),"
+                            " stringsAsFactors = FALSE))"
                         )
                         if p_mode == "numeric":
                             metric_lines.append(
@@ -1847,25 +2469,25 @@ def _build_r_script(
                             f"count_meeting <- sum({valid_obj} {r_op} {thresh})"
                         )
                     else:
+                        # #2048 (b): the app's rule, the answer trimmed and lower-cased
+                        # (`compute_proportion`), as the variable-group arm above writes it.
                         metric_lines.append(
-                            f"count_meeting <- sum({valid_obj} %in% c({vals_str}))"
+                            f"count_meeting <- sum(tolower(trimws({valid_obj})) %in%"
+                            f" tolower(c({vals_str})))"
                         )
+                    # #2170: `prop.test` over nobody stops the script.
                     metric_lines.append(
-                        f"prop.test(count_meeting, length({valid_obj}), correct = FALSE)"
+                        f'if (.mm_answered(length({valid_obj}), "{_escape_r_string(r_name)}", "Not computed:"))'
+                    )
+                    metric_lines.append(
+                        f"  prop.test(count_meeting, length({valid_obj}), correct = FALSE)"
                     )
 
                 elif mt == "domain_aggregate" and is_domain_ref:
                     # #293: emit a per-dataset breakdown + clarifying comment
-                    # for cross-dataset domains; single-dataset path unchanged.
-                    did_for_r = r_name_to_domain_id.get(r_name)
-                    members_by_ds = (
-                        all_domain_members_by_dataset_map.get(did_for_r)
-                        if did_for_r is not None
-                        else None
-                    )
+                    # for cross-dataset domains.
                     metric_lines.extend(
-                        _emit_domain_aggregate_r_lines(members_by_ds, r_name)
-                    )
+                        _scale_score_lines(r_name_to_domain_id[r_name], r_name, excl_r))
 
                 metric_lines.append("")
         except Exception as exc:
@@ -1897,8 +2519,12 @@ def _build_r_script(
 
         hm_grp_r = _col_r(hm.grouping_column_id)
         hm_grp2_r = _col_r(hm.grouping_column_id_2)
-        dedup_key = (hm.metric_type, hm_r, hm_grp_r, hm_grp2_r, hm.grouping_mode)
-        if dedup_key in emitted_analyses:
+        by_person = any(_by_person(c) for c in (hm.grouping_column_id, hm.grouping_column_id_2))
+        dedup_key = (hm.metric_type, hm_r, hm_grp_r, hm_grp2_r, hm.grouping_mode,
+                     _left_out_key(_parse_exclude_values(hm)), None)
+        # A proportion has no lines in this loop (#1662), so any chart of it covers it.
+        if dedup_key in emitted_analyses or (hm.metric_type == "proportion" and any(
+                key[:5] == dedup_key[:5] for key in emitted_analyses)):
             continue
         emitted_analyses.add(dedup_key)
 
@@ -1908,8 +2534,13 @@ def _build_r_script(
         metric_lines.append(f"# Metric: {_escape_r_string(hm_label)}")
         # D57: the metric's own exclusions, by the same rule as the materials'.
         hm_excl_r = _exclusion_vector_r(sorted(_parse_exclude_values(hm)))
-        if hm_excl_r and hm.metric_type in ("mean", "frequency_distribution"):
+        if hm_excl_r and hm.metric_type in ("mean", "frequency_distribution", "domain_aggregate"):
             metric_lines.append(f"# Leaves out the answers this metric excluded: {hm_excl_r}")
+        if hm.metric_type == "mean" and any(_has_no_numbers(m) for m in (
+                [hm_r] if hm.input_source_type == "dataset_column"
+                else all_domain_members_map[hm.input_source_id])):
+            metric_lines.extend([_no_number_line(hm_label), ""])   # #2171
+            continue
         # #1636: a GROUPED metric is computed per group, never written as the
         # pooled number under its label. The app groups a column metric by its
         # grouping variable(s) only (`metrics.resolve_dataset_column`), and a
@@ -1924,37 +2555,35 @@ def _build_r_script(
                 # The grouping variable is not in this export (a rating score
                 # withheld while blind, #1615, or a type the script does not
                 # carry). No pooled number stands in for the groups — D3's rule.
-                metric_lines.append(
-                    "# Skipped: grouped in Mixed Measures by a variable this export"
-                    " does not carry."
-                )
+                metric_lines.append(_NOT_CARRIED_R)
                 metric_lines.append("")
                 continue
-            hm_groups = _metric_group_values(db, hm)
+            in_app = _groups_in_the_app(db, hm)
+            hm_groups = in_app.values
+            if by_person:
+                metric_lines.extend(_left_out_lines(hm, in_app))
             if not hm_groups:
                 metric_lines.append("# Skipped: no group holds a value, as in Mixed Measures.")
                 metric_lines.append("")
                 continue
-            groups_r = _r_string_vector(hm_groups)
             by = hm_grp_r if hm_grp2_r is None else f"{hm_grp_r}_{hm_grp2_r}"
-            grp_args = f"data${hm_grp_r}, {groups_r}"
-            if hm_grp2_r is not None:
-                grp_args += f", g2 = data${hm_grp2_r}"
-            if hm_excl_r:
-                # Judged by the answer's TEXT (a factor's label), as the app does.
-                grp_args += f", drop = .mm_is_excluded({_text_vector_r(hm_r)}, {hm_excl_r})"
+            grp_args = _grouped_args(hm.grouping_column_id, hm.grouping_column_id_2, hm_groups,
+                                     _text_vector_r(hm_r, words), hm_excl_r)
             if hm.metric_type == "mean":
-                obj = f"mean_{hm_r}_by_{by}"
+                obj = _unique_r_name(f"mean_{hm_r}_by_{by}", metric_objects)
                 metric_lines.append(
                     f"{obj} <- .mm_group_summary({_numeric_vector_r(hm_r)}, {grp_args})"
                 )
             else:
-                obj = f"freq_{hm_r}_by_{by}"
+                obj = _unique_r_name(f"freq_{hm_r}_by_{by}", metric_objects)
                 metric_lines.append(
-                    f"{obj} <- .mm_group_table({_text_vector_r(hm_r)}, {grp_args})"
+                    f"{obj} <- .mm_group_table({_text_vector_r(hm_r, words)}, {grp_args})"
                 )
             metric_lines.append(f"print({obj})")
             metric_lines.append("")
+            continue
+        if hm_grouped and by_person and _groups_in_the_app(db, hm).refused:
+            metric_lines.extend([f"# Skipped: {_COUNTED_TWICE_R}", ""])
             continue
         if hm_grouped:
             # A variable group's grouped metric pools its members per group across
@@ -1970,13 +2599,11 @@ def _build_r_script(
         if hm.metric_type == "mean":
             # #821b: `hm_r` is `domains$X` for a dataset_domain input, so these
             # two lines used to read `data$domains$X` — NULL, warned about, NA.
-            hm_src = _numeric_vector_r(hm_r)
-            if hm_excl_r:
-                hm_src = f".mm_drop_excluded({hm_src}, {hm_excl_r}, by = {_text_vector_r(hm_r)})"
+            hm_src = _values_kept_r(hm_r, hm_excl_r, words, numbers=True)
             metric_lines.append(f"mean({hm_src}, na.rm = TRUE)")
             metric_lines.append(f"sd({hm_src}, na.rm = TRUE)")
         elif hm.metric_type == "frequency_distribution":
-            hm_freq = _text_vector_r(hm_r)
+            hm_freq = _text_vector_r(hm_r, words)
             if hm_excl_r:
                 hm_freq = f".mm_drop_excluded({hm_freq}, {hm_excl_r})"
             metric_lines.append(f"table({hm_freq})")
@@ -1989,12 +2616,7 @@ def _build_r_script(
             # only here. Emit the same colMeans computation the material path
             # uses (round-trip-tested via _emit_domain_aggregate_r_lines)
             # instead of leaving a bare `# Metric:` comment with no code.
-            members_by_ds = all_domain_members_by_dataset_map.get(
-                hm.input_source_id
-            )
-            metric_lines.extend(
-                _emit_domain_aggregate_r_lines(members_by_ds, hm_r)
-            )
+            metric_lines.extend(_scale_score_lines(hm.input_source_id, hm_r, hm_excl_r))
         metric_lines.append("")
 
     if metric_lines:
@@ -2002,6 +2624,21 @@ def _build_r_script(
         r_lines.append("# ---- Metric computation ----")
         r_lines.append("# Reproduces saved analyses from Mixed Measures.")
         r_lines.extend(metric_lines)
+
+    def _groups_of_a_test_r(metric: MetricDefinition) -> str:
+        """Each record's group for a saved test, as an R expression: over a variable group's
+        datasets the variable and its siblings, and both variables of a two-variable grouping."""
+        members = (
+            _apply_decompose_filter(metric, _domain_member_column_ids(db, metric.input_source_id))
+            if metric.input_source_type == "dataset_domain" else [])
+        each = []
+        for anchor in (metric.grouping_column_id, metric.grouping_column_id_2):
+            if anchor is None:
+                continue
+            columns = [f"data${_group_r(c)}" for c in _resolve_grouping_siblings(
+                db, anchor, members or [metric.input_source_id]) if c in col_meta]
+            each.append(columns[0] if len(columns) == 1 else f".mm_first({', '.join(columns)})")
+        return each[0] if len(each) == 1 else f".mm_group_key({', '.join(each)})"
 
     # Statistical tests section
     test_lines: list[str] = []
@@ -2137,6 +2774,11 @@ def _build_r_script(
                     tm_r = None
 
                 tm_grp_r = _col_r(target_metric.grouping_column_id)
+                tm_grp2_id = target_metric.grouping_column_id_2
+                if tm_grp_r and tm_grp2_id is not None:
+                    # #1191's other half: the script tested by the first variable alone.
+                    tm_grp2_r = _col_r(tm_grp2_id)
+                    tm_grp_r = tm_grp2_r and f"{tm_grp_r} and {tm_grp2_r}"
                 if not tm_r or not tm_grp_r:
                     test_lines.append(
                         f"# Skipped {st.test_type}: could not resolve metric/grouping columns"
@@ -2149,16 +2791,28 @@ def _build_r_script(
                 # raise and halt the script, and the saved ANOVA now leaves such
                 # a group out rather than refusing (D51).
                 st_y = f'.mm_num(data${tm_r}, "{tm_r}")'
-                # #1677 D365: a grouping with answers R cannot count never claims the app's groups.
-                st_g = f"data${tm_grp_r}" + (", as_in_app = FALSE" if tm_grp_r in unnumbered_r_names else "")
+                # #2163: the answers the metric leaves out are out of its test too
+                # (`_resolve_grouped_values`), blanked in place so that each value keeps its group.
+                # A variable group's test reads the stored scale score, which knows none of them.
+                st_excl_r = _exclusion_vector_r(sorted(_parse_exclude_values(target_metric)))
+                if st_excl_r and target_metric.input_source_type == "dataset_column":
+                    test_lines.append(f"# Leaves out the answers this metric excluded: {st_excl_r}")
+                    st_y = f"replace({st_y}, .mm_is_excluded({_text_vector_r(tm_r, words)}, {st_excl_r}), NA)"
+                elif st_excl_r:
+                    test_lines.append(
+                        f"# NOTE: Mixed Measures leaves the answers {st_excl_r} out of this test. The scale"
+                        " score read here still holds them, so this result differs from the app's.")
+                in_app = _groups_in_the_app(db, target_metric)
+                if in_app.refused:
+                    test_lines.extend([f"# Skipped {st.test_type}: {_COUNTED_TWICE_R}", ""])
+                    continue
+                test_lines.extend(_left_out_lines(target_metric, in_app))
+                st_g = _groups_of_a_test_r(target_metric)
                 # #1886: the app's group order (`compute_independent_t_test` and
                 # `compute_one_way_anova` order by `order_value_labels`), so the saved
                 # t compares its two groups the same way round — #1550 (b)'s fix, one
-                # emitter over. A sort, so its order over the grouping column is the
-                # saved test's order over the groups it holds.
-                st_order_r = _r_string_vector(
-                    _effective_group_values(db, project.id, target_metric.grouping_column_id, [])
-                )
+                # emitter over.
+                st_order_r = _r_string_vector(in_app.values)
                 if st.stale:
                     # #1540 D-b: the app shows this test's LAST result until it is
                     # recomputed; the script computes it on the data as it is now.
@@ -2233,7 +2887,8 @@ def _build_r_script(
             # service's own rule decides (`correlations.py`: Spearman when it
             # says so, otherwise Pearson), so a stray value reproduces the app.
             corr_method = "spearman" if pe_cfg.get("corr_type") == "spearman" else "pearson"
-            bonf = pe_cfg.get("bonferroni", False)
+            # The app's own reading of the saved setting: one of three words (#2018).
+            corr_adjust = saved_list_correction(pe_cfg)
 
             var_r_names, skipped = _resolve_ids_to_r(col_ids)
             unscored_names = []
@@ -2255,33 +2910,26 @@ def _build_r_script(
                 )
             vars_str = ", ".join(f'"{v}"' for v in var_r_names)
             rc_lines.append(f"cor_vars <- c({vars_str})")
+            rc_lines.append("cor_data <- .mm_num(data[, cor_vars])")
+            # 🔴 A category without numbers is not correlated, as in the app: the script
+            # correlated the alphabet and counted those pairs in the family, so every other
+            # adjusted p moved. With no answer at all it stays text, which halts `cor()`.
+            no_numbers = _without_numbers(
+                db, [col_meta[cid]["col"] for cid in col_ids if cid in col_meta])
+            unnumbered = [col_meta[cid]["r_name"] for cid in col_ids if cid in no_numbers]
+            if unnumbered:
+                rc_lines.append(
+                    "# Categories with no numbers, so not correlated (as in Mixed Measures):"
+                    f" {', '.join(unnumbered)}"
+                )
+                names_r = ", ".join(f'"{v}"' for v in unnumbered)
+                rc_lines.append(f"cor_data[c({names_r})] <- NA_real_")
             rc_lines.append(
-                f'cor(.mm_num(data[, cor_vars]), use = "pairwise.complete.obs", method = "{corr_method}")'
+                f'cor_tests <- .mm_cor_tests(cor_data, method = "{corr_method}",'
+                f' adjust = "{corr_adjust}", adjust_name = "{CORRECTION_CSV_LABEL[corr_adjust]}")'
             )
-            if needs_psych:
-                rc_lines.append(
-                    f'psych::corr.test(.mm_num(data[, cor_vars]), method = "{corr_method}"'
-                    + (', adjust = "bonferroni"' if bonf else '')
-                    + ')'
-                )
-            else:
-                rc_lines.append("# Pairwise p-values:")
-                rc_lines.append("for (i in 1:(length(cor_vars)-1)) {")
-                rc_lines.append("  for (j in (i+1):length(cor_vars)) {")
-                rc_lines.append(
-                    "    ct <- cor.test(.mm_num(data[[cor_vars[i]]], cor_vars[i]),"
-                    " .mm_num(data[[cor_vars[j]]], cor_vars[j]),"
-                    f' method = "{corr_method}")'
-                )
-                rc_lines.append(
-                    '    cat(cor_vars[i], "vs", cor_vars[j], ": r =", ct$estimate, ", p =", ct$p.value, "\\n")'
-                )
-                rc_lines.append("  }")
-                rc_lines.append("}")
-                if bonf:
-                    rc_lines.append(
-                        f"# Bonferroni correction: multiply p-values by {len(var_r_names) * (len(var_r_names) - 1) // 2}"
-                    )
+            rc_lines.append(f'cor_mat <- .mm_cor_matrix(cor_data, method = "{corr_method}")')
+            rc_lines.append("print(round(cor_mat, 4))")
             if pe.material_type == "correlation_matrix":
                 # #12a: ggplot2 correlation-matrix heatmap (the tile viz the
                 # app renders). Reuses cor_vars + corr_type emitted just above;
@@ -2289,10 +2937,6 @@ def _build_r_script(
                 # until the later Charts section).
                 needs_ggplot2 = True
                 rc_lines.append("# Correlation heatmap")
-                rc_lines.append(
-                    f"cor_mat <- cor(.mm_num(data[, cor_vars]),"
-                    f' use = "pairwise.complete.obs", method = "{corr_method}")'
-                )
                 rc_lines.append("cor_long <- as.data.frame(as.table(cor_mat))")
                 rc_lines.append('names(cor_long) <- c("Var1", "Var2", "r")')
                 rc_lines.append(
@@ -2333,6 +2977,8 @@ def _build_r_script(
             nonparam = pe_cfg.get("nonparametric", False)
             test_type = pe_cfg.get("test_type", "auto")
             exclude_grps = pe_cfg.get("exclude_groups") or []
+            # #1859: the app's own reading of the saved setting, one of two words.
+            cmp_adjust = saved_comparison_correction(pe_cfg)
 
             grp_r = _col_r(compare_by)
             if not grp_r:
@@ -2342,6 +2988,21 @@ def _build_r_script(
                 )
                 rc_lines.append("")
                 continue
+            # #1191: the second grouping variable, which the script never read.
+            compare_by_2 = pe_cfg.get("compare_by_2")
+            grp2_r = _col_r(compare_by_2)
+            if compare_by_2 and not grp2_r:
+                rc_lines.append(
+                    f"# Skipped comparison: second grouping column"
+                    f" {_escape_r_string(str(compare_by_2))} not found"
+                )
+                rc_lines.append("")
+                continue
+            by_names = f"{grp_r} and {grp2_r}" if grp2_r else grp_r
+            by_slug = f"{grp_r}_and_{grp2_r}" if grp2_r else grp_r
+            # The column whose values ARE the app's group names (`_needs_its_answers`).
+            ans_r = col_meta[compare_by].get("answer_r_name", grp_r)
+            ans2_r = col_meta[compare_by_2].get("answer_r_name", grp2_r) if grp2_r else None
 
             var_r_names, skipped = _resolve_ids_to_r(col_ids)
             unscored_names = []
@@ -2355,6 +3016,10 @@ def _build_r_script(
                 continue
 
             rc_lines.append(f"# Comparison: {_escape_r_string(pe_name)}")
+            # #1607 E-2 (D416): the groupings tried in the visit that saved it, as the Canvas says
+            # it. The names are the researcher's text, so a line break in one is escaped (#1468).
+            if tried_line := groupings_tried_sentence(pe_cfg.get("groupings_tried"), "variables"):
+                rc_lines.append(f"# {_escape_r_string(tried_line)}")
             for _uname in unscored_names:
                 rc_lines.append(
                     f"# Skipped variable group {_escape_r_string(_uname)}: it has no"
@@ -2365,19 +3030,19 @@ def _build_r_script(
                 rc_lines.append("")
                 continue
 
-            # Subset if exclude_groups
-            data_ref = "data"
-            if exclude_grps:
-                excl_str = ", ".join(f'"{_escape_r_string(g)}"' for g in exclude_grps)
-                rc_lines.append(
-                    f"comp_data <- data[!(data${grp_r} %in% c({excl_str})), ]"
-                )
-                data_ref = "comp_data"
+            def _group_of(frame_name: str) -> str:
+                """Each record's group in that data frame, as an R expression."""
+                if by_person:
+                    return f"{frame_name}$.mm_group"
+                if ans2_r:
+                    return f".mm_crossed({frame_name}${ans_r}, {frame_name}${ans2_r})"
+                return f"{frame_name}${ans_r}"
 
-            # The effective groups, exactly as `comparisons.py` computes them —
-            # `load_grouping_values` (recognized N/A excluded, #384), falsy
-            # values dropped, ordered by `order_value_labels` (#406), minus the
-            # explicitly excluded ones.
+            # 🔴 The groups the APP compares, asked of the app (`compared_groups`):
+            # over the records that hold a value of these variables, since their
+            # number chooses the test. The grouping column alone was read until
+            # #1859's build, so a question asked of two of three schools was a
+            # t-test in the app and an ANOVA here.
             #
             # 🔴 **This used to run only on the NON-parametric path, and that is
             # #821(a).** The parametric arm emitted `t.test` for `test_type` in
@@ -2390,17 +3055,49 @@ def _build_r_script(
             # The correct call sat in a COMMENT on the next line, and everything
             # after the failing line — the other comparisons, the stratified
             # comparison, the whole cross-tabulation section — never ran.
-            group_values = _effective_group_values(
-                db, project.id, compare_by, exclude_grps
+            grouping = compared_groups(
+                db, project.id,
+                [cid for cid in col_ids if cid in col_meta],
+                [did for did in dom_ids if did in score_col_by_domain],
+                compare_by, compare_by_2, exclude_grps,
             )
+            group_values = grouping.groups
             n_groups = len(group_values)
+
+            # Row 62 (3a): a participant-table variable's answers sit on the participants' own
+            # rows of the data file, so each record's group is worked out first. ⚠️ Over ALL the
+            # data, before any group is excluded: excluding one can drop the very row that
+            # holds a person's answer for their other records.
+            by_person = grouping.people.column_ids
+            data_ref = "data"
+            if by_person:
+                if note := left_out_note(grouping.left_out):
+                    rc_lines.append(f"# {_escape_r_string(note)}")
+                answers = [
+                    f".mm_of_person(data${r_name}, data$participant_id)" if cid in by_person
+                    else f"data${r_name}"
+                    for cid, r_name in ((compare_by, ans_r), (compare_by_2, ans2_r)) if r_name
+                ]
+                blank = ", name_blank = FALSE" if compare_by_2 in by_person else ""
+                rc_lines.append("comp_data <- data")
+                rc_lines.append("comp_data$.mm_group <- " + (
+                    f".mm_crossed({', '.join(answers)}{blank})" if grp2_r else answers[0]))
+                data_ref = "comp_data"
+
+            # Subset if exclude_groups (a crossed comparison excludes crossed groups)
+            if exclude_grps:
+                excl_str = ", ".join(f'"{_escape_r_string(g)}"' for g in exclude_grps)
+                rc_lines.append(
+                    f"comp_data <- {data_ref}[!({_group_of(data_ref)} %in% c({excl_str})), ]"
+                )
+                data_ref = "comp_data"
 
             if n_groups < 2:
                 # The app returns no rows at all below two groups; emitting a
                 # test here would be a second way to halt the script.
                 rc_lines.append(
-                    f"# Skipped comparison: {grp_r} has fewer than 2 groups"
-                    " after exclusions."
+                    f"# Skipped comparison: {by_names} has fewer than 2 groups with"
+                    " values to compare, after exclusions."
                 )
                 rc_lines.append("")
                 continue
@@ -2408,7 +3105,33 @@ def _build_r_script(
             # #1550 (b): every frame takes the app's group order — user text, escaped.
             order_r = _r_string_vector(group_values)
 
+            # #1550 (a): the app does not compare a category that holds no numbers.
+            no_numbers = {col_meta[cid]["r_name"] for cid in _without_numbers(
+                db, [col_meta[cid]["col"] for cid in col_ids if cid in col_meta])}
+            counted_twice = {score_col_by_domain[did] for did in grouping.refused}
+            themselves = {col_meta[cid]["r_name"] for cid in grouping.themselves}
+            # #1859: each test's p by variable, for the table after them. NA until it runs.
+            p_names = ", ".join(f'"{v}"' for v in var_r_names)
+            rc_lines.append(
+                f"cmp_p <- setNames(rep(NA_real_, {len(var_r_names)}), c({p_names}))"
+            )
+
             for vr in var_r_names:
+                if vr in themselves:
+                    rc_lines.append(
+                        f"# Skipped {vr}: it forms the groups, so it is not compared across them"
+                        " (as in Mixed Measures)."
+                    )
+                    continue
+                if vr in no_numbers:
+                    rc_lines.append(
+                        f"# Skipped {vr}: it holds categories, not numbers, so it cannot be"
+                        " compared across groups (as in Mixed Measures)."
+                    )
+                    continue
+                if vr in counted_twice:
+                    rc_lines.append(f"# Skipped {vr}: {_COUNTED_TWICE_R}")
+                    continue
                 # #1329 (D51/D52): every test reads a frame of the groups it may
                 # use, decided at RUN time by `.mm_testable` — the app's rule
                 # (`testable_groups.split_testable`) over the same values. One
@@ -2416,13 +3139,14 @@ def _build_r_script(
                 # ANOVA of the same variable never share one.
                 wants_t = test_type == "t_test" or (test_type == "auto" and n_groups == 2)
                 kind = "rank" if nonparam else ("t" if wants_t else "aov")
-                frame = f"cmp_{kind}_{vr}_by_{grp_r}"
+                frame = f"cmp_{kind}_{vr}_by_{by_slug}"
                 y_expr = f'.mm_num({data_ref}${vr}, "{vr}")'
-                # #1677 D365: a grouping with answers R cannot count never claims the app's groups.
-                g_expr = f"{data_ref}${grp_r}" + (", as_in_app = FALSE" if grp_r in unnumbered_r_names else "")
+                # #1677 D365 no longer applies here: an answer with no number has its name in the
+                # answers column, so the script counts the groups the app counts.
+                g_expr = _group_of(data_ref)
                 if nonparam:
                     rc_lines.append(
-                        f"# Non-parametric test: {vr} by {grp_r}"
+                        f"# Non-parametric test: {vr} by {by_names}"
                     )
                     # A rank test uses a one-value group; an EMPTY one would
                     # still halt `wilcox.test` ("exactly 2 levels").
@@ -2444,16 +3168,16 @@ def _build_r_script(
                             "# with a continuity correction (the app's p says which)."
                         )
                         rc_lines.append(
-                            f"if (!is.null({frame})) print(wilcox.test(y ~ g, data = {frame}))"
+                            f'if (!is.null({frame})) cmp_p["{vr}"] <- .mm_p(wilcox.test(y ~ g, data = {frame}))'
                         )
                     else:
                         rc_lines.append(
-                            f"if (!is.null({frame})) print(kruskal.test(y ~ g, data = {frame}))"
+                            f'if (!is.null({frame})) cmp_p["{vr}"] <- .mm_p(kruskal.test(y ~ g, data = {frame}))'
                         )
                 else:
                     # `wants_t` mirrors `comparisons.py::_resolve_test_type`:
                     # `auto` picks by group count; an explicit choice is honoured.
-                    rc_lines.append(f"# Parametric test: {vr} by {grp_r}")
+                    rc_lines.append(f"# Parametric test: {vr} by {by_names}")
                     if wants_t:
                         if n_groups > 2:
                             # #1856 (1.8.1): an explicitly-chosen t-test on 3+
@@ -2477,22 +3201,26 @@ def _build_r_script(
                                 f"{frame} <- .mm_testable({y_expr}, {g_expr}, order = {order_r})"
                             )
                         rc_lines.append(
-                            f"if (!is.null({frame}))"
-                            f" print(t.test(y ~ g, data = {frame}, var.equal = FALSE))"
+                            f'if (!is.null({frame})) cmp_p["{vr}"] <-'
+                            f" .mm_p(t.test(y ~ g, data = {frame}, var.equal = FALSE))"
                         )
                     else:
                         # One object per model. A shared `aov_result` is fine
                         # read top-to-bottom but silently overwrites the previous
                         # model, so a reader cannot go back to an earlier one.
-                        aov_obj = f"aov_{vr}_by_{grp_r}"
+                        aov_obj = f"aov_{vr}_by_{by_slug}"
                         rc_lines.append(
                             f"{frame} <- .mm_testable({y_expr}, {g_expr}, order = {order_r})"
                         )
                         rc_lines.append(f"if (!is.null({frame})) {{")
                         rc_lines.append(f"  {aov_obj} <- aov(y ~ g, data = {frame})")
-                        rc_lines.append(f"  print(summary({aov_obj}))")
+                        rc_lines.append(f'  cmp_p["{vr}"] <- .mm_p(summary({aov_obj}))')
                         rc_lines.append(f"  print(TukeyHSD({aov_obj}))")
                         rc_lines.append("}")
+            rc_lines.append(
+                f'cmp_tests <- .mm_cmp_tests(cmp_p, adjust = "{cmp_adjust}",'
+                f' adjust_name = "{CORRECTION_CSV_LABEL[cmp_adjust]}")'
+            )
             rc_lines.append("")
 
     if rc_lines:
@@ -2531,7 +3259,7 @@ def _build_r_script(
 
         pe_name = pe.custom_name or pe.auto_name
         xtab_lines.append(f"# Cross-tabulation: {_escape_r_string(pe_name)}")
-        xtab_lines.append(f"cross_tab <- table(data${row_r}, data${col_r})")
+        xtab_lines.append(f"cross_tab <- table(data${words.of(row_r)}, data${words.of(col_r)})")
         xtab_lines.append("print(cross_tab)")
         # #1326 STAT-06 (D50): the TABLE keeps every declared level; the TEST
         # runs on the observed submatrix, as the app does (#591) — an all-zero
@@ -2585,6 +3313,10 @@ def _build_r_script(
     }
     chart_lines: list[str] = []
 
+    def _no_mean_note(label: str) -> str:
+        return (f"# Not drawn: {_escape_r_string(label)} — in Mixed Measures a"
+                " category with no numbers has no mean.")
+
     for pe in quant_materials:
         if pe.material_type not in _VISUAL_CHART_TYPES:
             continue
@@ -2604,20 +3336,39 @@ def _build_r_script(
         col_ids = pe_cfg.get("column_ids") or []
         dom_ids = pe_cfg.get("domain_ids") or []
         grp_id = pe_cfg.get("grouping_column_id")
-        grp_r = _col_r(grp_id)
+        grp2_id = pe_cfg.get("grouping_column_id_2")
+        # #2031: grouped is what was ASKED, never how many groups came (`isGroupedMetrics`, #2030).
+        grouped = grp_id is not None or pe_cfg.get("grouping_mode") == "dataset"
         pe_name = pe.custom_name or pe.auto_name
         chart_type = pe.material_type
         is_horiz = chart_type == "horizontal_bar"
 
         # Resolve target columns
         target_r_names, _ = _resolve_ids_to_r(col_ids)
+        domain_label: dict[str, str] = {}
+        # 🔴 #2047: a group the chart SPLITS by item (`decompose`) is drawn as the app draws it,
+        # a bar per part (`_parts_of`), each part's variables pooled as the group's are, under the
+        # part's name — never the whole group pooled, a figure the chart never shows.
+        parts_not_drawn: list[str] = []
         for did in dom_ids:
             d_members = all_domain_members_map.get(did)
             d_name = all_domain_name_map.get(did)
-            if d_members and d_name:
-                target_r_names.append(
-                    ("domain", _make_r_identifier(d_name), d_members)
-                )
+            if d_members and d_name and did in domain_key_by_id:
+                if _split(pe_cfg, mt):
+                    for part, p_r, p_members in _parts_of(did):
+                        if p_r is None:
+                            parts_not_drawn.append(
+                                f"# Not drawn: {_escape_r_string(part.label)} — the script does"
+                                " not carry every variable of this part.")
+                            continue
+                        domain_label[p_r] = part.label
+                        target_r_names.append(("domain", p_r, p_members))
+                    continue
+                # #2043: the group's one R name (`domains$<key>`, #1371), which the value
+                # helpers read; never a name re-derived from the group's here.
+                d_r = f"domains${domain_key_by_id[did]}"
+                domain_label[d_r] = d_name
+                target_r_names.append(("domain", d_r, d_members))
         # Normalize: plain strings become ("column", r_name, None)
         targets = []
         for t in target_r_names:
@@ -2628,6 +3379,32 @@ def _build_r_script(
 
         if not targets:
             continue
+        if _not_carried(pe_cfg):
+            chart_lines.extend([f"# ---- Chart: {_escape_r_string(pe_name)} ----", _NOT_CARRIED_R, ""])
+            continue
+        # 🔴 #2031: a grouped chart draws the app's groups or says it does not — never everyone's
+        # figure under the grouped chart's name (#1178's rule), and never a halt (a proportion of
+        # a text variable stopped the script). The script has a grouped form for a bar of one
+        # variable's frequencies or mean, and for a line or a dumbbell of means.
+        draws_groups = (
+            pe_cfg.get("grouping_mode") != "dataset"
+            and all(t[0] == "column" for t in targets)
+            and ((chart_type in ("horizontal_bar", "vertical_bar")
+                  and mt in ("frequency_distribution", "mean"))
+                 or (chart_type in ("line", "dumbbell") and mt == "mean")))
+        chart_groups: list[str] = []
+        if grouped:
+            chart_lines.append(f"# ---- Chart: {_escape_r_string(pe_name)} ----")
+            if not draws_groups:
+                chart_lines.extend([_not_drawn_r(pe_cfg), ""])
+                continue
+            chart_groups, group_notes = _drawn_groups(
+                pe_cfg, mt, [col_id_by_r_name[t[1]] for t in targets])
+            chart_lines.extend(group_notes)
+            if not chart_groups:
+                chart_lines.append("")
+                continue
+            groups_vec = _r_string_vector(chart_groups)
 
         # Extract formatting
         fmt = pe_cfg.get("formatting") or {}
@@ -2655,19 +3432,26 @@ def _build_r_script(
         x_max = _r_number(fmt.get("xAxisMax"))
 
         try:
-            chart_lines.append(f"# ---- Chart: {_escape_r_string(pe_name)} ----")
+            if not grouped:  # a grouped chart's heading is written above, with its groups
+                chart_lines.append(f"# ---- Chart: {_escape_r_string(pe_name)} ----")
+                chart_lines.extend(parts_not_drawn)   # #2047
             needs_ggplot2 = True
             needs_dplyr = True
 
             # ---------- HEATMAP ----------
             if chart_type == "heatmap" and mt == "frequency_distribution":
-                col_r_list = [t[1] for t in targets if t[0] == "column"]
-                if not col_r_list:
-                    chart_lines.append("# Skipped: no columns resolved")
-                    chart_lines.append("")
-                    continue
-                cols_str = ", ".join(f'"{c}"' for c in col_r_list)
-                chart_lines.append(f"hm_cols <- c({cols_str})")
+                # 🔴 #2048 (a, c): a row is a variable's answers or a variable group's pooled, as
+                # the app pools them (`_text_vector_r`), less the chart's exclusions BEFORE the
+                # table, so they leave the percentage base (D57). It read `data[[col]]`: the
+                # excluded answers stayed in, and a group was dropped without a word.
+                hm_ev_r = _exclusion_vector_r(exclude_vals)
+                chart_lines.append("hm_vars <- " + _r_string_vector(
+                    [domain_label.get(t[1], t[1]) for t in targets]))
+                chart_lines.append("hm_vals <- list(")
+                for i, t in enumerate(targets):
+                    sep = "," if i < len(targets) - 1 else ""
+                    chart_lines.append(f"  {_values_kept_r(t[1], hm_ev_r, words, numbers=False)}{sep}")
+                chart_lines.append(")")
 
                 # Filter hidden responses
                 if hidden_responses:
@@ -2677,17 +3461,15 @@ def _build_r_script(
                     chart_lines.append(f"hm_hide <- c({hr_str})")
 
                 chart_lines.append(
-                    "hm_long <- do.call(rbind, lapply(hm_cols, function(col) {"
+                    "hm_long <- do.call(rbind, lapply(seq_along(hm_vals), function(i) {"
                 )
+                # #2170: a variable nobody answered gives no rows, and the others are still drawn.
+                chart_lines.append("  rows <- .mm_rows(table(hm_vals[[i]]))")
                 chart_lines.append(
-                    "  tbl <- prop.table(table(data[[col]])) * 100"
-                )
-                chart_lines.append(
-                    "  data.frame(variable = col, value = names(tbl),"
-                )
-                chart_lines.append(
-                    "             pct = as.numeric(tbl), stringsAsFactors = FALSE)"
-                )
+                    "  rows <- rows[rep(.mm_answered(sum(rows$count), hm_vars[i]), nrow(rows)), ]")
+                chart_lines.append("  data.frame(variable = rep(hm_vars[i], nrow(rows)),")
+                chart_lines.append("             value = as.character(rows$value),")
+                chart_lines.append("             pct = rows$count / sum(rows$count) * 100, stringsAsFactors = FALSE)")
                 chart_lines.append("}))")
                 if hidden_responses:
                     chart_lines.append(
@@ -2707,6 +3489,7 @@ def _build_r_script(
                     )
 
                 chart_lines.append("")
+                chart_lines.append("if (nrow(hm_long) > 0)")
                 chart_lines.append(
                     "ggplot(hm_long, aes(x = value, y = variable, fill = pct)) +"
                 )
@@ -2741,7 +3524,7 @@ def _build_r_script(
                 chart_lines.append("")
 
             # ---------- DUMBBELL ----------
-            elif chart_type == "dumbbell" and grp_r and mt in ("mean", "proportion"):
+            elif chart_type == "dumbbell" and grouped:   # a mean: `draws_groups`
                 col_r_list = [t[1] for t in targets if t[0] == "column"]
                 if not col_r_list:
                     chart_lines.append("# Skipped: no columns resolved")
@@ -2749,20 +3532,19 @@ def _build_r_script(
                     continue
 
                 for cr in col_r_list:
-                    chart_lines.append(f"db_data <- data %>%")
-                    chart_lines.append(f"  filter(!is.na({cr})) %>%")
-                    chart_lines.append(f"  group_by({grp_r}) %>%")
-                    chart_lines.append(f"  summarise(")
-                    chart_lines.append(
-                        f"    mean = mean({cr}, na.rm = TRUE),"
-                    )
-                    chart_lines.append(
-                        f"    n = sum(!is.na({cr}))"
-                    )
-                    chart_lines.append(f"  )")
+                    if _has_no_numbers(cr):   # #2049
+                        chart_lines.append(_no_mean_note(cr))
+                        continue
+                    # #2031: the app's groups in its order, both groupings, its exclusions.
+                    args = _grouped_args(grp_id, grp2_id, chart_groups, _text_vector_r(cr, words),
+                                         _exclusion_vector_r(exclude_vals))
+                    chart_lines.append(f"db_data <- .mm_group_summary({_numeric_vector_r(cr)}, {args})")
+                    chart_lines.append(f"db_data$group <- factor(db_data$group, levels = {groups_vec})")
                     chart_lines.append("")
                     chart_lines.append(
-                        f"ggplot(db_data, aes(x = mean, y = {grp_r})) +"
+                        f'if (.mm_answered(sum(db_data$n), "{_escape_r_string(cr)}"))')
+                    chart_lines.append(
+                        "ggplot(db_data, aes(x = mean, y = group)) +"
                     )
                     chart_lines.append(
                         f"  geom_point(size = {point_size},"
@@ -2793,28 +3575,93 @@ def _build_r_script(
             # ---------- BAR CHARTS (horizontal_bar / vertical_bar) ----------
             elif chart_type in ("horizontal_bar", "vertical_bar"):
                 for ttype, tr_name, dom_members in targets:
-                    # Frequency distribution bar
-                    if mt == "frequency_distribution" and ttype == "column":
+                    # #2031: a grouped frequency bar — each group's own percentages (its own
+                    # denominator, as the app's), every group over the union of answers.
+                    if mt == "frequency_distribution" and grouped:
+                        var_name = f"ch_{_slugify(tr_name, max_len=20)}"
+                        args = _grouped_args(grp_id, grp2_id, chart_groups, _text_vector_r(tr_name, words),
+                                             _exclusion_vector_r(exclude_vals))
+                        chart_lines.append(
+                            f"{var_name} <- .mm_rows("
+                            f".mm_group_table({_text_vector_r(tr_name, words)}, {args}))")
+                        chart_lines.append(
+                            f"{var_name}$pct <- {var_name}$count /"
+                            f" ave({var_name}$count, {var_name}$group, FUN = sum) * 100")
+                        chart_lines.append(f"{var_name}_n <- sum({var_name}$count)")
+                        if hidden_responses:
+                            hr_str = ", ".join(
+                                f'"{_escape_r_string(v)}"' for v in hidden_responses
+                            )
+                            chart_lines.append(
+                                f"{var_name} <- {var_name}[!({var_name}$value"
+                                f" %in% c({hr_str})), ]"
+                            )
+                        aes_x = "value"
+                        if sort_order in ("desc", "data_desc"):
+                            aes_x = "reorder(value, count, FUN = sum)"
+                        elif sort_order in ("asc", "data_asc"):
+                            aes_x = "reorder(value, -count, FUN = sum)"
+                        elif sort_order == "custom" and custom_order:
+                            co_str = ", ".join(
+                                f'"{_escape_r_string(v)}"' for v in custom_order
+                            )
+                            chart_lines.append(
+                                f'{var_name}$value <- factor({var_name}$value,'
+                                f' levels = c({co_str}))'
+                            )
+                        chart_lines.append("")
+                        chart_lines.append(
+                            f'if (.mm_answered({var_name}_n, "{_escape_r_string(tr_name)}"))')
+                        chart_lines.append(
+                            f"ggplot({var_name}, aes(x = {aes_x}, y = pct, fill = group)) +")
+                        chart_lines.append(
+                            f'  geom_col(position = position_dodge(preserve = "single"),'
+                            f" width = {bar_size / 30:.2f}) +")
+                        if is_horiz:
+                            chart_lines.append("  coord_flip() +")
+                        labs_parts = ["x = NULL", 'y = "Percentage"',
+                                      f'fill = "{_escape_r_string(_grouping_names(pe_cfg))}"']
+                        if title:
+                            labs_parts.insert(0, f'title = "{_escape_r_string(title)}"')
+                        elif len(targets) == 1:
+                            labs_parts.insert(0, f'title = "{_escape_r_string(tr_name)}"')
+                        if subtitle:
+                            labs_parts.append(f'subtitle = "{_escape_r_string(subtitle)}"')
+                        foot = _escape_r_string(footnote) if footnote else ""
+                        if show_n:
+                            # The chart's N: its shown groups' records added up (`statedChartN`).
+                            n_lead = f"{foot} N = " if foot else "N = "
+                            labs_parts.append(f'caption = paste0("{n_lead}", {var_name}_n)')
+                        elif foot:
+                            labs_parts.append(f'caption = "{foot}"')
+                        chart_lines.append(f"  labs({', '.join(labs_parts)}) +")
+                        chart_lines.append(f"  theme_minimal(base_size = {base_size})")
+
+                    # Frequency distribution bar: a variable's answers, or a variable group's
+                    # pooled (`_text_vector_r`, as the app pools them — #2043 c: a group's drew
+                    # nothing).
+                    elif mt == "frequency_distribution":
                         var_name = f"ch_{_slugify(tr_name, max_len=20)}"
                         # D57: excluded answers leave BEFORE the table, so they
                         # leave the percentage base too, as in the app (its
                         # frequency counts only non-excluded answers). The old
                         # exact-label filter ran after the percentages.
                         ev_r = _exclusion_vector_r(exclude_vals)
+                        text_src = _text_vector_r(tr_name, words)
                         tab_src = (
-                            f".mm_drop_excluded(data${tr_name}, {ev_r})" if ev_r
-                            else f"data${tr_name}"
+                            f".mm_drop_excluded({text_src}, {ev_r})" if ev_r
+                            else text_src
                         )
                         chart_lines.append(
-                            f"{var_name} <- as.data.frame(table({tab_src}))"
-                        )
-                        chart_lines.append(
-                            f'names({var_name}) <- c("value", "count")'
+                            f"{var_name} <- .mm_rows(table({tab_src}))"
                         )
                         chart_lines.append(
                             f"{var_name}$pct <- {var_name}$count"
                             f" / sum({var_name}$count) * 100"
                         )
+                        # The chart's N: the answers it counts, before any is hidden — the
+                        # app's `valid_n` (`statedChartN`). #2043 b: it printed the words.
+                        chart_lines.append(f"{var_name}_n <- sum({var_name}$count)")
                         if hidden_responses:
                             hr_str = ", ".join(
                                 f'"{_escape_r_string(v)}"' for v in hidden_responses
@@ -2841,6 +3688,9 @@ def _build_r_script(
 
                         chart_lines.append("")
                         chart_lines.append(
+                            f'if (.mm_answered({var_name}_n,'
+                            f' "{_escape_r_string(domain_label.get(tr_name, tr_name))}"))')
+                        chart_lines.append(
                             f"ggplot({var_name},"
                             f" aes(x = {aes_x}, y = pct)) +"
                         )
@@ -2858,17 +3708,18 @@ def _build_r_script(
                         elif len(targets) == 1:
                             labs_parts.insert(
                                 0,
-                                f'title = "{_escape_r_string(tr_name)}"',
+                                f'title = "{_escape_r_string(domain_label.get(tr_name, tr_name))}"',
                             )
                         if subtitle:
                             labs_parts.append(
                                 f'subtitle = "{_escape_r_string(subtitle)}"'
                             )
-                        if footnote or show_n:
-                            cap = _escape_r_string(footnote) if footnote else ""
-                            if show_n:
-                                cap = (cap + " " if cap else "") + f"N = nrow(data)"
-                            labs_parts.append(f'caption = "{cap}"')
+                        foot = _escape_r_string(footnote) if footnote else ""
+                        if show_n:
+                            n_lead = f"{foot} N = " if foot else "N = "
+                            labs_parts.append(f'caption = paste0("{n_lead}", {var_name}_n)')
+                        elif foot:
+                            labs_parts.append(f'caption = "{foot}"')
                         chart_lines.append(
                             f"  labs({', '.join(labs_parts)}) +"
                         )
@@ -2876,50 +3727,184 @@ def _build_r_script(
                             f"  theme_minimal(base_size = {base_size})"
                         )
 
-                    # Scalar (mean/proportion) bar
-                    elif mt in ("mean", "proportion") and ttype == "column":
-                        if grp_r:
-                            # Grouped bar
-                            chart_lines.append(f"bar_data <- data %>%")
-                            chart_lines.append(f"  filter(!is.na({tr_name})) %>%")
-                            chart_lines.append(f"  group_by({grp_r}) %>%")
-                            chart_lines.append(f"  summarise(")
+                    # Scalar bar — a grouped one is a mean of variables (`draws_groups`); an
+                    # ungrouped one, a variable's or a group's pooled mean or proportion, or a
+                    # group's scale score. Every branch writes `bar_data` and `bar_n` (the N).
+                    elif mt in ("mean", "proportion") or (
+                            mt == "domain_aggregate" and ttype == "domain"):
+                        bar_ev_r = _exclusion_vector_r(exclude_vals)
+                        if grouped:   # a mean: `draws_groups`
+                            if _has_no_numbers(tr_name):   # #2049
+                                chart_lines.append(_no_mean_note(tr_name))
+                                continue
+                            # #2031: the app's groups in its order, both groupings, its
+                            # exclusions; a record with no group is in none (no NA bar).
+                            args = _grouped_args(grp_id, grp2_id, chart_groups,
+                                                 _text_vector_r(tr_name, words), bar_ev_r)
                             chart_lines.append(
-                                f"    value = mean({tr_name}, na.rm = TRUE),"
-                            )
+                                f"bar_data <- .mm_group_summary({_numeric_vector_r(tr_name)}, {args})")
+                            chart_lines.append('names(bar_data)[names(bar_data) == "mean"] <- "value"')
+                            # #2048 (e): none below three values, as the app's (`_ci_mean`).
                             chart_lines.append(
-                                f"    sd = sd({tr_name}, na.rm = TRUE),"
-                            )
+                                "bar_t <- ifelse(bar_data$n >= 3,"
+                                " suppressWarnings(qt(0.975, bar_data$n - 1)), NA_real_)")
                             chart_lines.append(
-                                f"    n = sum(!is.na({tr_name})),"
-                            )
+                                "bar_data$ci_lower <- bar_data$value - bar_t * bar_data$sd / sqrt(bar_data$n)")
                             chart_lines.append(
-                                "    ci_lower = value - qt(0.975, n-1) * sd / sqrt(n),"
-                            )
+                                "bar_data$ci_upper <- bar_data$value + bar_t * bar_data$sd / sqrt(bar_data$n)")
                             chart_lines.append(
-                                "    ci_upper = value + qt(0.975, n-1) * sd / sqrt(n)"
-                            )
-                            chart_lines.append(f"  )")
-                            aes_x = grp_r
+                                f"bar_data$group <- factor(bar_data$group, levels = {groups_vec})")
+                            # The chart's N: its shown groups' values added up (`statedChartN`).
+                            chart_lines.append("bar_n <- sum(bar_data$n)")
+                            aes_x = "group"
                             if sort_order in ("desc", "data_desc"):
-                                aes_x = f"reorder({grp_r}, value)"
+                                aes_x = "reorder(group, value)"
                             elif sort_order in ("asc", "data_asc"):
-                                aes_x = f"reorder({grp_r}, -value)"
+                                aes_x = "reorder(group, -value)"
+                        elif mt == "domain_aggregate":
+                            # 🔴 #2048 (d): ONE bar, the scale score the app draws — the mean
+                            # of the item means (`compute_domain_aggregate`), each item less the
+                            # chart's exclusions; an item with no numbers has no mean and is
+                            # left out, as there. It drew each item's mean and never the score.
+                            items = [m for m in dom_members if not _has_no_numbers(m)]
+                            left_out = [m for m in dom_members if _has_no_numbers(m)]
+                            if left_out:
+                                chart_lines.append(
+                                    "# Left out, as in Mixed Measures: a category with no numbers"
+                                    f" has no item mean ({_escape_r_string(', '.join(left_out))}).")
+                            if not items:
+                                chart_lines.append(
+                                    "# Not drawn: no item of this group has numbers.")
+                                continue
+                            chart_lines.append("dom_vals <- list(")
+                            for i, m in enumerate(items):
+                                sep = "," if i < len(items) - 1 else ""
+                                chart_lines.append(
+                                    f"  {_values_kept_r(m, bar_ev_r, words, numbers=True)}{sep}")
+                            chart_lines.append(")")
+                            chart_lines.append("dom_vals <- lapply(dom_vals, function(v) v[!is.na(v)])")
+                            chart_lines.append("dom_means <- sapply(dom_vals, mean)")
+                            chart_lines.append(
+                                "dom_means <- dom_means[!is.na(dom_means)]  # an item no one answered")
+                            chart_lines.append("dom_k <- length(dom_means)")
+                            # The app's N: every item's values added up (`valid_n`).
+                            chart_lines.append("bar_n <- sum(lengths(dom_vals))")
+                            chart_lines.append("bar_data <- data.frame(")
+                            chart_lines.append(
+                                f'  label = "{_escape_r_string(domain_label.get(tr_name, tr_name))}",')
+                            chart_lines.append("  value = if (dom_k > 0) mean(dom_means) else NA_real_")
+                            chart_lines.append(")")
+                            if show_ci:
+                                # Over ITEMS, as the app's (`item_level_t`, #690): none below 3.
+                                chart_lines.append(
+                                    "bar_se <- if (dom_k >= 3) qt(0.975, dom_k - 1) *"
+                                    " sd(dom_means) / sqrt(dom_k) else NA_real_")
+                                chart_lines.append("bar_data$ci_lower <- bar_data$value - bar_se")
+                                chart_lines.append("bar_data$ci_upper <- bar_data$value + bar_se")
+                            aes_x = "label"
                         else:
-                            # Ungrouped multi-column bar
+                            # 🔴 #2043: the number the app draws — a proportion is the share
+                            # meeting its rule, in percent (it drew `mean()` under "Mean"); a
+                            # mean is of the NUMBERS (a coded variable's factor read NA), less
+                            # the chart's exclusions. A category with no numbers has neither.
+                            members = dom_members or [tr_name]
+                            numbers = mt == "mean" or (pe_cfg.get("proportion_config") or {}).get(
+                                "mode", "numeric") == "numeric"
+                            if numbers and any(_has_no_numbers(m) for m in members):
+                                chart_lines.append(
+                                    "# Not drawn: in Mixed Measures a category with no numbers"
+                                    f" ({_escape_r_string(domain_label.get(tr_name, tr_name))})"
+                                    " has no mean or numeric threshold.")
+                                continue
+                            kept = _values_kept_r(tr_name, bar_ev_r, words, numbers=numbers)
+                            prop_cfg = pe_cfg.get("proportion_config") or {}
+                            vals_r = _r_string_vector(
+                                [str(v) for v in prop_cfg.get("threshold_values") or []])
+                            if mt == "mean":
+                                chart_lines.append(f"bar_vals <- {kept}")
+                            elif numbers:
+                                r_op = _R_PROPORTION_OPERATORS.get(prop_cfg.get("operator", ">="))
+                                thresh = _r_number(prop_cfg.get("threshold_numeric", 0))
+                                if r_op is None or thresh is None:
+                                    chart_lines.append(
+                                        "# Not drawn: this proportion's operator or threshold"
+                                        " is not one the app can compute.")
+                                    continue
+                                chart_lines.append(f"bar_vals <- {kept}")
+                            else:
+                                chart_lines.append(f"bar_vals <- as.character({kept})")
+                            chart_lines.append("bar_vals <- bar_vals[!is.na(bar_vals)]")
+                            # #2048 (e): the chart's N, the answers counted (`valid_n`).
+                            chart_lines.append("bar_n <- length(bar_vals)")
+                            if mt == "mean":
+                                value_r = "mean(bar_vals)"
+                            else:
+                                # The app's rule: a text answer trimmed and lower-cased.
+                                hit_r = (f"bar_vals {r_op} {thresh}" if numbers else
+                                         f"tolower(trimws(bar_vals)) %in% tolower({vals_r})")
+                                chart_lines.append(f"bar_hit <- sum({hit_r})")
+                                value_r = "bar_hit / bar_n * 100"
                             chart_lines.append(
                                 f"bar_data <- data.frame("
                             )
                             chart_lines.append(
-                                f'  label = "{_escape_r_string(tr_name)}",'
+                                f'  label = "{_escape_r_string(domain_label.get(tr_name, tr_name))}",'
                             )
                             chart_lines.append(
-                                f"  value = mean(data${tr_name}, na.rm = TRUE)"
+                                f"  value = {value_r}"
                             )
                             chart_lines.append(")")
+                            if show_ci and _is_domain_ref(tr_name):
+                                # 🔴 #2048 (e): a group's pooled values come several to a record,
+                                # and the app's interval counts each record once (#1330) — over
+                                # the items frame, whose rows are the records.
+                                chart_lines.append(f"bar_items <- data[, {tr_name}, drop = FALSE]")
+                                chart_lines.append(
+                                    "bar_txt <- as.matrix(as.data.frame("
+                                    f"lapply({_items_text_r(tr_name, 'bar_items', words)}, as.character),"
+                                    " stringsAsFactors = FALSE))")
+                                if numbers:
+                                    chart_lines.append("bar_num <- as.matrix(.mm_num(bar_items))")
+                                    chart_lines.append("bar_ok <- !is.na(bar_num)")
+                                else:
+                                    chart_lines.append("bar_ok <- !is.na(bar_txt)")
+                                if bar_ev_r:
+                                    chart_lines.append(
+                                        f"bar_ok <- bar_ok & !matrix(.mm_is_excluded(bar_txt,"
+                                        f" {bar_ev_r}), nrow = nrow(bar_txt))")
+                                if mt == "mean":
+                                    chart_lines.append("bar_ci <- .mm_record_mean(bar_num, bar_ok)")
+                                else:
+                                    pool_hit = (
+                                        f"bar_num {r_op} {thresh}" if numbers else
+                                        f"matrix(tolower(trimws(bar_txt)) %in% tolower({vals_r}),"
+                                        " nrow = nrow(bar_txt))")
+                                    chart_lines.append(
+                                        f"bar_ci <- .mm_record_prop({pool_hit}, bar_ok)")
+                                chart_lines.append("bar_data$ci_lower <- bar_ci$ci_lower")
+                                chart_lines.append("bar_data$ci_upper <- bar_ci$ci_upper")
+                            elif show_ci and mt == "mean":
+                                # #2048 (e): the t interval, none below three values (`_ci_mean`).
+                                chart_lines.append(
+                                    "bar_se <- if (bar_n >= 3) qt(0.975, bar_n - 1) *"
+                                    " sd(bar_vals) / sqrt(bar_n) else NA_real_")
+                                chart_lines.append("bar_data$ci_lower <- bar_data$value - bar_se")
+                                chart_lines.append("bar_data$ci_upper <- bar_data$value + bar_se")
+                            elif show_ci:
+                                # #2048 (e): Wilson's interval, none below two (`_ci_wilson`);
+                                # `prop.test` uncorrected is that interval.
+                                chart_lines.append(
+                                    "bar_ci <- if (bar_n >= 2) suppressWarnings(prop.test("
+                                    "bar_hit, bar_n, correct = FALSE))$conf.int * 100"
+                                    " else c(NA_real_, NA_real_)")
+                                chart_lines.append("bar_data$ci_lower <- bar_ci[1]")
+                                chart_lines.append("bar_data$ci_upper <- bar_ci[2]")
                             aes_x = "label"
 
                         chart_lines.append("")
+                        chart_lines.append(
+                            'if (.mm_answered(bar_n,'
+                            f' "{_escape_r_string(domain_label.get(tr_name, tr_name))}"))')
                         chart_lines.append(
                             f"ggplot(bar_data, aes(x = {aes_x}, y = value)) +"
                         )
@@ -2927,7 +3912,7 @@ def _build_r_script(
                             f"  geom_col(fill = mm_default_colors[1],"
                             f" width = {bar_size / 30:.2f}) +"
                         )
-                        if show_ci and grp_r:
+                        if show_ci:   # #2048 (e): every branch above writes the app's interval
                             chart_lines.append(
                                 "  geom_errorbar(aes(ymin = ci_lower,"
                                 " ymax = ci_upper), width = 0.2) +"
@@ -2945,11 +3930,22 @@ def _build_r_script(
                             chart_lines.append(
                                 f"  scale_y_continuous(limits = c({lo}, {hi})) +"
                             )
-                        labs_parts = ["x = NULL", f'y = "Mean"']
+                        y_title = "Percentage" if mt == "proportion" else "Mean"
+                        labs_parts = ["x = NULL", f'y = "{y_title}"']
                         if title:
                             labs_parts.insert(
                                 0, f'title = "{_escape_r_string(title)}"'
                             )
+                        # #2048 (e): the subtitle, footnote and N the app prints with the chart,
+                        # as the frequency arm writes them.
+                        if subtitle:
+                            labs_parts.append(f'subtitle = "{_escape_r_string(subtitle)}"')
+                        foot = _escape_r_string(footnote) if footnote else ""
+                        if show_n:
+                            n_lead = f"{foot} N = " if foot else "N = "
+                            labs_parts.append(f'caption = paste0("{n_lead}", bar_n)')
+                        elif foot:
+                            labs_parts.append(f'caption = "{foot}"')
                         chart_lines.append(
                             f"  labs({', '.join(labs_parts)}) +"
                         )
@@ -2957,46 +3953,10 @@ def _build_r_script(
                             f"  theme_minimal(base_size = {base_size})"
                         )
 
-                    # Domain aggregate bar
-                    elif mt == "domain_aggregate" and ttype == "domain":
-                        if not dom_members:
-                            chart_lines.append("# Skipped: no domain members resolved")
-                            continue
-                        members_str = ", ".join(
-                            f'"{m}"' for m in dom_members
-                        )
-                        chart_lines.append(
-                            f"dom_means <- colMeans(.mm_num(data[,"
-                            f" c({members_str}), drop = FALSE]), na.rm = TRUE)"
-                        )
-                        chart_lines.append(
-                            "dom_df <- data.frame(item = names(dom_means),"
-                            " mean = as.numeric(dom_means))"
-                        )
-                        chart_lines.append("")
-                        chart_lines.append(
-                            "ggplot(dom_df, aes(x = reorder(item, mean),"
-                            " y = mean)) +"
-                        )
-                        chart_lines.append(
-                            f"  geom_col(fill = mm_default_colors[1]) +"
-                        )
-                        if is_horiz:
-                            chart_lines.append("  coord_flip() +")
-                        labs_parts = [
-                            "x = NULL",
-                            f'y = "Mean"',
-                        ]
-                        if title:
-                            labs_parts.insert(
-                                0, f'title = "{_escape_r_string(title)}"'
-                            )
-                        chart_lines.append(
-                            f"  labs({', '.join(labs_parts)}) +"
-                        )
-                        chart_lines.append(
-                            f"  theme_minimal(base_size = {base_size})"
-                        )
+                    # #2043: a bar the script has no form for says so — it wrote only the
+                    # `ggsave` comment below, with no plot and no word.
+                    else:
+                        chart_lines.append("# Not drawn: the script has no version of this chart.")
 
                 slug = _slugify(pe_name, max_len=40)
                 chart_lines.append(
@@ -3006,28 +3966,28 @@ def _build_r_script(
 
             # ---------- STACKED BAR (#12a) ----------
             elif chart_type == "stacked_bar" and mt == "frequency_distribution":
-                col_r_list = [t[1] for t in targets if t[0] == "column"]
-                if not col_r_list:
-                    chart_lines.append("# Skipped: no columns resolved")
-                    chart_lines.append("")
-                    continue
-                cols_str = ", ".join(f'"{c}"' for c in col_r_list)
-                chart_lines.append(f"sb_cols <- c({cols_str})")
-                chart_lines.append(
-                    "sb_long <- do.call(rbind, lapply(sb_cols, function(col) {"
-                )
-                # D57: excluded answers leave before each column's table, so
-                # they leave its percentage base too, as in the app.
+                # D57: excluded answers leave before each bar's table, so they leave its
+                # percentage base too, as in the app. 🔴 #2048 (c): a bar is a variable's answers
+                # or a variable group's pooled, as the app pools them — a group was dropped
+                # ("no columns resolved" when it was the only one).
                 sb_ev_r = _exclusion_vector_r(exclude_vals)
-                sb_src = (
-                    f".mm_drop_excluded(data[[col]], {sb_ev_r})" if sb_ev_r else "data[[col]]"
-                )
-                chart_lines.append(f"  tbl <- table({sb_src})")
-                chart_lines.append("  data.frame(variable = col, value = names(tbl),")
-                chart_lines.append("             count = as.numeric(tbl),")
+                chart_lines.append("sb_vars <- " + _r_string_vector(
+                    [domain_label.get(t[1], t[1]) for t in targets]))
+                chart_lines.append("sb_vals <- list(")
+                for i, t in enumerate(targets):
+                    sep = "," if i < len(targets) - 1 else ""
+                    chart_lines.append(f"  {_values_kept_r(t[1], sb_ev_r, words, numbers=False)}{sep}")
+                chart_lines.append(")")
                 chart_lines.append(
-                    "             pct = as.numeric(prop.table(tbl)) * 100,"
+                    "sb_long <- do.call(rbind, lapply(seq_along(sb_vals), function(i) {"
                 )
+                # #2170: as the heatmap's rows above.
+                chart_lines.append("  rows <- .mm_rows(table(sb_vals[[i]]))")
+                chart_lines.append(
+                    "  rows <- rows[rep(.mm_answered(sum(rows$count), sb_vars[i]), nrow(rows)), ]")
+                chart_lines.append("  data.frame(variable = rep(sb_vars[i], nrow(rows)),")
+                chart_lines.append("             value = as.character(rows$value), count = rows$count,")
+                chart_lines.append("             pct = rows$count / sum(rows$count) * 100,")
                 chart_lines.append("             stringsAsFactors = FALSE)")
                 chart_lines.append("}))")
                 if hidden_responses:
@@ -3048,6 +4008,7 @@ def _build_r_script(
                 y_field = "count" if display == "count" else "pct"
                 y_label = '"Count"' if display == "count" else '"Percentage"'
                 chart_lines.append("")
+                chart_lines.append("if (nrow(sb_long) > 0)")
                 chart_lines.append(
                     f"ggplot(sb_long, aes(x = variable, y = {y_field},"
                     " fill = value)) +"
@@ -3071,60 +4032,85 @@ def _build_r_script(
 
             # ---------- LINE CHART (#12a) ----------
             elif chart_type == "line":
-                col_r_list = [t[1] for t in targets if t[0] == "column"]
-                if mt != "mean" or not col_r_list:
-                    # Proportion/frequency line and domain-only targets fall back
-                    # to the values already emitted in the metric section.
+                if mt != "mean":
+                    # A proportion or frequency line falls back to the values already
+                    # emitted in the metric section.
                     chart_lines.append(
                         f"# Line chart for metric_type '{_escape_r_string(str(mt))}' not plotted;"
                         " see the metric computation section for the values"
                     )
                     chart_lines.append("")
                     continue
-                cols_str = ", ".join(f'"{c}"' for c in col_r_list)
-                chart_lines.append(f"line_cols <- c({cols_str})")
-                if grp_r:
+                if grouped:   # every target a variable: `draws_groups`
+                    # #2049: a category with no numbers has no mean in any group, so no points.
+                    drawn = [t for t in targets if not _has_no_numbers(t[1])]
+                    chart_lines.extend(
+                        _no_mean_note(t[1]) for t in targets if t not in drawn)
+                    if not drawn:
+                        chart_lines.append("")
+                        continue
+                    cols_str = ", ".join(f'"{t[1]}"' for t in drawn)
+                    chart_lines.append(f"line_cols <- c({cols_str})")
+                    # #2163: the answers left out are looked for among each variable's words.
+                    line_words = [words.of(t[1]) for t in drawn]
+                    line_text = "data[[col]]"
+                    if exclude_vals and line_words != [t[1] for t in drawn]:
+                        chart_lines.append(
+                            f"line_words <- setNames({_r_string_vector(line_words)}, line_cols)")
+                        line_text = "data[[line_words[[col]]]]"
+                    # #2031: the app's groups in its order, both groupings, its exclusions.
+                    args = _grouped_args(grp_id, grp2_id, chart_groups, line_text,
+                                         _exclusion_vector_r(exclude_vals))
                     chart_lines.append(
                         "line_data <- do.call(rbind, lapply(line_cols,"
                         " function(col) {"
                     )
-                    chart_lines.append("  agg <- aggregate(.mm_num(data[[col]], col),")
+                    chart_lines.append(f"  s <- .mm_group_summary(.mm_num(data[[col]], col), {args})")
                     chart_lines.append(
-                        f"                   by = list(group = data${grp_r}),"
-                    )
-                    chart_lines.append(
-                        "                   FUN = mean, na.rm = TRUE)"
-                    )
-                    chart_lines.append(
-                        "  data.frame(variable = col, group = agg$group,"
-                        " value = agg$x, stringsAsFactors = FALSE)"
+                        "  data.frame(variable = col, group = s$group,"
+                        " value = s$mean, stringsAsFactors = FALSE)"
                     )
                     chart_lines.append("}))")
                     chart_lines.append(
                         "line_data$variable <- factor(line_data$variable,"
                         " levels = line_cols)"
                     )
+                    chart_lines.append(
+                        f"line_data$group <- factor(line_data$group, levels = {groups_vec})")
                     chart_lines.append("")
                     chart_lines.append(
                         "ggplot(line_data, aes(x = variable, y = value,"
                     )
                     chart_lines.append(
-                        "                      color = factor(group),"
+                        "                      color = group,"
                         " group = group)) +"
                     )
                     chart_lines.append("  geom_line() +")
                     chart_lines.append(f"  geom_point(size = {point_size}) +")
                 else:
+                    # 🔴 #2048 (a): each point is the app's mean — a variable's numbers or a
+                    # group's pooled, less the chart's exclusions (`_values_kept_r`, the saved
+                    # mean's helper); a category with no numbers has no mean, so no point
+                    # (#2018's question). It read every answer, and left a group out unsaid.
+                    line_ev_r = _exclusion_vector_r(exclude_vals)
+                    labels = [domain_label.get(t[1], t[1]) for t in targets]
+                    no_numbers = [any(_has_no_numbers(m) for m in (t[2] or [t[1]]))
+                                  for t in targets]
+                    for label, none in zip(labels, no_numbers):
+                        if none:
+                            chart_lines.append(_no_mean_note(label))
+                    chart_lines.append("line_vars <- " + _r_string_vector(labels))
                     chart_lines.append("line_data <- data.frame(")
                     chart_lines.append(
-                        "  variable = factor(line_cols, levels = line_cols),"
+                        "  variable = factor(line_vars, levels = unique(line_vars)),"
                     )
-                    chart_lines.append(
-                        "  value = sapply(line_cols, function(col)"
-                    )
-                    chart_lines.append(
-                        "    mean(.mm_num(data[[col]], col), na.rm = TRUE))"
-                    )
+                    chart_lines.append("  value = c(")
+                    for i, (t, none) in enumerate(zip(targets, no_numbers)):
+                        sep = "," if i < len(targets) - 1 else ""
+                        point = ("NA_real_" if none else
+                                 f"mean({_values_kept_r(t[1], line_ev_r, words, numbers=True)}, na.rm = TRUE)")
+                        chart_lines.append(f"    {point}{sep}")
+                    chart_lines.append("  )")
                     chart_lines.append(")")
                     chart_lines.append("")
                     chart_lines.append(
@@ -3144,6 +4130,8 @@ def _build_r_script(
                         ' linetype = "dashed", color = "#9ca3af") +'
                     )
                 labs_parts = ["x = NULL", 'y = "Mean"']
+                if grouped:   # the legend names the grouping, as the frequency bar's does
+                    labs_parts.append(f'color = "{_escape_r_string(_grouping_names(pe_cfg))}"')
                 if title:
                     labs_parts.insert(0, f'title = "{_escape_r_string(title)}"')
                 if subtitle:
@@ -4061,6 +5049,34 @@ def export_r_data(
     header += [m["r_name"] for m in item_cols]
     header += [d["r_name"] for d in domain_score_cols]
 
+    # Row 62 (3b, 3c): a saved analysis's groups by the app's names, where the number in the file
+    # would give them others. Last in the file, so no other column moves.
+    answer_cols = []
+    tested = db.query(MetricDefinition).filter(MetricDefinition.id.in_(
+        [st.target_id for st in stat_tests if st.target_type == "metric_definition"])).all()
+    people_id = next((d.id for d in ds_by_id.values()
+                      if d.managed_kind == MANAGED_KIND_PARTICIPANTS), None)
+    charted_by = set(_saved_grouping_ids(
+        db, [m for m in quant_materials if m.source_tab != "comparisons"], [*human_metrics, *tested]))
+    grouped_by = _saved_grouping_ids(db, quant_materials, [*human_metrics, *tested])
+    # #2163: and the variables an analysis counts, or looks for some of the answers of.
+    read_by_words = _answers_a_saved_analysis_reads(db, quant_materials, [*human_metrics, *tested])
+    for cid in dict.fromkeys([*grouped_by, *read_by_words]):
+        meta = col_meta.get(cid)
+        if meta is None:
+            continue
+        if cid in charted_by and meta["col"].dataset_id == people_id and has_participants:
+            # The script's own column: each record's participant's answer (a comparison makes its
+            # own, over the groups it leaves in).
+            meta["person_r_name"] = _unique_r_name(f"{meta['r_name']}_of_person", used_names)
+        cells = {row[cid] for row in value_pivot.values() if cid in row}
+        if _needs_its_answers(db, meta["col"], cells):
+            meta["answer_r_name"] = _unique_r_name(f"{meta['r_name']}_answer", used_names)
+            if read_by_words.get(cid):   # counted, so its answers have an order
+                meta["answer_levels"] = _answer_levels(db, meta["col"])
+            answer_cols.append(meta)
+    header += [m["answer_r_name"] for m in answer_cols]
+
     writer = csv.writer(csv_output, lineterminator="\n")
     writer.writerow(header)
 
@@ -4149,6 +5165,13 @@ def export_r_data(
                 csv_row.append(round(score, 4))
             else:
                 csv_row.append("")
+
+        for m in answer_cols:
+            # The answer as the app groups by it. Not `_text_cell`: that one COUNTS the missing
+            # answers it blanks, and this variable's own cell is in the row already.
+            text = (row_values.get(m["col"].id) or (None,))[0]
+            named = text and not is_missing(text, _cell_rules_by_col.get(m["col"].id))
+            csv_row.append(csv_safe(_cell_label_by_col[m["col"].id](text)) if named else "")
 
         writer.writerow(csv_row)
 
@@ -4249,6 +5272,7 @@ def export_r_data(
         agreement_left_out_for=agreement_left_out_for,
         ratings_left_out=ratings_left_out,
         rating_groups_left_out=len(rating_groups),
+        has_participants=has_participants,
     )
 
     # ── Step 10: ZIP & stream ────────────────────────────────────────────
@@ -4270,7 +5294,7 @@ def export_r_data(
     ).replace('"', "_")
 
     return StreamingResponse(
-        zip_buffer,
+        in_pieces(zip_buffer),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

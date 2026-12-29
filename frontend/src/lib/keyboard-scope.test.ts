@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { stripComments } from './strip-comments'
 import { join } from 'node:path'
-import { focusedElementOwnsKey, focusIsOnAnotherControl, isBareKey, ACTIVATION_KEYS } from './keyboard-scope'
+import { focusedElementOwnsKey, focusIsOnAnotherControl, isBareKey, keepKeyInOverlay, overlayKeyDown, ACTIVATION_KEYS } from './keyboard-scope'
 import { sourceFiles, srcRel, SOURCE_SCAN_TIMEOUT_MS } from '@/test-support/source-tree'
 
 /**
@@ -380,5 +380,44 @@ describe('#1940 population — a letter-key handler asks isBareKey or names its 
     expect(firstLetter, "the `m` shortcut moved").toBeGreaterThan(-1)
     expect(guard).toBeGreaterThan(gate)
     expect(guard).toBeLessThan(firstLetter)
+  })
+})
+
+describe('keepKeyInOverlay — a bare key pressed in an overlay stays in it (#2016)', () => {
+  const press = (key: string, mods: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean } = {}) => {
+    const stopPropagation = vi.fn()
+    keepKeyInOverlay({ key, ctrlKey: false, metaKey: false, altKey: false, ...mods, stopPropagation })
+    return stopPropagation.mock.calls.length > 0
+  }
+
+  it('stops every bare key a page listener acts on: digits, letters, symbols, arrows, Tab, Enter, Space, F2', () => {
+    for (const key of ['0', '1', '9', 'c', 'j', 'n', 's', 'm', 'g', '?', '[', ']', 'ArrowDown', 'ArrowLeft', 'Home', 'Tab', 'Enter', ' ', 'F2', 'Delete']) {
+      expect(press(key), key).toBe(true)
+    }
+    // Shift is how a key is typed, never a command.
+    expect(press('G', { shiftKey: true })).toBe(true)
+    // A symbol typed with Alt is the character (isBareKey's AltGr rule).
+    expect(press('[', { altKey: true })).toBe(true)
+  })
+
+  it('lets Escape leave — Radix closes the overlay with it, and the page stands down on defaultPrevented', () => {
+    expect(press('Escape')).toBe(false)
+  })
+
+  it('lets a command leave: Ctrl, Cmd, or Alt with a letter or digit', () => {
+    expect(press('z', { ctrlKey: true })).toBe(false)
+    expect(press('k', { metaKey: true })).toBe(false)
+    expect(press('c', { altKey: true })).toBe(false)
+    expect(press('1', { altKey: true })).toBe(false)
+  })
+
+  it('overlayKeyDown runs the caller\'s handler first, then the stop — with no caller too', () => {
+    const order: string[] = []
+    const e = { key: '1', ctrlKey: false, metaKey: false, altKey: false, stopPropagation: () => order.push('stop') }
+    overlayKeyDown<typeof e>(ev => order.push('own ' + ev.key))(e)
+    expect(order).toEqual(['own 1', 'stop'])
+    order.length = 0
+    overlayKeyDown<typeof e>()(e)
+    expect(order).toEqual(['stop'])
   })
 })

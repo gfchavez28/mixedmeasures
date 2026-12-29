@@ -1158,7 +1158,7 @@ def _append_one_row(db, dataset, column, user, cell):
     })
     resp = asyncio.run(append_import(
         project_id=538, dataset_id=dataset.id, file=upload,
-        import_config=config, encoding="utf-8", user=user, db=db,
+        import_config=config, user=user, db=db,
     ))
     db.flush()
     assert resp.rows_created == 1, "the append must actually create a row"
@@ -1244,7 +1244,7 @@ def _append_cell(db, dataset, column, user, cell, *, skip_duplicates=False):
     })
     return asyncio.run(append_import(
         project_id=538, dataset_id=dataset.id, file=upload,
-        import_config=config, encoding="utf-8", user=user, db=db,
+        import_config=config, user=user, db=db,
     ))
 
 

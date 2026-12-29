@@ -348,16 +348,18 @@ class TestTheGrainIsTheRatingAct:
         assert sorted(_codes_in(queue)) == [SCALED, 955]
         assert all(e.n_targets == 2 for e in queue.entries)
 
-    def test_a_group_whose_sibling_is_already_rated_still_counts_once(self, corpus):
-        """Only the unrated member is in the bucket, and the entry still covers
-        one rating act — `n_targets` describes the QUERY's rows, so it reports
-        one here rather than claiming a reach the queue cannot see."""
+    def test_a_group_whose_sibling_is_already_rated_is_not_offered(self, corpus):
+        """🔴 #2112 — this test pinned the defect until 2026-12-23: the group was
+        queued as its unrated member alone, reach one, and rating it wrote over
+        the 0.5 already there. A group is rated when ANY member holds a rating
+        (D431); `test_rating_views_1949.py` owns what the other views show."""
         _apply(corpus, segment=9501, magnitude=0.5)
         _apply(corpus, segment=9502, magnitude=None)
         corpus.flush()
         queue = _queue(corpus)
-        assert queue.total == 1
-        assert queue.entries[0].n_targets == 1
+        assert queue.total == 0
+        assert queue.entries == ()
+        assert queue.counts.rated == 1
 
 
 # ───────────────────────── 3. all four source kinds ────────────────────────────

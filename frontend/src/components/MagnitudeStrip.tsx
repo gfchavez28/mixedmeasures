@@ -6,8 +6,10 @@ import {
   formatMagnitude,
 
   isUnrated,
+  readTypedRating,
   scaleRange,
   tickValues,
+  typedRatingWords,
   type Magnitude,
   type MagnitudeScale,
 } from '@/lib/magnitude'
@@ -70,10 +72,32 @@ export interface MagnitudeStripProps {
   value: Magnitude
   /** Commit a rating. */
   onCommit: (value: number) => void
-  /** Leave unrated and dismiss (the explicit skip — Esc). */
+  /** Leave it as it is and dismiss (the explicit skip — Esc). */
   onSkip: () => void
-  /** Take focus on mount. Default true: variant A opens this as the active surface. */
-  autoFocus?: boolean
+  /**
+   * What Esc keeps, where `value` cannot say it: a group holding two different ratings has no one
+   * `value`, and Esc keeps both (#2113). Left out, Esc is described by `value`.
+   */
+  escKeeps?: string
+  /**
+   * #2221 — the passage the scale is for, in words (`lib/rating-targets.ts::ratedPassageWords`), given
+   * only while it is NOT the one selected: a playing recording moved on, a filter hid the passage, or
+   * the code came from another row's `+`. It takes the place of *how much?* on the one header line (the
+   * height is budgeted), and is the scale's DESCRIPTION, never part of its name: a name that changes
+   * while the scale has the keyboard is read out again (#770).
+   */
+  passage?: string
+  /**
+   * #2270 — the id of the passage's words where the page already shows them (the Ratings page). They become
+   * part of the scale's description and nothing is drawn, so the header's budgeted line stays as it is.
+   */
+  passageElementId?: string
+  /**
+   * Take focus on mount. Default true: variant A opens this as the active surface. A function is
+   * asked AS the strip mounts, for a page where the researcher may be typing elsewhere by then
+   * (#1949). ⚠️ Pass a stable one: a new function is a new question.
+   */
+  autoFocus?: boolean | (() => boolean)
   /**
    * Park the arrow cursor mid-scale when the value is unrated. Default TRUE,
    * which is variant A's behaviour and stays that way.
@@ -98,9 +122,11 @@ export interface MagnitudeStripProps {
 const NO_CURSOR = -1
 
 export default function MagnitudeStrip({
-  codeName, scale, value, onCommit, onSkip, autoFocus = true,
+  codeName, scale, value, onCommit, onSkip, escKeeps, passage, passageElementId, autoFocus = true,
   preselectMidpoint = true,
 }: MagnitudeStripProps) {
+  // #2113 — Esc writes nothing, so over a stored rating it KEEPS one. It said "leave unrated" there.
+  const kept = escKeeps ?? (isUnrated(value) ? null : formatMagnitude(value as number))
   const ticks = useMemo(() => tickValues(scale), [scale])
   const tickable = ticks.length > 0
   const containerRef = useRef<HTMLDivElement>(null)
@@ -122,13 +148,21 @@ export default function MagnitudeStrip({
   const domId = useId()
   const tickDomId = useCallback((i: number) => `${domId}-tick-${i}`, [domId])
   const hintId = `${domId}-hint`
+  const passageId = `${domId}-passage`
+  /** Both arms are described by the passage, wherever its words stand; the number box by its error too. */
+  const describedBy = (...more: (string | false)[]) =>
+    [passageElementId, passage && passageId, ...more].filter(Boolean).join(' ') || undefined
   // The number-input arm's out-of-range message. Enter with a value outside the
   // scale used to be a silent no-op — the strip looked like it had refused to
   // save and said nothing about why.
   const [hint, setHint] = useState<string | null>(null)
+  // #2168 — keys that begin a longer number wait here (the 1 of 10) and save nothing; `refused` is the
+  // longer one just typed that the scale does not hold. It goes with the mount, so with the passage.
+  const [typed, setTyped] = useState('')
+  const [refused, setRefused] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!autoFocus) return
+    if (typeof autoFocus === 'function' ? !autoFocus() : !autoFocus) return
     // Focusing is what stands the window-level chord layer down (see the header).
     if (tickable) containerRef.current?.focus()
     else inputRef.current?.focus()
@@ -140,9 +174,11 @@ export default function MagnitudeStrip({
   }, [ticks, onCommit])
 
   // Any cursor movement answers the "choose a value first" hint, so it must
-  // not linger over a state it no longer describes.
-  const setCursorAt = useCallback((next: number | ((c: number) => number)) => {
+  // not linger over a state it no longer describes. Nor may a digit still waiting (#2168).
+  const setCursorAt = useCallback((next: number | ((c: number) => number), waiting = '') => {
     setHint(null)
+    setTyped(waiting)
+    setRefused(null)
     setCursor(next)
   }, [])
 
@@ -176,36 +212,66 @@ export default function MagnitudeStrip({
     if (e.key === 'End') { e.preventDefault(); setCursorAt(ticks.length - 1); return }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
+      if (cursor === NO_CURSOR && typed !== '') {
+        // The 1 of 10 on a scale by tens: not a point itself, and no reason to save another.
+        if (typed !== '-') setRefused(typed)
+        return
+      }
       if (cursor === NO_CURSOR) {
         // Say why nothing happened. A silent no-op on Enter reads as a broken
         // save — the same reason the number arm explains an out-of-range value.
-        setHint(`Choose a value first, or press Esc to leave “${codeName}” unrated.`)
+        setHint(kept === null
+          ? `Choose a value first, or press Esc to leave “${codeName}” unrated.`
+          : `Choose a value first, or press Esc to keep ${kept}.`)
         return
       }
+      setCursorAt(cursor)
       commitAt(cursor)
+      return
+    }
+    if (e.key === 'Backspace' && typed !== '') {
+      e.preventDefault()
+      // #2226 — a refused digit was never held (1, then 7: the 1 waits), so the first Backspace takes the
+      // refusal back and nothing else. It took the 1, and the 0 of a 10 then rated 0. (Enter can refuse
+      // what IS held, the 1 of 10 by tens: `refused` is then `typed`, and Backspace takes it.)
+      if (refused !== null && refused !== typed) { setRefused(null); return }
+      const left = typed.slice(0, -1)
+      setCursorAt(left === '' ? initialIndex : readTypedRating(left, ticks).index, left)
       return
     }
     // The fast path, and the reason variant A is viable at 264 applications: a
     // digit is the VALUE, committed in one press.
     //
+    // 🔴 Unless it begins a longer number on this scale (#2168): 10 is two keys, and the 1 was saved
+    // at once, then the 0 rated the NEXT passage, or applied code 0 on a coding page. Such a digit
+    // waits for Enter or for the rest (the developer's decision, 2026-12-25; a timer was refused: a
+    // slow typist would still meet the fault). A digit that cannot go on is refused, saving nothing.
+    //
     // ⚠️ Mapped to the value, never to the tick INDEX. On a 0–10 scale index 8 is
-    // value 7, and a coder typing "7" means seven. A scale whose values are not
-    // single digits simply has no digit shortcut — honest, and `isTickable` keeps
-    // that case rare.
+    // value 7, and a coder typing "7" means seven.
     //
     // ⚠️ A BARE digit only (#1940), as the coding pages' own digits are: Ctrl+0 and
     // Cmd+0 are the app's zoom reset (`lib/zoom.ts`), and the same press ALSO committed
     // a rating of 0 here. A modified digit falls to the last line, which leaves modifier
     // chords alone.
-    if (isBareKey(e) && e.key.length === 1 && e.key >= '0' && e.key <= '9') {
-      const asValue = Number(e.key)
-      const idx = ticks.indexOf(asValue)
-      if (idx >= 0) {
+    //
+    // ⚠️ A key HELD down is typed once: its repeats made 11 of a 1.
+    if (isBareKey(e) && !e.repeat && (/^\d$/.test(e.key) || (e.key === '-' && typed === ''))) {
+      const next = typed + e.key
+      const { index, longer } = readTypedRating(next, ticks)
+      if (longer.length > 0) {
         e.preventDefault()
-        setCursorAt(idx)
-        commitAt(idx)
+        // No point yet (the 1 of 10 on a scale by tens): no cursor, so Enter cannot save another.
+        setCursorAt(index < 0 ? NO_CURSOR : index, next)
         return
       }
+      if (index >= 0) {
+        e.preventDefault()
+        setCursorAt(index)
+        commitAt(index)
+        return
+      }
+      if (typed !== '') setRefused(next)
       // An unmatched digit falls through to the claim below: it is NOT a value
       // here, and it must not become a chord prefix at the window either.
     }
@@ -220,7 +286,7 @@ export default function MagnitudeStrip({
     // on commit and on Esc, and offers Tab-reachable buttons for the pointer —
     // it does NOT add a letter the strip would eat.
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault()
-  }, [tickable, ticks, cursor, commitAt, onSkip, codeName, setCursorAt])
+  }, [tickable, ticks, cursor, initialIndex, typed, refused, commitAt, onSkip, codeName, kept, setCursorAt])
 
   // #1520 (d) / #1985: the ONE range format — `−2 to 2` once a bound is below
   // zero (`−2–2` read as two dashes, here and in the radiogroup's name).
@@ -232,6 +298,7 @@ export default function MagnitudeStrip({
   // now (3 on a step-2 scale). No tick is selected then, and without a word the
   // strip reads as unrated — the header says what is stored instead.
   const offScaleRating = tickable && !isUnrated(value) && ticks.indexOf(value as number) < 0
+  const waiting = typed === '' ? null : typedRatingWords(typed, ticks, refused)
 
   return (
     <div
@@ -259,15 +326,19 @@ export default function MagnitudeStrip({
       */}
       <div className="flex items-baseline justify-between gap-3 mb-1">
         <span className="text-[11px] text-mm-text-secondary min-w-0 truncate">
-          <span className="font-semibold text-mm-text">{codeName}</span>
+          {/* With a passage beside it a long code name is cut at half the line, or it would hide the passage. */}
+          <span className={`font-semibold text-mm-text ${passage ? 'inline-block max-w-[50%] truncate align-bottom' : ''}`}>{codeName}</span>
           {offScaleRating
             ? ` — rated ${formatMagnitude(value as number)}, not a point on this scale`
-            : ' — how much?'}
+            : passage ? '' : ' — how much?'}
+          {passage && (
+            <>{' — for '}<span id={passageId} title={passage} className="text-mm-text" data-testid="magnitude-passage">{passage}</span></>
+          )}
         </span>
         <span className="text-[10px] text-mm-text-muted shrink-0 whitespace-nowrap">
           <span className="font-mono">{rangeLabel}</span>
           {' · '}
-          <kbd className="font-mono">Esc</kbd> leave unrated
+          <kbd className="font-mono">Esc</kbd> {kept === null ? 'leave unrated' : `keep ${kept}`}
         </span>
       </div>
 
@@ -286,6 +357,7 @@ export default function MagnitudeStrip({
           // active descendant a reader cannot resolve, which is worse than
           // claiming none.
           aria-activedescendant={cursor === NO_CURSOR ? undefined : tickDomId(cursor)}
+          aria-describedby={describedBy()}
           onKeyDown={onKeyDown}
           className="flex gap-0.5 outline-none focus-visible:ring-2 focus-visible:ring-mm-green rounded"
         >
@@ -329,14 +401,17 @@ export default function MagnitudeStrip({
           defaultValue={isUnrated(value) ? '' : String(value)}
           aria-label={`Rate ${codeName}, ${rangeLabel}`}
           aria-invalid={hint != null || undefined}
-          aria-describedby={hint != null ? hintId : undefined}
+          aria-describedby={describedBy(hint != null && hintId)}
           onChange={() => { if (hint != null) setHint(null) }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onSkip(); return }
             if (e.key === 'Enter') {
               e.preventDefault()
-              const n = Number((e.target as HTMLInputElement).value)
-              if (Number.isFinite(n) && n >= scale.min && n <= scale.max) onCommit(n)
+              // 🔴 #2167 — an EMPTY box is not a number, and `Number('')` is 0: a rating nobody gave. A
+              // box the browser cannot read ("1e") hands over '' as well. A 0 that was typed is a rating.
+              const text = (e.target as HTMLInputElement).value.trim()
+              const n = Number(text)
+              if (text !== '' && Number.isFinite(n) && n >= scale.min && n <= scale.max) onCommit(n)
               // Say so, rather than refusing silently: the coder pressed Enter
               // and nothing happened, which reads as a broken save.
               else setHint(`Enter a value between ${formatMagnitude(scale.min)} and ${formatMagnitude(scale.max)}.`)
@@ -358,8 +433,17 @@ export default function MagnitudeStrip({
         for its box truncates; the full text is its `title`, and every anchor on
         a tick is also in that tick's accessible name. `h-[1.5em]` holds the
         one line the absolute boxes cannot give the row themselves.
+
+        While a typed digit waits (#2168) its sentence STANDS IN THAT LINE, at the
+        same height: a line of its own would pass the budget. The live region
+        below speaks it.
       */}
-      {anchors.length > 0 && (
+      {waiting !== null && (
+        <p aria-hidden="true" data-testid="magnitude-waiting" className="mt-0.5 text-[11px] leading-[14.25px] text-mm-text">
+          {waiting}
+        </p>
+      )}
+      {waiting === null && anchors.length > 0 && (
         <div className="relative mt-0.5 h-[1.5em] text-[9.5px] text-mm-text-muted" data-testid="magnitude-anchors">
           {anchors.map(a => (
             <span
@@ -376,12 +460,12 @@ export default function MagnitudeStrip({
         </div>
       )}
 
-      {/* The live region announces the COMMITTED state only. The cursor is
-          announced by `aria-activedescendant` on the group (#870 b) — before that
-          this comment claimed a reader "hears each tick as it is focused", which
-          described focus movement that never happened. */}
+      {/* The live region announces the COMMITTED state, or a digit that is waiting
+          (#2168). The cursor is announced by `aria-activedescendant` on the group
+          (#870 b) — before that this comment claimed a reader "hears each tick as
+          it is focused", which described focus movement that never happened. */}
       <span className="sr-only" aria-live="polite">
-        {describeMagnitude(value, scale)}
+        {waiting ?? (escKeeps === undefined ? describeMagnitude(value, scale) : `rated ${escKeeps}`)}
       </span>
     </div>
   )

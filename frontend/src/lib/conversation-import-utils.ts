@@ -1,4 +1,5 @@
 import type { OverlongRecords } from '@/lib/api'
+import type { SubtitlePreview } from '@/lib/api/conversations'
 
 export interface PreviewData {
   headers: string[]
@@ -10,6 +11,16 @@ export interface PreviewData {
   // #1127: rows with more values than headings — an unquoted comma in the text cuts
   // the turn there. Always sent by this build; optional for a stale server.
   overlong_records?: OverlongRecords
+  // #1233: words to check, when the file was read as Windows text. Empty otherwise.
+  words_to_check?: string[]
+  // #1234: what a VTT/SRT file held; null for a CSV.
+  subtitle?: SubtitlePreview | null
+}
+
+/** #1234 — the words this preview read as speakers' names on the researcher's say. The import
+ *  sends the same ones, or it divides the file into other turns than the page showed. */
+export function subtitleNames(preview: PreviewData | null | undefined): string[] {
+  return (preview?.subtitle?.possible_names ?? []).filter(p => p.used).map(p => p.name)
 }
 
 /**
@@ -237,19 +248,29 @@ export function syncAutoNames(
   return changed ? next : names
 }
 
-// Extract speaker mappings from a preview result
+/**
+ * The speakers of one file, from its reading. `before` is that file's list so far: a speaker still
+ * in the file keeps the name, the facilitator mark and the colour already given (#1234). It is
+ * REQUIRED, `[]` included: while it was a second step, four of the five callers left it out, and
+ * the real names came back over the IDs typed to replace them (#2222).
+ */
 export function extractSpeakerMappings(
   preview: PreviewData,
-  speakerCol: string
+  speakerCol: string,
+  before: SpeakerMapping[],
 ): SpeakerMapping[] {
   const speakerValues = speakerCol && preview.unique_values_by_column
     ? preview.unique_values_by_column[speakerCol] || []
     : preview.unique_speakers
 
-  return speakerValues.map((speaker: string, index: number) => ({
-    original_label: speaker,
-    normalized_name: speaker,
-    is_facilitator: speaker.toLowerCase().includes('interviewer') || speaker.toLowerCase().includes('facilitator'),
-    color_index: index,
-  }))
+  return speakerValues.map((speaker: string, index: number) => {
+    const kept = before.find(b => b.original_label === speaker)
+    if (kept) return { ...kept, color_index: index }
+    return {
+      original_label: speaker,
+      normalized_name: speaker,
+      is_facilitator: speaker.toLowerCase().includes('interviewer') || speaker.toLowerCase().includes('facilitator'),
+      color_index: index,
+    }
+  })
 }

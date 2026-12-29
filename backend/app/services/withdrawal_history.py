@@ -8,7 +8,7 @@ deletes the split's children, and every link to them goes with the rows. What th
 stays in two places a withdrawal must reach:
 
 - their audit entries — the conversation door's `segment_updated` keeps `old_text` /
-  `new_text` (`routers/segments.py`), and the Excel Audit Trail exports them;
+  `new_text` (`routers/segments.py`; no reader is shown them since #2093);
 - a canvas copy of a quote made on a merge result — an orphan embed (its quote went with
   the segment) whose words span the merge's join, so D8's "inside one of their turns"
   never matches it.
@@ -68,9 +68,10 @@ from sqlalchemy.orm import Session
 
 from ..models.audit import AuditEntry
 from ..models.segment import Segment
+from .audit import rarely_in
 from .withdrawal_report import ReachedTurns
 
-#: The conversation door's import entry (`routers/conversations.py::import_conversation`
+#: The conversation door's import entry (`routers/conversations.py::import_csv`
 #: — its only writer), keyed on the NEW conversation and written AFTER the turns it makes.
 CONVERSATION_IMPORTED = "imported"
 
@@ -241,8 +242,8 @@ def segment_history(db: Session, project_id: int) -> SegmentHistory:
     for entry_id, action, entity_id, raw in (
         db.query(AuditEntry.id, AuditEntry.action, AuditEntry.entity_id, AuditEntry.details)
         .filter(
-            AuditEntry.project_id == project_id,
-            AuditEntry.entity_type == "segment",
+            rarely_in(project_id),
+            AuditEntry.entity_type + "" == "segment",       # let the action's index lead: 336 → 8 ms
             AuditEntry.action.in_(HISTORY_ACTIONS),
         )
     ):
@@ -272,15 +273,15 @@ def segment_history(db: Session, project_id: int) -> SegmentHistory:
 
 
 def _conversation_floors(db: Session, project_id: int, conversation_ids) -> dict[int, int]:
-    """The LATEST `imported` entry per conversation id. Conversation ids are reused too,
-    so an earlier holder's entry may be found — it can only be EARLIER than the live
+    """The LATEST `imported` entry per conversation id. Conversation ids were reused too until
+    `c3a7e1f9b5d8` (#1639), so an earlier holder's entry may be found — it can only be EARLIER than the live
     conversation's own, never later, so a bound built on it never cuts real history."""
     out: dict[int, int] = {}
     for chunk in _chunks(set(conversation_ids)):
         for cid, top in (
             db.query(AuditEntry.entity_id, func.max(AuditEntry.id))
             .filter(
-                AuditEntry.project_id == project_id,
+                rarely_in(project_id),
                 AuditEntry.entity_type == "conversation",
                 AuditEntry.action == CONVERSATION_IMPORTED,
                 AuditEntry.entity_id.in_(chunk),

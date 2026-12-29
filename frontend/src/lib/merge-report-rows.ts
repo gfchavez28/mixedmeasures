@@ -51,12 +51,27 @@ export function mergeReportRows(report: MergeReport): MergeReportRow[] {
   if (some(report.records_reinserted_unlinked)) {
     rows.push(['Records added without a participant link', report.records_reinserted_unlinked])
   }
+  // #1629 — which sources each coder has finished; `mergeReportNotes` says why one was not kept.
+  // #2038: each mark is counted once, by what it did — only a mark this project lacked is
+  // brought in; one the same person had here is updated, or a duplicate, as a coding is.
+  if (some(report.coding_marks_added)) {
+    rows.push(['“Fully coded” marks brought in', report.coding_marks_added])
+  }
+  if (some(report.coding_marks_updated)) {
+    rows.push(['“Fully coded” marks updated', report.coding_marks_updated])
+  }
+  if (some(report.coding_marks_duplicates_skipped)) {
+    rows.push(['Duplicate “fully coded” marks skipped', report.coding_marks_duplicates_skipped])
+  }
+  if (some(report.question_marks_dropped)) {
+    rows.push(['“Fully coded” marks not kept', report.question_marks_dropped])
+  }
   return rows
 }
 
 /**
- * The sentences under the rows, for the two #1190 outcomes a number alone does not
- * explain. Empty when neither happened.
+ * The sentences under the rows, for the outcomes a number alone does not explain (#1190's
+ * two, #1629's one). Empty when none happened.
  */
 export function mergeReportNotes(report: MergeReport): string[] {
   const out: string[] = []
@@ -76,6 +91,12 @@ export function mergeReportNotes(report: MergeReport): string[] {
       + 'now linked to another record of the same dataset, so '
       + `${one ? 'it was' : 'they were'} added without a link. `
       + `If you deleted ${one ? 'it' : 'them'} on purpose, delete ${one ? 'it' : 'them'} again in that dataset.`,
+    )
+  }
+  if (some(report.question_marks_dropped)) {
+    out.push(
+      'A “fully coded” mark on an open-text question is kept only when both copies hold the same '
+      + 'answers. Check the answers you had not seen in Text Coding, then mark the question again.',
     )
   }
   return out

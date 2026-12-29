@@ -132,7 +132,7 @@ const SUB_OPTIONS: readonly [keyof ExportState, string][] = [
   ['notes', 'Notes'],
   ['quotes', 'Quotes'],
   ['sources', 'Sources'],
-  ['audit', 'Audit'],
+  ['audit', 'Audit Trail'],
 ]
 
 const SUB_OPTION_KEYS: (keyof ExportState)[] = SUB_OPTIONS.map(([key]) => key)

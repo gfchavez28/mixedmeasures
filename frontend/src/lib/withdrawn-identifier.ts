@@ -42,6 +42,14 @@ export const WITHDRAWN_RENAME_WORDING: WithdrawnConfirmWording = {
   confirmLabel: 'Rename anyway',
 }
 
+/** `POST /projects/{id}/speakers` (#2053) asks it of a speaker typed on a turn. The server's
+ *  sentence is its own: this door also remembers the NAMES a withdrawn person was known by,
+ *  so the match is often somebody else and the title must not say who they are. */
+export const WITHDRAWN_SPEAKER_WORDING: WithdrawnConfirmWording = {
+  title: 'Use a name from a withdrawal?',
+  confirmLabel: 'Add anyway',
+}
+
 /** Said if the server named the refusal but sent no sentence — never expected. */
 export const WITHDRAWN_FALLBACK_MESSAGE =
   'This ID belongs to a participant who withdrew from this project.'

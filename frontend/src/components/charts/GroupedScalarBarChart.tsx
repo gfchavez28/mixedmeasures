@@ -47,6 +47,8 @@ interface GroupedScalarBarChartProps {
   formatting?: Partial<ChartFormatting>
   metricType?: string
   axisTransform?: 'linear' | 'log'
+  /** Whether bars and whiskers grow in. A Canvas embed is photographed, so it says no (#2082). */
+  isAnimationActive?: boolean | 'auto'
 }
 
 function GroupedTooltip({ active, payload, label }: RechartsTooltipProps) {
@@ -100,6 +102,7 @@ function SingleGroupedScalarChart({
   fmt,
   suffix,
   axisTransform = 'linear',
+  isAnimationActive,
   onLayout,
 }: {
   section: GroupedScalarSection
@@ -112,6 +115,7 @@ function SingleGroupedScalarChart({
   fmt: ChartFormatting
   suffix: string
   axisTransform?: 'linear' | 'log'
+  isAnimationActive: boolean | 'auto'
   /** What this section's value labels showed — the figure says it once, under every section. */
   onLayout?: (layout: BarLabelLayout) => void
 }) {
@@ -333,8 +337,9 @@ function SingleGroupedScalarChart({
               {...outlineProps(groupFills[gv])}
               radius={[0, 2, 2, 0]}
               barSize={barSize}
+              isAnimationActive={isAnimationActive}
             >
-              {showCI && <ErrorBar dataKey={`_error_${gv}`} direction="x" width={3} stroke={colors.reference} strokeWidth={1.5} />}
+              {showCI && <ErrorBar dataKey={`_error_${gv}`} direction="x" width={3} stroke={colors.reference} strokeWidth={1.5} isAnimationActive={isAnimationActive !== false} />}
             </Bar>
           ))}
           {/* Every value label of the section at once, past its whisker (Phase 3 step 3). */}
@@ -371,6 +376,7 @@ export default function GroupedScalarBarChart({
   formatting: fmtProp,
   metricType,
   axisTransform = 'linear',
+  isAnimationActive = 'auto',
 }: GroupedScalarBarChartProps) {
   const fmt = mergeFormatting(fmtProp)
   const suffix = metricType === 'mean' || metricType === 'domain_aggregate' ? '' : '%'
@@ -418,6 +424,7 @@ export default function GroupedScalarBarChart({
           fmt={fmt}
           suffix={suffix}
           axisTransform={axisTransform}
+          isAnimationActive={isAnimationActive}
           onLayout={labels.reporters[String(section.metricId)]}
         />
       ))}

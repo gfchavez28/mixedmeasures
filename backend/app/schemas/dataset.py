@@ -1,6 +1,7 @@
 """Pydantic schemas for the dataset import and read endpoints."""
 
 from datetime import datetime
+from typing import Literal
 from .common import SQLITE_INTEGER_MAX, UTCTimestamp, strip_optional_text, strip_required_text
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
@@ -78,6 +79,24 @@ class OverlongRecords(BaseModel):
     examples: list[OverlongRecord] = Field(default_factory=list)
 
 
+class ExtraHeadingRows(BaseModel):
+    """The heading rows a survey export has UNDER its column names (#1235).
+
+    Present whenever the file has them, left out or not: the page says which, and
+    offers the other. What they are is worked out from the file at every step
+    (`services/survey_headings.py`), so nothing here is sent back but the choice.
+    """
+
+    source: Literal["qualtrics", "surveymonkey"]
+    #: They are the rows straight under the column names: 2 means rows 2 and 3.
+    count: int
+    left_out: bool
+    #: A few words from the first of them.
+    sample: list[str]
+    #: Whether its words became column names. SurveyMonkey's row can hold only *Response*.
+    names_columns: bool
+
+
 class DatasetPreviewResponse(BaseModel):
     total_rows: int
     columns: list[DatasetColumnPreview]
@@ -85,6 +104,9 @@ class DatasetPreviewResponse(BaseModel):
     sheet_names: list[str] | None = None
     # #985: records whose extra values will land in the wrong columns.
     overlong_records: OverlongRecords = Field(default_factory=OverlongRecords)
+    # #1233: words to check, when the file was read as Windows text. Empty otherwise.
+    words_to_check: list[str] = []
+    extra_heading_rows: ExtraHeadingRows | None = None
 
 
 class DatasetColumnSummary(BaseModel):
@@ -230,6 +252,10 @@ class DatasetImportRequest(BaseModel):
     # different list here would silently apply the researcher's type choices to
     # the wrong columns. None = the whole file, which is every ordinary import.
     source_column_indices: list[int] | None = None
+    # #1235: import a survey export's extra heading rows as records. 🔴 It must be what
+    # the preview was given, for the same reason: with the rows kept, the count and the
+    # suggested types are other ones.
+    keep_heading_rows: bool = False
 
 
 class ParticipantLinkReport(BaseModel):
@@ -353,6 +379,19 @@ class DatasetResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CodeVariableProgress(BaseModel):
+    """Participants by how much of their code variables can be filled in (row 62)."""
+    fully_coded: int
+    #: Some chosen codes are filled in; the others were added since the marks, or stand on a
+    #: turn joined with somebody else's.
+    partly: int
+    unfinished: int
+    no_material: int
+    #: #2164 — of all these, those with a code only on a joined turn. A refresh's answer; 0 from
+    #: the window's own reads, which never look at the codings.
+    on_a_joined_turn: int = 0
+
+
 class ParticipantDatasetRefreshResponse(BaseModel):
     """What one refresh of the participant dataset changed, and what it left out.
 
@@ -385,6 +424,9 @@ class ParticipantDatasetRefreshResponse(BaseModel):
     #: A reason is ABSENT rather than zero when it did not apply.
     excluded_ratings: dict[str, int] = {}
     synced_at: UTCTimestamp | None = None
+    #: Row 62 (D402) — how many people the code variables could be filled in for. None with
+    #: no such variable, and unless the request says the viewer is not blind.
+    code_progress: CodeVariableProgress | None = None
 
 
 class DatasetListResponse(BaseModel):
@@ -688,13 +730,52 @@ class DatasetValueCell(BaseModel):
     value_numeric: float | None = None
 
 
+class DatasetRowFound(BaseModel):
+    """Where in one record the searched words are (#1627, D440): what the grid marks."""
+    column_ids: list[int]
+    record: bool
+    participant: bool
+
+
 class DatasetDataRow(BaseModel):
     id: int
     participant_id: int | None = None
     participant_display_name: str | None = None
     row_identifier: str | None = None
+    # #1627 — the record's place in the dataset's OWN order, sent when it has no ID to be
+    # named by. Never its place in a sorted, searched or filtered grid, which would rename it.
+    record_number: int | None = None
     submitted_at: UTCTimestamp | None = None
     values: dict[str, DatasetValueCell]
+    # None when nothing was searched for, or the record no longer holds the words.
+    found: DatasetRowFound | None = None
+
+
+class DatasetRecordListResponse(BaseModel):
+    """The Data grid's list, made once: every record it shows, in order (#1627)."""
+    row_ids: list[int]
+
+
+class DatasetAnswerCount(BaseModel):
+    text: str
+    count: int
+
+
+class DatasetFilterOffer(BaseModel):
+    """What a filter by one variable has to choose from (#1627, D439), each choice with the records
+    it shows by itself in the whole dataset. ``participant`` is the *Participant* column."""
+    offers: Literal["answers", "range", "words", "participant"]
+    # As stored, so two spellings are two; the first 200 of `different`.
+    answers: list[DatasetAnswerCount] = []
+    different: int = 0
+    missing: list[DatasetAnswerCount] = []
+    missing_different: int = 0
+    blank: int = 0
+    not_a_number: int = 0
+    lowest: float | None = None
+    highest: float | None = None
+    linked: int = 0
+    not_linked: int = 0
 
 
 class DatasetDataResponse(BaseModel):
@@ -974,6 +1055,9 @@ class DatasetAppendPreviewResponse(BaseModel):
     participant_link_column: AppendLinkColumnOffer | None = None
     # #985: records whose extra values will land in the wrong columns.
     overlong_records: OverlongRecords = Field(default_factory=OverlongRecords)
+    # #1233: words to check, when the file was read as Windows text. Empty otherwise.
+    words_to_check: list[str] = []
+    extra_heading_rows: ExtraHeadingRows | None = None
 
 
 class AppendColumnMapping(BaseModel):
@@ -1004,6 +1088,8 @@ class DatasetAppendRequest(BaseModel):
     row_start_id: str | None = None
     # .xlsx uploads only (#523): which worksheet to append from (None = first sheet).
     sheet_name: str | None = None
+    # #1235: as on the import, and as the append preview was given.
+    keep_heading_rows: bool = False
     # #414 (DEC-7): identifier column id to link the NEW rows by (append's
     # vocabulary is column ids, unlike the initial import's column_index).
     participant_link_column_id: int | None = Field(None, ge=1, le=SQLITE_INTEGER_MAX)

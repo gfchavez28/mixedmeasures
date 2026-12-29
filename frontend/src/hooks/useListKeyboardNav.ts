@@ -21,7 +21,7 @@ interface UseListKeyboardNavOptions {
  * option. `lib/keyboard-scope.ts`' rule, from the other side: a text field owns
  * every key it types.
  */
-function isTextEntry(target: EventTarget | null): boolean {
+export function isTextEntry(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.isContentEditable || target.tagName === 'TEXTAREA') return true
   if (target.tagName !== 'INPUT') return false

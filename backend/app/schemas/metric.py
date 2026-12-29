@@ -1,7 +1,7 @@
 """Pydantic schemas for metric definition endpoints."""
 
 from datetime import datetime
-from .common import UTCTimestamp
+from .common import RecordsLeftOut, UTCTimestamp
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -180,6 +180,16 @@ class MetricDefinitionResponse(BaseModel):
     stale: bool
     result_type: str
     results: list[ComputedResultResponse] = []
+    #: What the groups are OF, the first variable then the second, as they are named now. *Applied*
+    #: and *Not applied* do not say of which code, so a chart's picture prints it. Empty unless a
+    #: variable makes the groups.
+    grouping_names: list[str] = []
+    #: Row 62 (3c) — why a metric grouped by a variable has no group to draw: ``no_group_values``
+    #: or ``people_counted_twice``. Its one result then sits in no group, and drawn plainly it
+    #: reads as an ungrouped chart.
+    unavailable_reason: str | None = None
+    #: ``None`` unless a grouping variable is read through participants.
+    left_out: RecordsLeftOut | None = None
     #: #1615 — while blind, this item is computed from a participant rating score
     #: (`services/rating_withholding.py`), so its numbers are left out. Never WHO rated.
     withheld_while_blind: bool = False
@@ -305,6 +315,9 @@ class QuickComputeResponse(BaseModel):
     metrics: list[MetricDefinitionResponse]
     computed_count: int
     reused_count: int
+    #: #2036 — a variable or grouping a chart drawn READ is in the participant table, which
+    #: is marked out of date (`participant_table_freshness`). True is a claim; False is none.
+    participant_table_out_of_date: bool = False
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -343,6 +356,10 @@ class AnalysisDatasetGroup(BaseModel):
     id: int
     name: str
     columns: list[AnalysisColumnItem]
+    # #1357 LIVE-07: at least one record is linked to a participant. Only such a dataset's
+    # variables can group participants (the Qualitative page's comparison and bar chart offer
+    # nothing else); a dataset of students or teachers kept unlinked groups nobody.
+    participant_linked: bool
 
 
 class AnalysisDomainItem(BaseModel):
@@ -371,6 +388,10 @@ class AnalysisColumnsResponse(BaseModel):
     datasets: list[AnalysisDatasetGroup]
     domains: list[AnalysisDomainItem]
     demographics: list[AnalysisDemographicItem]
+    #: The participant table's dataset id, or None where the project has none (row 62, 3b). Its
+    #: variables answer for a PERSON, so they can group the records of any dataset linked to
+    #: participants (`services/people_grouping.py`); every other variable groups its own records.
+    people_dataset_id: int | None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -432,6 +453,8 @@ class CrossTabResponse(BaseModel):
     #: #1615 — how many of the variables asked for were left out because the viewer
     #: is blind and each is a participant rating score (or computed from one).
     withheld_rating_variables: int = 0
+    #: #2036 — either axis is in the participant table, which is marked out of date.
+    participant_table_out_of_date: bool = False
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

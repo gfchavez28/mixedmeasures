@@ -174,7 +174,7 @@ describe('it reads under the export lens (D175, §6) and says what it could not 
     api.pinFacts.mockResolvedValue({ pins: [{ excerpt_id: 41, participant_id: 4, participant_identifier: 'T-04', speaker_label: 'Robert', source_name: 'FG 1', column_value: null }],
       column_withheld: true, column_name: 'Score band' })
     const md = await exportCanvasMarkdown(CANVAS, themes(), 3, { ...LENS, blind: true }, NAMES)
-    expect(md).toContain("Score band is left out of the quotes' attribution while blind: it comes from participant scores, which combine every coder's ratings.")
+    expect(md).toContain("Score band is left out of the quotes' attribution while blind: it is worked out from coding that includes your colleagues'.")
     // Control: the same answer with nothing withheld says nothing of the kind.
     api.pinFacts.mockResolvedValue({ pins: [{ excerpt_id: 41, participant_id: 4, participant_identifier: 'T-04', speaker_label: 'Robert', source_name: 'FG 1', column_value: null }],
       column_withheld: false, column_name: null })

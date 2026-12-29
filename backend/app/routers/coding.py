@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -18,10 +20,12 @@ from ..schemas.coding import (
     BulkCodeResponse,
     CodingProgressResponse,
     MagnitudeValueUpdate,
+    NotRatableCodeCountResponse,
     RatingQueueCodeCountResponse,
     RatingQueueEntryResponse,
     ReplacedOnTarget,
     RatingQueueResponse,
+    RatingQueueViewCountsResponse,
 )
 from ..auth import get_current_user
 from ..services.audit import log_action
@@ -34,7 +38,9 @@ from ..services.consensus_staleness import mark_consensus_stale
 from ..services.participant_scores import mark_participant_scores_stale
 from ..services.coding_layers import project_scoped_segments
 from ..services.segment_groups import group_target_ids
-from ..services.rating_queue import DEFAULT_QUEUE_LIMIT, build_rating_queue
+from ..services.rating_queue import (
+    DEFAULT_QUEUE_LIMIT, RATING_VIEW_PATTERN, VIEW_UNRATED, RatingQueueError, build_rating_queue,
+)
 from ..services import code_sets as code_set_rules
 from ..services import magnitude
 from ..services.coding_layers import build_effective_code_map
@@ -512,16 +518,23 @@ def get_rating_queue(
     project_id: int,
     code_id: int | None = None,
     limit: int = DEFAULT_QUEUE_LIMIT,
+    view: Annotated[str, Query(pattern=RATING_VIEW_PATTERN)] = VIEW_UNRATED,
+    search: str | None = None,
+    second_look: bool = False,
+    after: str | None = None,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """This coder's applications that declare a scale and carry no rating (#35 B).
+    """This coder's applications on a declared scale: unrated, rated or all (#35 B, #1949).
 
-    The read half of the rating sweep. Every filter it applies is a refusal one
+    The read half of the Ratings page. Every filter it applies is a refusal one
     of the two commit endpoints would otherwise issue — offering a work item
     whose commit 403s is the #806 shape — and the grain is the RATING ACT, so a
     coded segment group appears once rather than once per member. Both are
     argued in `services/rating_queue.py`.
+
+    `after` is the previous answer's `next_after`, for the two lists only;
+    `second_look` narrows to the entries D432 marks.
 
     ⚠️ **Own applications only, and no colleague's rating is carried** (the
     developer's design call, 2026-09-12): a rating seen before yours is given
@@ -534,12 +547,22 @@ def get_rating_queue(
     mixed queue asks the coder to re-read a different scale every item.
     """
     _get_project_or_404(db, project_id, user.id)
-    queue = build_rating_queue(db, project_id, user.id, code_id=code_id, limit=limit)
+    try:
+        queue = build_rating_queue(
+            db, project_id, user.id, code_id=code_id, limit=limit,
+            view=view, search=search, second_look=second_look, after=after,
+        )
+    except RatingQueueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return RatingQueueResponse(
         entries=[RatingQueueEntryResponse(**e.as_dict()) for e in queue.entries],
         total=queue.total,
         truncated=queue.truncated,
+        next_after=queue.next_after,
         per_code=[RatingQueueCodeCountResponse(**vars(c)) for c in queue.per_code],
+        counts=RatingQueueViewCountsResponse(**vars(queue.counts)),
+        second_looks=RatingQueueViewCountsResponse(**vars(queue.second_looks)),
+        not_ratable=[NotRatableCodeCountResponse(**vars(c)) for c in queue.not_ratable],
     )
 
 

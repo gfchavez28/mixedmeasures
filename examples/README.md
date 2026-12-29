@@ -25,15 +25,17 @@ that sets the two strands side by side.
 ## Open it
 
 The finished project ships with the app. With no projects yet, the project list
-offers **Open the example project**. Its coding is by two fictional coders, and
-it is shown to you when the project opens.
+offers **Open the example project**. The Help panel, inside any project, opens it
+at any time. Its coding is by two fictional coders, and it is shown to you when the
+project opens.
 
 ## Build it yourself
 
 The raw source files — three datasets plus an earlier fidelity round to append,
 eight principal interviews, four teacher focus groups, two program documents and
-a teacher roster — are a release download (`ferncrest-example-raw.zip`), kept
-out of the source tree because they are data, not code.
+a teacher roster — are a
+[download](https://github.com/gfchavez28/mixedmeasures/releases/download/v1.8.0/ferncrest-example-raw.zip)
+kept with the 1.8.0 release, out of the source tree because they are data, not code.
 
 [`ferncrest-walkthrough.md`](ferncrest-walkthrough.md) rebuilds the study from
 those files, start to finish — about an hour or two at an unhurried pace.

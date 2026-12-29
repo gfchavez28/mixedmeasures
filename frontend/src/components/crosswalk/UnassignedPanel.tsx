@@ -1,6 +1,6 @@
 /**
- * UnassignedPanel — right-side hideable panel listing columns that aren't
- * yet in any equivalence row. Replaces UnassignedDrawer (Phase 3.5, #319).
+ * UnassignedPanel — right-side hideable panel listing every column that no
+ * group draws, linked or not (#2129). Replaces UnassignedDrawer (Phase 3.5, #319).
  *
  * Structure:
  *   - Fixed header region (title + count + close button)
@@ -137,7 +137,7 @@ const UnassignedCard = memo(function UnassignedCard({
   // #341 dev-only F1 invariant check: warn loudly if the same drag-id
   // is registered by another surface (e.g. an in-bracket Cell). The two
   // surfaces' data filters are designed to be disjoint via
-  // `computeUnassignedColumns(allColumns, domainMemberColumnIds)`; this
+  // `computeUnassignedColumns`; this
   // catches drift in production builds at zero runtime cost.
   useCellDragIdRegistry(dragId, 'UnassignedCard')
   const draggable = useDraggable({ id: dragId })

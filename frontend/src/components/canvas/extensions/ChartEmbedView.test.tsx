@@ -124,7 +124,7 @@ describe('the chart embed warns when a variable it reads needs recomputing', () 
 
     renderEmbed({ column_ids: [9], metric_type: 'mean' })
 
-    const link = await screen.findByRole('link', { name: /open the variable/i })
+    const link = await screen.findByRole('link', { name: 'Open the variable Score Gain' })  // #2271 b: one to a chart
     // The Variables view carries Recompute per variable — deep-linked to the
     // one that needs it, not the dataset's front door.
     expect(link).toHaveAttribute('href', '/projects/1/datasets/1/variables?column=9')

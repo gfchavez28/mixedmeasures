@@ -187,6 +187,36 @@ export function tickValues(scale: MagnitudeScale): number[] {
   return out
 }
 
+/**
+ * What the keys typed so far say on a row of points: the point they name (its index, or -1),
+ * and every longer point a further key would make of them (#2168).
+ *
+ * *10* is two keys. Saving on the first rated this passage 1 and the next one 0. The minus is a
+ * key as well: *-1* saved +1. WHOLE points only: the strip reads no key for the point of 0.5, so
+ * nothing typed goes on to it, and a scale by halves keeps its one press.
+ */
+export function readTypedRating(typed: string, ticks: number[]): { index: number; longer: number[] } {
+  const written = ticks.map(t => (Number.isInteger(t) ? String(t) : null))
+  return {
+    index: written.indexOf(typed),
+    longer: ticks.filter((_, i) => written[i] !== typed && written[i]?.startsWith(typed)),
+  }
+}
+
+/**
+ * What the strip says while a typed number waits: *Press Enter for 1, or go on typing for 10.*
+ * `refused` is a longer number just typed that the scale does not hold (15 on 0–10).
+ */
+export function typedRatingWords(typed: string, ticks: number[], refused: string | null = null): string {
+  const { index, longer } = readTypedRating(typed, ticks)
+  const names = longer.map(formatMagnitude)
+  const last = names[names.length - 1]
+  const rest = names.length > 3 ? `${names[0]} to ${last}`
+    : names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${last}` : last
+  const now = index < 0 ? `Go on typing for ${rest}.` : `Press Enter for ${formatMagnitude(ticks[index])}, or go on typing for ${rest}.`
+  return refused === null ? now : `${refused.replace('-', '−')} is not on this scale. ${now}`
+}
+
 /** The anchor label for a value, or null. Used for the tick's own title. */
 export function anchorLabelFor(value: number, scale: MagnitudeScale): string | null {
   return scale.anchors.find(a => a.value === value)?.label ?? null

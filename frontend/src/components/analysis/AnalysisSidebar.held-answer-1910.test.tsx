@@ -41,7 +41,7 @@ function comparison(groups: string[]): GroupComparisonResponse {
       group_stats: groups.map(group => ({ group, n: 5 })),
       test: null, test_omitted_reason: null, untested_groups: [],
     }],
-    bonferroni_warning: false, bonferroni_threshold: null, unavailable_reason: null,
+    correction: 'holm', family_size: 1, unavailable_reason: null,
   } as unknown as GroupComparisonResponse
 }
 
@@ -50,7 +50,7 @@ const base = {
   activeMaterialId: null, selectedColumnIds: new Set<number>([5]), selectedDomainIds: new Set<number>(),
   domainsFull: [], metricsList: [], selectedMetrics: [], hasAnySelection: true,
   rcView: 'comparisons', rcChartType: 'comparison_table', corrType: 'pearson', sigLevelsRaw: '05',
-  bonferroniOn: false, showScatter: false, showRegLine: true, showJitter: false,
+  correction: 'holm', showScatter: false, showRegLine: true, showJitter: false,
   corrCellFormat: 'r_stars', corrColors: 'diverging_blue_red', compareBy: 7, compareBy2: null,
   testType: 'auto', nonparametric: false, excludeGroups: [] as string[], rcPalette: 'default',
   comparisonData: undefined as GroupComparisonResponse | undefined,

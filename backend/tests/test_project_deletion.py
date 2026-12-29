@@ -27,6 +27,7 @@ The guards, each with what it kills:
 """
 import asyncio
 import warnings
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,7 @@ from app.models.code_application import CodeApplication
 from app.models.code_category import CodeCategory, CodeCategoryMembership
 from app.models.code_equivalence_group import CodeEquivalenceGroup
 from app.models.code_set import CodeSet
+from app.models.coding_mark import CodingMark
 from app.models.consensus_stale_target import ConsensusStaleTarget
 from app.models.conversation import Conversation
 from app.models.dataset import ColumnType, Dataset, DatasetColumn, DatasetRow, DatasetValue
@@ -212,6 +214,8 @@ def _seed_project(db, tag: str) -> dict:
     add(Note(document_id=doc.id, segment_id=dseg.id, content="dn", sequence_number=1))
     add(Note(observation_id=obs.id, segment_id=clip.id, content="on", sequence_number=1))
     add(ConsensusStaleTarget(project_id=p.id, segment_id=segs[0].id))
+    add(CodingMark(project_id=p.id, conversation_id=conv.id, user_id=1,
+                   marked_at=datetime(2026, 12, 15), code_ids=f"[{code.id}]"))
 
     ds = add(Dataset(project_id=p.id, name=f"ds-{tag}"))
     eg = add(EquivalenceGroup(project_id=p.id, label=f"EG-{tag}"))

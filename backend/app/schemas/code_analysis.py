@@ -200,6 +200,9 @@ class CooccurrenceMatrixResponse(BaseModel):
 
 class CodedTextInfo(BaseModel):
     dataset_value_id: int
+    # #2232 — the cell's record and variable, for the link that opens the dataset at it.
+    dataset_row_id: int
+    column_id: int
     value_text: str
     word_count: int
     row_identifier: str | None
@@ -240,7 +243,10 @@ class SourceFrequenciesRequest(BaseModel):
     observation_ids: list[int] | None = None
     exclude_facilitator: bool = True
     participant_ids: list[int] | None = None
+    # The bar chart's groups (D166, #1357 LIVE-07): a demographic SUBTYPE (what saved charts
+    # carry) or ONE categorical column's id — at most one of the two (neither = ungrouped).
     group_by_subtype: str | None = None
+    group_by_column_id: int | None = None
     aggregation: Literal["code", "category"] = "code"
     # Track J · J1 item 4 — scope analysis output to selected coders (None/empty = all coders)
     coder_ids: list[int] | None = None
@@ -252,6 +258,12 @@ class SourceFrequenciesRequest(BaseModel):
     # the viewer, so it sends the viewer's own id here, ONLY while blind mode withholds. It is the
     # grouping gate's blind scope and nothing else: the coding the figure counts does not move.
     ratings_viewer_id: int | None = None
+
+    @model_validator(mode="after")
+    def _at_most_one_grouping(self):
+        if self.group_by_subtype is not None and self.group_by_column_id is not None:
+            raise ValueError("name the groups by group_by_subtype or group_by_column_id, not both")
+        return self
 
 
 class CodeCountEntry(BaseModel):
@@ -321,7 +333,13 @@ class SourceFrequenciesResponse(BaseModel):
     codes: list[CodeInfo]
     sources: list[SourceEntry]
     totals: SourceFrequenciesTotals
+    # What the sources' `groups` were formed by: the subtype asked for, or the column (#1357
+    # LIVE-07). Both None = ungrouped.
     group_by: str | None
+    group_by_column_id: int | None = None
+    # #2169 — its name as the menus show it, and whether a code decides who is in a group.
+    group_by_name: str | None = None
+    group_by_code: bool = False
 
 
 # ── Demographic Comparison ────────────────────────────────────────────────
@@ -365,7 +383,7 @@ class GroupTotal(BaseModel):
     total_segments: int  # passages in scope (turns, document segments, answers)
     total_word_count: int
     # #1626 (D243): of `participants`, those with NO coding in scope under the request's
-    # coder and layer scope — they count as "did not use" every code, and the page says so.
+    # coder and layer scope — they count as "not applied" for every code, and the page says so.
     without_coding: int
 
 
@@ -382,8 +400,8 @@ class StatTestResult(BaseModel):
     method: str
     statistic: float | None
     p_value: float
-    # #1323: the p corrected across the codes tested in this result
-    # (`basis.correction`); `significant` reads THIS one.
+    # #1323: the p corrected (`basis.correction`) across every code tested, shown or not
+    # (`basis.family_size`, #1607); `significant` reads THIS one.
     p_adjusted: float | None
     significant: bool
     effect_size: float | None = None
@@ -424,7 +442,12 @@ class ComparisonBasis(BaseModel):
     """#1323 — the stated basis (`services/comparison_basis.py` ↔ `lib/comparison-basis.ts`)."""
     unit: str
     correction: str
+    # #1607 (D414): every active code that could be tested, whatever was ticked — and how
+    # many of them have a row here. Ticking chooses what is shown, never what is corrected.
     family_size: int
+    family_shown: int
+    # #1607 (D411): the codes whose coding forms these groups, by name. They have no row.
+    grouping_codes: list[str]
     family_reachable: int
     tarone_family_size: int
     alpha: float
@@ -452,6 +475,9 @@ class DemographicComparisonResponse(BaseModel):
     codes: list[CodeComparisonEntry]
     basis: ComparisonBasis
     scope: ComparisonScope
+    #: #2036 — a column that forms the groups is in the participant table, which is marked
+    #: out of date (`participant_table_freshness`). True is a claim; False is none.
+    participant_table_out_of_date: bool = False
 
 
 # ── Saturation ────────────────────────────────────────────────────────────

@@ -31,6 +31,12 @@ interface UseCrosswalkNavigationOptions {
    * target" over a row then drawn on screen (driven 2026-12-13b). The target is now held until ready.
    */
   ready: boolean
+  /**
+   * #2129 — the linked variables the address names when no group draws them: their cards in
+   * the Unassigned panel, which this opens. The Data view offers the link whatever became of
+   * the group. Empty when there are none.
+   */
+  showUngrouped?: (egId: number) => string[]
 }
 
 function storageKey(pid: number, field: 'search' | 'scrollY'): string {
@@ -42,11 +48,12 @@ export function useCrosswalkNavigation({
   searchQuery,
   setSearchQuery,
   ready,
+  showUngrouped,
 }: UseCrosswalkNavigationOptions) {
   const [searchParams] = useSearchParams()
   const mountedRef = useRef(false)
   /** The row or group the address names, held until the grid can show it (#1993). */
-  const pendingTargetRef = useRef<string | null>(null)
+  const pendingTargetRef = useRef<{ testId: string; egId?: number } | null>(null)
 
   // On mount: restore search from sessionStorage (URL wins if set); scroll
   // to focusRowId / focusDomainId (both are equivalence_group_id for rows,
@@ -86,10 +93,10 @@ export function useCrosswalkNavigation({
     if (resolved) {
       pendingTargetRef.current =
         resolved.kind === 'eg'
-          ? `crosswalk-row-eg-${resolved.id}`
-          : `crosswalk-row-col-${resolved.id}`
+          ? { testId: `crosswalk-row-eg-${resolved.id}`, egId: resolved.id }
+          : { testId: `crosswalk-row-col-${resolved.id}` }
     } else if (focusDomainId) {
-      pendingTargetRef.current = `crosswalk-bracket-${focusDomainId}`
+      pendingTargetRef.current = { testId: `crosswalk-bracket-${focusDomainId}` }
     }
 
     // Restore scroll position if we have one and no focus target took
@@ -125,22 +132,29 @@ export function useCrosswalkNavigation({
   // effect, so a grid already answered on mount lands in the same commit). Once only.
   useEffect(() => {
     if (!ready || !pendingTargetRef.current) return
-    const testId = pendingTargetRef.current
+    const { testId, egId } = pendingTargetRef.current
     pendingTargetRef.current = null
-    applyFocus(testId)
+    const cards = egId != null ? showUngrouped?.(egId) ?? [] : []
+    applyFocus(cards.length > 0 ? cards : [testId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, with the page as it answered
   }, [ready])
 }
 
-function applyFocus(testId: string) {
+/** Highlights every target and scrolls to the first: linked cards are one each. */
+function applyFocus(testIds: string[]) {
   // Defer one tick so the element has mounted.
   setTimeout(() => {
-    const el = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
-    if (!el) {
-      console.warn(`[crosswalk] Stale focus target: ${testId} not found`)
+    const found = testIds
+      .map((id) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`))
+      .filter((el) => el != null)
+    if (found.length === 0) {
+      console.warn(`[crosswalk] Stale focus target: ${testIds.join(', ')} not found`)
       return
     }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    el.classList.add('crosswalk-focus-highlight')
-    setTimeout(() => el.classList.remove('crosswalk-focus-highlight'), 1500)
+    found[0].scrollIntoView({ behavior: 'smooth', block: 'center' })
+    for (const el of found) el.classList.add('crosswalk-focus-highlight')
+    setTimeout(() => {
+      for (const el of found) el.classList.remove('crosswalk-focus-highlight')
+    }, 1500)
   }, 50)
 }

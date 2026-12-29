@@ -11,6 +11,7 @@ import {
   canKeepIdentity, codingCopyCandidates, codingCopyMapping, shouldAskWhoYouAre, whoIsYouBlocker,
   type WhoIsYou,
 } from '@/lib/coding-copy'
+import { fileCoderWork } from '@/lib/merge-coder-mapping'
 import { staleResultsNote } from '@/lib/stale-results'
 import type { ProjectImportResult } from '@/lib/api'
 import { toast } from 'sonner'
@@ -65,8 +66,7 @@ import ProjectDeleteDialog from '@/components/ProjectDeleteDialog'
 import { SAFETY_COPIES_QUERY_KEY } from '@/lib/safety-copies'
 import { projectFileRefusal } from '@/lib/mm-file-refusal'
 import { forgetCachedProjectPages } from '@/lib/project-cache'
-import { fetchExampleProject, EXAMPLE_UNAVAILABLE_TEXT, EXAMPLE_REVEALED_TEXT } from '@/lib/example-project'
-import { revealColleaguesWork } from '@/hooks/useBlindMode'
+import { useOpenExampleProject } from '@/hooks/useOpenExampleProject'
 import { landOnMainContentAfterNavigate } from '@/lib/dialog-focus-return'
 import { documentTitle } from '@/lib/page-title'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
@@ -240,7 +240,7 @@ export default function Dashboard() {
   // #482: confirm before duplicating — a duplicate is an INDEPENDENT copy (fresh
   // identity) and can't be merged back into the original; the confirm says so.
   const [duplicateProjectId, setDuplicateProjectId] = useState<number | null>(null)
-  const [editingProject, setEditingProject] = useState<{ id: number; field: 'name' | 'description' } | null>(null)
+  const [editingProjectId, setEditingProjectId] = useState<number | null>(null)
 
   // Import project state
   const importFileRef = useRef<HTMLInputElement>(null)
@@ -385,58 +385,8 @@ export default function Dashboard() {
     }
   }, [importFile, importLoading, importPreview, whoBlocker, whoIsYou, user?.id, queryClient, navigate])
 
-  // #1771 — the worked example, from the empty project list. It comes in through the SAME
-  // import a picked file takes, as an independent project ('new' — the file's coders are
-  // fictional people, so they are matched or created, never mapped onto you), and so it
-  // takes that door's steps: forget the cached pages before the navigate (#1206), reset
-  // the coder roster (#964). No preview dialog: the file is the app's own. The guard is a
-  // REF — busy is `aria-disabled`, never `disabled` (#965).
-  const [openingExample, setOpeningExample] = useState(false)
-  const openingExampleRef = useRef(false)
-  const handleOpenExample = useCallback(async () => {
-    if (openingExampleRef.current) return
-    openingExampleRef.current = true
-    setOpeningExample(true)
-    try {
-      let file: File
-      try {
-        file = await fetchExampleProject()
-      } catch {
-        toast.error(EXAMPLE_UNAVAILABLE_TEXT, { duration: 10_000 })
-        return
-      }
-      try {
-        const result = await projectPortabilityApi.importProject(file, { mode: 'new' })
-        forgetCachedProjectPages(queryClient)
-        queryClient.invalidateQueries({ queryKey: ['projects'] })
-        void resetCoderRoster(queryClient)
-        // Decided 2026-11-23b: the example's coding is two fictional coders', so the two
-        // join the roster and blind mode would withhold all of it from the person who
-        // opened it. Revealed for this project only — logged, as every reveal is.
-        revealColleaguesWork(result.project_id, user?.id ?? null, 'example_project')
-        const stale = staleResultsNote(result.metrics_marked_stale, result.tests_marked_stale)
-        toast.success(`Opened "${result.project_name}"`, {
-          description: [EXAMPLE_REVEALED_TEXT, stale].filter(Boolean).join(' '),
-        })
-        navigate(`/projects/${result.project_id}/overview`)
-        // #1828 (a): the pressed button leaves with this page, so focus fell to <body> on the
-        // Overview — land on its main content once it mounts, as a closing dialog's ladder does.
-        landOnMainContentAfterNavigate()
-      } catch (err) {
-        // As the import's own catch: the server's reason, and an import the client stopped
-        // waiting for may still have finished — so its coders may be on the install too
-        // (Merge resets the roster on a non-answer for the same reason). Not revealed: no
-        // project id came back, so that copy opens blind (#1771's review, stated).
-        toast.error(importFailureSentence(err), { duration: 10_000 })
-        forgetCachedProjectPages(queryClient)
-        queryClient.invalidateQueries({ queryKey: ['projects'] })
-        void resetCoderRoster(queryClient)
-      }
-    } finally {
-      openingExampleRef.current = false
-      setOpeningExample(false)
-    }
-  }, [queryClient, navigate, user?.id])
+  // #1771 — the worked example, from the empty project list.
+  const { openExample, openingExample } = useOpenExampleProject()
 
   // Track J · J3-2: merge is a multi-step flow, so hand the file + validate result
   // off to the full-page merge page (a File can't ride a route param) and navigate.
@@ -554,11 +504,10 @@ export default function Dashboard() {
     onDelete: () => setDeleteProjectId(project.id),
     onDuplicate: () => setDuplicateProjectId(project.id),
     duplicating: duplicateMutation.isPending && duplicateProjectId === project.id,
-    editingProject,
-    onRename: (id: number, field: 'name' | 'description') => setEditingProject({ id, field }),
-    onUpdate: (id: number, data: Partial<Pick<Project, 'name' | 'description'>>) =>
-      updateProjectMutation.mutate({ id, data }),
-    onEditEnd: () => setEditingProject(null),
+    editingProjectId,
+    onRename: setEditingProjectId,
+    onUpdate: (id: number, data: Pick<Project, 'name'>) => updateProjectMutation.mutate({ id, data }),
+    onEditEnd: () => setEditingProjectId(null),
   })
 
   return (
@@ -778,15 +727,16 @@ export default function Dashboard() {
                 Tab, and inside it every option's words would be read as the dialog's
                 description. A real `fieldset`/`legend` (CodingImport's pattern; there is no
                 radio-group component), so each option announces with its question. Each
-                option's name is the file person's name and codings count — the FILE's
-                values, which nothing here changes (#770). */}
+                option's name is the file person's name and what they bring, codings and
+                "fully coded" marks (`fileCoderWork`, #2017 — a person can bring marks and no
+                coding) — the FILE's values, which nothing here changes (#770). */}
             {askWhoYouAre && (
               <fieldset className="min-w-0 space-y-2 text-left" aria-describedby="coding-copy-who-note">
                 <legend className="text-sm font-medium text-mm-text">Which of these people is you?</legend>
                 {/* ONE string (#1067 c): a described element's sentences are one text node. */}
                 <p id="coding-copy-who-note" className="text-xs text-mm-text-muted">
-                  {`If you coded this project on another computer, choose yourself: that coding becomes yours, as ${user?.username}. ` +
-                    'Everyone else in the file stays a coder of their own, so their coding and yours stay apart.'}
+                  {`If you worked on this project on another computer, choose yourself: what you did there becomes yours, as ${user?.username}. ` +
+                    'Everyone else in the file stays a coder of their own, so their work and yours stay apart.'}
                 </p>
                 <div className="space-y-1.5">
                   {whoCandidates.map(c => (
@@ -800,7 +750,7 @@ export default function Dashboard() {
                       />
                       <span className="min-w-0 break-words">
                         {c.username}{' '}
-                        <span className="text-mm-text-muted">— {countLabel(c.file_app_count, 'coding', 'codings')}</span>
+                        <span className="text-mm-text-muted">— {fileCoderWork(c)}</span>
                       </span>
                     </label>
                   ))}
@@ -932,7 +882,7 @@ export default function Dashboard() {
                 link to the website's home page. */}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
-                onClick={() => { if (!doorBusy) void handleOpenExample() }}
+                onClick={() => { if (!doorBusy) void openExample() }}
                 aria-disabled={doorBusy || undefined}
                 aria-busy={openingExample || undefined}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-sm font-medium border border-border text-mm-text bg-mm-surface hover:bg-mm-surface-hover transition-colors aria-disabled:opacity-50 aria-busy:cursor-wait"
@@ -1008,7 +958,7 @@ function ProjectCard({
   onDelete,
   onDuplicate,
   duplicating,
-  editingProject,
+  editingProjectId,
   onRename,
   onUpdate,
   onEditEnd,
@@ -1018,13 +968,12 @@ function ProjectCard({
   onDelete: () => void
   onDuplicate: () => void
   duplicating: boolean
-  editingProject: { id: number; field: 'name' | 'description' } | null
-  onRename: (id: number, field: 'name' | 'description') => void
-  onUpdate: (id: number, data: Partial<Pick<Project, 'name' | 'description'>>) => void
+  editingProjectId: number | null
+  onRename: (id: number) => void
+  onUpdate: (id: number, data: Pick<Project, 'name'>) => void
   onEditEnd: () => void
 }) {
-  const isEditingName = editingProject?.id === project.id && editingProject?.field === 'name'
-  const isEditingDescription = editingProject?.id === project.id && editingProject?.field === 'description'
+  const isEditingName = editingProjectId === project.id
 
   return (
     <ContextMenu>
@@ -1034,6 +983,7 @@ function ProjectCard({
             <div className="flex items-start justify-between mb-1">
               <div className="min-w-0 flex-1" title={project.name}>
                 <InlineEditableText
+                  editOn="request"
                   value={project.name}
                   onSave={(name) => onUpdate(project.id, { name })}
                   className="text-[16px] font-semibold text-mm-text truncate block"
@@ -1053,17 +1003,10 @@ function ProjectCard({
                 </span>
               </div>
             </div>
-            <InlineEditableText
-              value={project.description || ''}
-              placeholder="No description"
-              onSave={(description) => onUpdate(project.id, { description: description || null })}
-              className="text-[13px] text-mm-text-secondary line-clamp-2 mb-2 block"
-              inputClassName="text-[13px]"
-              tag="p"
-              allowEmpty
-              startEditing={isEditingDescription}
-              onEditEnd={onEditEnd}
-            />
+            {/* Edited on the project's Overview, which has a pencil for it. */}
+            <p className={`text-[13px] line-clamp-2 mb-2 ${project.description ? 'text-mm-text-secondary' : 'italic text-mm-text-faint'}`}>
+              {project.description || 'No description'}
+            </p>
             {/* The four SOURCE types, all unconditional — this row's job is "what
                 kind of material is in here", so a zero is information, not noise.
                 Observations was missing until #639, which meant an observation-only
@@ -1089,7 +1032,7 @@ function ProjectCard({
         </Link>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => onRename(project.id, 'name')}>
+        <ContextMenuItem onClick={() => onRename(project.id)}>
           <Pencil className="w-4 h-4 mr-2" />
           Rename
         </ContextMenuItem>

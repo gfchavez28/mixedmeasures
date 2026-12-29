@@ -54,7 +54,7 @@ from ..models.conversation import Conversation
 from ..models.dataset import Dataset, DatasetRow
 from ..models.document import Document
 from ..models.excerpt import Excerpt
-from ..models.memo import Memo
+from ..models.memo import PARTICIPANT_MEMO, Memo
 from ..models.note import Note
 from ..models.observation import Observation
 from ..models.participant import Participant
@@ -292,9 +292,18 @@ def build_merge_additions_preview(
         held_notes = _held(db, Note, (n.get("uuid") for n in kept_notes), target_project_id=None)
         note_count = sum(1 for n in kept_notes if n.get("uuid") not in held_notes)
 
-        memos = data.get("memos") or []
+        # The import's own skips (its "s. Memos" step): a memo about a withdrawn person, one a
+        # withdrawal removed, and one on a withdrawn person's record the target does not hold.
+        all_memos = data.get("memos") or []
+        memos = [m for m in all_memos if not (
+            removed.has(tomb.MEMO, m.get("uuid"))
+            or (m.get("entity_type") == PARTICIPANT_MEMO and m.get("entity_id") in withdrawn_people))]
         held_memos = _held(db, Memo, (m.get("uuid") for m in memos), target_project_id=target_project_id)
-        memo_count = sum(1 for m in memos if m.get("uuid") not in held_memos)
+        new_memos = [m for m in memos if m.get("uuid") not in held_memos]
+        kept_memos = [m for m in new_memos if not (
+            m.get("entity_type") == "dataset_row" and m.get("entity_id") in withdrawn_rows)]
+        memo_count = len(kept_memos)
+        withdrawn_items += len(all_memos) - len(memos) + len(new_memos) - len(kept_memos)
 
     return {
         "sources": _capped(sources),

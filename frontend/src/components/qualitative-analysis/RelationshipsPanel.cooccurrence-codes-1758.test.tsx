@@ -21,8 +21,11 @@ vi.mock('@/components/qualitative-analysis/QualCooccurrence', () => ({
 }))
 
 import { RelationshipsContent, type RelationshipsContentProps } from './RelationshipsPanel'
+import { groupingVariables } from '@/test-support/grouping-variables'
 import { COOCCURRENCE_ONE_CODE_TICKED, COOCCURRENCE_TOO_FEW_CODES } from '@/lib/qual-comparison'
 import { DEFAULT_FORMATTING } from '@/lib/chart-data'
+// #1607 session E: the page keeps the groupings this visit tried per signed-in person (`useGroupingsTried`).
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 
 afterEach(cleanup)
 
@@ -40,7 +43,8 @@ function renderContent(ticked: number[], codes = [active(1), active(2), active(3
         pid={1} qa={qa} codes={codes}
         filterParams={{}}
         cooccurrenceParams={{ code_ids: ticked.length ? ticked.join(',') : undefined }}
-        demoFilters={[]} participantFilterLabel={undefined} ratingsFollowCoderIds={false}
+        demoFilters={[]} attributesStatus="ready" groupingVariables={groupingVariables()}
+        participantFilterLabel={undefined} ratingsFollowCoderIds={false}
         cooccurrenceN={null} comparisonData={undefined} comparisonLoading={false} comparisonN={null}
         onCooccurrenceDataLoad={vi.fn()}
       />

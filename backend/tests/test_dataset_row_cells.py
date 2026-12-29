@@ -302,7 +302,6 @@ class TestTheAppendInstance:
                 ],
                 "skip_duplicates": False,
             }),
-            encoding="utf-8",
             user=_user(db),
             db=db,
         ))
@@ -547,7 +546,7 @@ class TestItRepairsAndNotOnlyPrevents:
                 ],
                 "skip_duplicates": False,
             }),
-            encoding="utf-8", user=_user(db), db=db,
+            user=_user(db), db=db,
         ))
 
         assert _cell(db, stranded.id, manual.id) is not None, (

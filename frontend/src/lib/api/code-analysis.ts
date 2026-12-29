@@ -181,6 +181,9 @@ export interface CooccurrenceMatrixResponse {
 // Coded texts (QualitativeAnalysisView Examples tab)
 export interface CodedTextInfo {
   dataset_value_id: number
+  /** #2232 — the cell's record and variable: `dataViewPath` opens the dataset at it. */
+  dataset_row_id: number
+  column_id: number
   value_text: string
   word_count: number
   row_identifier: string | null
@@ -242,7 +245,10 @@ export interface SourceFrequenciesRequest {
   observation_ids?: number[] | null
   exclude_facilitator?: boolean
   participant_ids?: number[] | null
+  /** The bar chart's groups — at most one of the two (#1357 LIVE-07); build with
+   *  `lib/qual-grouping.ts::groupingRequestFields`. */
   group_by_subtype?: string | null
+  group_by_column_id?: number | null
   aggregation?: 'code' | 'category'
   /** Track J · J1 item 4 — coder (user) IDs to include; null/omit = all coders. */
   coder_ids?: number[] | null
@@ -333,7 +339,14 @@ export interface SourceFrequenciesResponse {
   codes: CodeInfo[]
   sources: SourceEntry[]
   totals: SourceFrequenciesTotals
+  /** What `sources[].groups` were formed by — the subtype, or the column (#1357 LIVE-07);
+   *  both null = ungrouped. Read through `lib/qual-grouping.ts::isGroupedPayload`. */
   group_by: string | null
+  group_by_column_id?: number | null
+  /** #2169 — the grouping's name, and whether a code decides who is in a group. Read through
+   *  `lib/qual-chart-groups.ts`. */
+  group_by_name?: string | null
+  group_by_code?: boolean
 }
 
 // Demographic Comparison
@@ -343,7 +356,10 @@ export interface DemographicComparisonRequest {
   /** #1615 (D297's Canvas path) — a Canvas embed's viewer (see `SourceFrequenciesRequest`). */
   ratings_viewer_id?: number
   code_ids?: number[] | null
-  group_by_subtype: string
+  /** The groups — EXACTLY one of the two (D166; the server refuses neither and both). Build
+   *  with `lib/qual-grouping.ts::groupingRequestFields`. */
+  group_by_subtype?: string
+  group_by_column_id?: number
   /** #1297/#1298: per kind, absent = every source of that kind, a list = exactly
    *  those (`[]` = none). Build with `lib/qual-comparison.ts::comparisonSources`. */
   conversation_ids?: number[] | null
@@ -365,7 +381,7 @@ export interface GroupTotal {
   total_segments: number
   total_word_count: number
   /** #1626 (D243): of `participants`, those with NO coding in scope — they count as
-   *  "did not use" every code; said through `lib/coding-completeness.ts`. */
+   *  "not applied" for every code; said through `lib/coding-completeness.ts`. */
   without_coding: number
 }
 
@@ -384,7 +400,8 @@ export interface StatTestResult {
   method: string
   statistic: number | null
   p_value: number
-  /** #1323: corrected across the codes tested (`basis.correction`); `significant` reads it. */
+  /** #1323: corrected (`basis.correction`) across every code tested, shown or not (#1607);
+   *  `significant` reads it. */
   p_adjusted: number | null
   significant: boolean
   effect_size: number | null
@@ -422,7 +439,12 @@ export interface CodeComparisonEntry {
 export interface ComparisonBasis {
   unit: string
   correction: string
+  /** #1607: every active code that could be tested, whatever is ticked. */
   family_size: number
+  /** How many of those have a row here: fewer than `family_size` when codes are ticked. */
+  family_shown: number
+  /** The codes left out because their coding forms these groups, by name. */
+  grouping_codes: string[]
   family_reachable: number
   tarone_family_size: number
   alpha: number
@@ -450,6 +472,9 @@ export interface DemographicComparisonResponse {
    *  and must not be relabelled (`comparisonMethodNote` returns null). */
   basis?: ComparisonBasis
   scope?: ComparisonScope
+  /** #2036 — a column that forms the groups is in the participant table, which is marked out
+   *  of date (`ParticipantTableOutOfDateNotice`). True is a claim; false or absent is none. */
+  participant_table_out_of_date?: boolean
 }
 
 // Saturation

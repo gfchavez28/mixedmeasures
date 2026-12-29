@@ -1,16 +1,16 @@
-import { useState, useMemo, useCallback, useId, memo } from 'react'
+import { useState, useMemo, useCallback, useId, useRef, memo, type ComponentProps, type ReactNode } from 'react'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import {
   NO_PARTICIPANTS_YET, PARTICIPANT_LIST_LIMIT, PARTICIPANT_SEARCH_LABEL, PARTICIPANT_SEARCH_PLACEHOLDER,
   noParticipantsMatch, pickerLimitNote, searchParticipants,
 } from '@/lib/participant-search'
-import { SELECTED_ROW } from '@/lib/selection'
-import { useNavigate } from 'react-router'
+import { FOUND_TABLE_CELL, SELECTED_ROW } from '@/lib/selection'
+import { Link, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Link2, X, Pencil, Trash2, Settings2, GripVertical, FunctionSquare, RefreshCw, Check, UserPlus, LoaderCircle, CornerDownRight, Gauge, Hash, ChevronDown } from 'lucide-react'
+import { Link2, X, Pencil, Trash2, Settings2, GripVertical, FunctionSquare, Check, UserPlus, LoaderCircle, CornerDownRight, Gauge, Hash, ChevronDown, Tags, Filter } from 'lucide-react'
 import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
-import { MANAGED_SPEC_KIND_RATED_TARGETS, describeManagedColumn, isManagedColumn } from '@/lib/magnitude-rollup-basis'
+import { MANAGED_SPEC_KIND_RATED_TARGETS, blankCodeCells, describeManagedColumn, isCodeColumn, isManagedColumn } from '@/lib/magnitude-rollup-basis'
 import { useSortable } from '@dnd-kit/sortable'
 import { columnDisplayLabel } from '@/lib/dataset-column-label'
 import {
@@ -39,13 +39,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { SortButton } from '@/components/ui/sortable-column-header'
+import HeadingMenuItems, { type HeadingOrder } from '@/components/dataset-grid/HeadingMenu'
+import { recordLabel as recordLabelOf } from '@/lib/cell-not-saved'
 import EditableCell from '@/components/EditableCell'
 import { OutOfDateDot } from '@/components/OutOfDateDot'
-import { PARTICIPANT_PROFILE_TYPES, TYPE_BADGE_CLASSES, variableDeleteEndpoint } from '@/lib/dataset-constants'
+import { TYPE_BADGE_CLASSES } from '@/lib/dataset-constants'
 import { ColumnEditorPopover, type EditorField } from '@/components/ColumnEditorPopover'
 import { formatFocusRow } from '@/components/crosswalk/navigation'
 import { variableViewPath } from '@/lib/dataset-routes'
+import { personPagePath } from '@/lib/person-page'
+import { PASSAGE_LINK } from '@/components/participant-page/passage-link'
 
 // ── Resize handle ────────────────────────────────────────────────────────────
 
@@ -100,9 +106,12 @@ export function ColumnHeaderContent({
   domainPills,
   projectId,
   onRemoveFromGroup,
+  marks,
 }: {
   column: DatasetColumn
   activeDef: RecodeDefinitionSummary | null
+  /** #1627 — the sorted column's arrow and the filtered one's mark, beside the name and outside what truncates. */
+  marks?: ReactNode
   /** Phase 4.6: domain_id added so pill clicks can navigate to the crosswalk
    * with `?focusDomainId=N`. Right-click menu offers "View in crosswalk"
    * + "Remove from group" (destructive). */
@@ -145,19 +154,25 @@ export function ColumnHeaderContent({
           italic "name" placeholders on every fresh import read as a rendering bug;
           the short name is added via the header editor, which keeps its own hint). */}
       {hasName && (
-        <span
-          className="text-xs truncate max-w-full rounded px-1 py-0.5 font-medium text-mm-text"
-          title={column.column_name!}
-        >
-          {column.column_name}
+        <span className="flex items-center justify-center max-w-full">
+          <span
+            className="text-xs truncate min-w-0 rounded px-1 py-0.5 font-medium text-mm-text"
+            title={column.column_name!}
+          >
+            {column.column_name}
+          </span>
+          {marks}
         </span>
       )}
       {/* Row 2: Question text */}
-      <span
-        className="text-[11px] text-mm-text-secondary truncate max-w-full rounded px-0.5"
-        title={column.column_text}
-      >
-        {textDisplay}
+      <span className="flex items-center justify-center max-w-full">
+        <span
+          className="text-[11px] text-mm-text-secondary truncate min-w-0 rounded px-0.5"
+          title={column.column_text}
+        >
+          {textDisplay}
+        </span>
+        {!hasName && marks}
       </span>
       {/* Row 3: Type badge + icons */}
       <div className="flex items-center justify-center gap-1 px-1 py-0.5">
@@ -235,8 +250,11 @@ export function ColumnHeaderContent({
                 so both read "Professional de…" and were indistinguishable at the
                 default width. The sr-only text already differed; sighted users
                 had nothing. A gauge means "a measurement", a hash means "a
-                count". */}
-            {(column.managed_spec?.kind === MANAGED_SPEC_KIND_RATED_TARGETS
+                count", and tags mean "which codes" — the icon *Add ▾ → Code
+                variables…* wears. */}
+            {(isCodeColumn(column)
+              ? <Tags className="w-3 h-3 text-mm-text-faint" aria-hidden="true" />
+              : column.managed_spec?.kind === MANAGED_SPEC_KIND_RATED_TARGETS
               ? <Hash className="w-3 h-3 text-mm-text-faint" aria-hidden="true" />
               : <Gauge className="w-3 h-3 text-mm-text-faint" aria-hidden="true" />)}
             <span className="sr-only">
@@ -341,6 +359,16 @@ export function ColumnHeaderContent({
   )
 }
 
+/** #1627 (D443) — the heading of a column the grid is filtered by. Its menu's *Filter…* changes it. */
+export function FilterMark() {
+  return (
+    <span title="Filtered" className="ml-0.5 inline-block shrink-0 align-middle">
+      <Filter className="w-3 h-3 text-mm-blue-text" aria-hidden="true" />
+      <span className="sr-only">Filtered</span>
+    </span>
+  )
+}
+
 // ── Sortable column header (wraps content with drag handle + popover + resize) ──
 
 export const SortableColumnHeader = memo(function SortableColumnHeader({
@@ -370,6 +398,12 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
   onPrevColumn,
   columnIndex,
   columnCount,
+  order,
+  onOrder,
+  filtered,
+  onFilter,
+  isAnyEditorOpen,
+  keepView,
 }: {
   column: DatasetColumn
   activeDef: RecodeDefinitionSummary | null
@@ -406,6 +440,16 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
   onPrevColumn: (field: EditorField) => void
   columnIndex: number
   columnCount: number
+  /** #1627 — how the records are ordered, seen from this column. */
+  order: HeadingOrder
+  onOrder: (columnId: number, order: 'ascending' | 'descending' | 'original') => void
+  /** The records on screen are filtered by this column. */
+  filtered: boolean
+  /** Opens the filter's panel at this column; the keyboard comes back to `from`. */
+  onFilter: (columnId: number, from: HTMLElement | null) => void
+  isAnyEditorOpen: () => boolean
+  /** The address's query: links to the Variables view keep its sort and search (D444). */
+  keepView: string
 }) {
   const {
     attributes,
@@ -417,9 +461,8 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
     // #776: dnd-kit's default `roleDescription` is the literal string
     // "sortable", which it means as *drag-reorderable*. On a TABLE COLUMN
     // HEADER that word already has a specific, different meaning — sort by
-    // value — and this grid has no sort at all (no aria sort, no handler).
-    // So every header announced a capability that does not exist, once per
-    // column across a row, to the only users who hear it. Say what it is.
+    // value — and that is another control of this heading's (#1627: its menu,
+    // and the arrow of the sorted one). So the handle says what IT does.
     attributes: { roleDescription: 'draggable column header' },
   })
   const navigate = useNavigate()
@@ -456,6 +499,33 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
   const handleResetWidth = useCallback(() => {
     onColumnResetWidth(column.id)
   }, [column.id, onColumnResetWidth])
+
+  const openInVariables = () => navigate(variableViewPath(projectId, datasetId, column.id, keepView))
+  const sorted = order === 'ascending' || order === 'descending' ? order : undefined
+
+  // 🔴 The menu's *Filter…* and *Edit name…* open a popover as the menu closes, and both want the
+  // keyboard: a popover opened from the item loses it to the menu's own hand-back a moment later, and
+  // closes. So the item only says so, and the popover opens where the hand-back would have been.
+  const arrowRef = useRef<HTMLButtonElement>(null)
+  const next = useRef<'filter' | 'edit' | null>(null)
+  const afterMenu = (e: Event) => {
+    const opens = next.current
+    if (!opens) return
+    next.current = null
+    e.preventDefault()
+    if (opens === 'edit') onPopoverOpenChange(column.id, true)
+    else onFilter(column.id, arrowRef.current)
+  }
+  // Not while another heading's editor is open: Tab goes from one to the next, and this one closes last.
+  const returnToArrow = () => { if (!isAnyEditorOpen()) arrowRef.current?.focus() }
+  const menu: Omit<ComponentProps<typeof HeadingMenuItems>, 'door'> = {
+    column, order, onRecompute, onToggleParticipantVisibility,
+    onOrder: chosen => onOrder(column.id, chosen),
+    onFilter: () => { next.current = 'filter' },
+    onEdit: () => { next.current = 'edit' },
+    onEditInVariables: openInVariables,
+    onDeleteColumn: handleDelete,
+  }
 
   return (
     <ContextMenu>
@@ -496,10 +566,13 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
            * item stays even though this gesture exists.
            */
           onDoubleClick={(e) => {
-            if ((e.target as HTMLElement).closest('input, textarea, select')) return
+            // ⚠️ Buttons too (#1627): turning the order round twice, quickly, is a double click.
+            if ((e.target as HTMLElement).closest('input, textarea, select, button, a, [role="button"]')) return
             onPopoverOpenChange(column.id, false)
-            navigate(variableViewPath(projectId, datasetId, column.id))
+            openInVariables()
           }}
+          // On the sorted column alone, and on the cell: the arrow below names the act, not the state.
+          aria-sort={sorted}
           className="px-3 py-2 text-center text-xs font-medium text-mm-text border-l sticky top-0 z-20 bg-mm-bg group/col"
           style={{ opacity: isDragging ? 0.4 : 1 }}
         >
@@ -519,6 +592,8 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
             onDeleteColumn={handleDelete}
             onRecompute={onRecompute}
             onLinkByColumn={onLinkByColumn}
+            onReturnFocus={returnToArrow}
+            keepView={keepView}
             projectId={projectId}
             datasetId={datasetId}
             columnIndex={columnIndex}
@@ -534,8 +609,13 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
                  element (#560's trap). ⚠️ The guard is the same one the import
                  drop zones need — ignore clicks that originate on an
                  interactive descendant, or the pill's own button opens the
-                 popover as well as navigating. */
+                 popover as well as navigating.
+                 🔴 And ignore clicks from OUTSIDE it (#1111's rule): the arrow's
+                 menu is drawn elsewhere, but React hands its clicks up to this
+                 div. Every item flashed the editor open, and *Delete variable…*
+                 lost the keyboard to it, from its dialog to the arrow (#2230). */
               onClick={(e) => {
+                if (!e.currentTarget.contains(e.target as Node)) return
                 if ((e.target as HTMLElement).closest('button, a, input, textarea, select, [role="button"]')) return
                 onPopoverOpenChange(column.id, true)
               }}
@@ -562,23 +642,43 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
                 domainPills={domainPills}
                 projectId={projectId}
                 onRemoveFromGroup={onRemoveFromGroup}
+                marks={(sorted || filtered) && (
+                  <>
+                    {sorted && (
+                      <SortButton
+                        arrowOnly
+                        label={`Turn the order round: ${columnDisplayLabel(column)}`}
+                        sort={sorted}
+                        onSort={() => onOrder(column.id, sorted === 'ascending' ? 'descending' : 'ascending')}
+                      />
+                    )}
+                    {filtered && <FilterMark />}
+                  </>
+                )}
               />
-              {/* 🔴 THE KEYBOARD OPENER (#931). A real `<button>`, a sibling of
+              {/* 🔴 THE KEYBOARD'S WAY IN (#931). A real `<button>`, a sibling of
                   the drag handle rather than its ancestor, so nothing is nested.
-                  ⚠️ Revealed on hover AND on focus — a focusable control at
-                  `opacity: 0` is WCAG 2.4.7, the #777 asymmetry. ⚠️ Named per
-                  COLUMN: eleven buttons all called "Column options" say nothing
-                  about which one you are on (#559/#891). */}
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={`Edit variable ${columnDisplayLabel(column)}`}
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 top-0 bottom-0 w-4 flex items-center justify-center opacity-0 group-hover/col:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring rounded outline-none z-10"
-                >
-                  <ChevronDown aria-hidden className="w-3 h-3 text-mm-text-faint" />
-                </button>
-              </PopoverTrigger>
+                  It opens the heading's MENU since #1627 (D437), whose *Edit name…*
+                  opens the editor this button used to.
+                  ⚠️ Revealed on hover, on focus AND while its menu is open — a
+                  focusable control at `opacity: 0` is WCAG 2.4.7, the #777
+                  asymmetry. ⚠️ Named per COLUMN: eleven buttons all called "Column
+                  options" say nothing about which one you are on (#559/#891). */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    ref={arrowRef}
+                    type="button"
+                    aria-label={`Sort or edit ${columnDisplayLabel(column)}`}
+                    className="absolute right-0 top-0 bottom-0 w-4 flex items-center justify-center opacity-0 group-hover/col:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 focus-visible:ring-2 focus-visible:ring-ring rounded outline-none z-10"
+                  >
+                    <ChevronDown aria-hidden className="w-3 h-3 text-mm-text-faint" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" onCloseAutoFocus={afterMenu}>
+                  <HeadingMenuItems door="arrow" {...menu} />
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </ColumnEditorPopover>
           <ResizeHandle
@@ -589,89 +689,8 @@ export const SortableColumnHeader = memo(function SortableColumnHeader({
           />
         </th>
       </ContextMenuTrigger>
-      <ContextMenuContent>
-        {/* 🔴 "Column details…" and "Edit formula…" are GONE from here (design
-            note E — the popover thinning), and the details item was also a
-            LIVE DEFECT: it was offered for `manual || imported` while its save
-            goes through the manual-only PATCH, which 403s on an imported
-            column. The popover beside it carried the correct `isManual` gate
-            since #575; this sibling was never swept. Both forms now have one
-            home, reachable by "Edit in the Variables view" below, where the
-            gate lives once. `Recompute` stays — see the popover's note. */}
-        {/* 🔴 TWO kinds of recomputable column, and this gate is the ONE line
-            the row-45 scope doc identified as the whole cost of giving score
-            columns their own `source` value instead of calling them
-            `"computed"` (which would have cost them value labels, missing rules
-            and recode definitions — #806 — so a researcher could never band a
-            score into high/medium/low).
-
-            The two differ in WHAT is stale: a computed column carries its own
-            `stale` flag, set by `mark_metrics_stale` when a column it depends on
-            changes. A score column depends on CODING, not on columns, so its
-            freshness lives on the DATASET — and it offers the verb whether or
-            not anything is known to have changed, because `managed_stale=false`
-            means "nothing told us otherwise", never "up to date". */}
-        {onRecompute && (
-          isManagedColumn(column)
-            ? (
-              <ContextMenuItem onClick={() => onRecompute(column)}>
-                <RefreshCw className="w-4 h-4 mr-2" />
-                Refresh scores
-              </ContextMenuItem>
-            )
-            : column.source === 'computed' && column.stale && (
-              <ContextMenuItem onClick={() => onRecompute(column)}>
-                <RefreshCw className="w-4 h-4 mr-2" />
-                Recompute
-              </ContextMenuItem>
-            )
-        )}
-        <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => navigate(variableViewPath(projectId, datasetId, column.id))}>
-          <Settings2 className="w-4 h-4 mr-2" />
-          Edit in the Variables view
-        </ContextMenuItem>
-        {/* #353: toggle this column in linked-participant profile panels.
-          * Default true; clicking flips. Offered only for the types a profile
-          * SHOWS — the one set the server reads (#1762 DW-2: an IDENTIFIER column
-          * was offered it, ticked, and no profile shows one). */}
-        {onToggleParticipantVisibility && PARTICIPANT_PROFILE_TYPES.includes(column.column_type) && (
-          <ContextMenuItem
-            onClick={() => onToggleParticipantVisibility(column)}
-            title="When this column's row is linked to a participant, the value shows in their profile panel."
-          >
-            {column.show_in_participant_profile === false ? (
-              <>
-                <Check className="w-4 h-4 mr-2 opacity-0" />
-                Show in participant profile
-              </>
-            ) : (
-              <>
-                <Check className="w-4 h-4 mr-2" />
-                Show in participant profile
-              </>
-            )}
-          </ContextMenuItem>
-        )}
-        {/* 🔴 This item had NO source gate (#812). `delete_manual_column` 403s
-            anything that is not `source="manual"`, so on an imported corpus —
-            every column of a real survey — right-clicking a header opened a
-            confirm promising to permanently delete the column and all its data,
-            and the server then refused. The popover's two copies WERE gated, by
-            living inside its manual/computed branches; this one was the third
-            surface with the wrong gate, which is #807 exactly. */}
-        {variableDeleteEndpoint(column) !== null && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onClick={() => onDeleteColumn(column)}
-              className="text-red-600"
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              Delete variable…
-            </ContextMenuItem>
-          </>
-        )}
+      <ContextMenuContent onCloseAutoFocus={afterMenu}>
+        <HeadingMenuItems door="rightClick" {...menu} />
       </ContextMenuContent>
     </ContextMenu>
   )
@@ -709,16 +728,20 @@ export function ParticipantCell({
   }
 
   return (
-    <td className="px-3 py-2 text-sm whitespace-nowrap sticky left-[96px] z-10 bg-mm-surface group-hover:bg-mm-surface-hover border-r w-[160px] min-w-[160px]">
+    <td className={`px-3 py-2 text-sm whitespace-nowrap sticky left-[96px] z-10 bg-mm-surface group-hover:bg-mm-surface-hover border-r w-[160px] min-w-[160px] ${row.found?.participant ? FOUND_TABLE_CELL : ''}`}>
       {/* Row 45 (i) — on a tool-maintained table the link is NOT editable: the
-          record IS the participant. The cell renders as plain text with the
-          reason in its title, rather than as a control that opens a picker whose
-          every choice the server would 409. Not a "disabled control" either —
-          there is nothing here to disable, so showing one would invent an
-          affordance that never existed. */}
+          record IS the participant. The cell says so in its title, rather than
+          offering a control that opens a picker whose every choice the server
+          would 409. Not a "disabled control" either — there is nothing here to
+          disable, so showing one would invent an affordance that never existed.
+          The name itself opens their page (row 63, D422). */}
       {linkRefusal ? (
         <span className="text-sm font-medium text-mm-text" title={linkRefusal}>
-          {row.participant_display_name ?? '—'}
+          {row.participant_id != null && row.participant_display_name ? (
+            <Link to={personPagePath(projectId, row.participant_id)} className={PASSAGE_LINK}>
+              {row.participant_display_name}
+            </Link>
+          ) : (row.participant_display_name ?? '—')}
           <span className="sr-only"> — {linkRefusal}</span>
         </span>
       ) : (
@@ -976,17 +999,22 @@ function ParticipantPicker({
       </div>
 
       {isLinked && (
-        <div className="px-3 py-2 border-b bg-mm-bg shrink-0">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-mm-text-muted">
-              Current: <span className="font-medium text-mm-text">{row.participant_display_name}</span>
-            </span>
+        <div className="px-3 py-2 border-b bg-mm-bg shrink-0 space-y-1">
+          <p className="text-xs text-mm-text-muted [overflow-wrap:anywhere]">
+            Current: <span className="font-medium text-mm-text">{row.participant_display_name}</span>
+          </p>
+          <div className="flex items-center justify-between gap-3 text-xs">
+            {row.participant_id != null && (
+              <Link to={personPagePath(projectId, row.participant_id)} className={PASSAGE_LINK}>
+                Open their page
+              </Link>
+            )}
             {/* #1092 — red-500 on this band measured 3.2:1; the darker pair is
                 the one the app uses for destructive text elsewhere. */}
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onLink(row.id, null, null); onClose() }}
-              className="text-xs text-red-700 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
+              className="text-red-700 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
             >
               Remove link
             </button>
@@ -1155,8 +1183,8 @@ export const DataRow = memo(function DataRow({
   onCellSelect: (rowId: number, columnId: number) => void
   editingCell: { rowId: number; columnId: number } | null
   onStartEdit: (rowId: number, columnId: number) => void
-  onCellSave: (answerId: number, value: string | null) => void
-  onCellCancel: () => void
+  onCellSave: (answerId: number, value: string | null, goingTo?: Element | null) => void
+  onCellCancel: (goingTo?: Element | null) => void
   onTabNav: (rowId: number, columnId: number, direction: 'next' | 'prev') => void
   onEnterNav: (rowId: number, columnId: number) => void
   onDeleteRow: (rowId: number, recordLabel: string) => void
@@ -1177,7 +1205,9 @@ export const DataRow = memo(function DataRow({
   // label 200 rows apart. Latent rather than live (measured 2026-08-25: 0 of
   // 75,699 GSS rows and 0 of 48 Ferncrest rows lack an identifier), but record
   // identity is exactly what the #834 deep link makes load-bearing.
-  const recordLabel = row.row_identifier || `R${rowIndex + 1}`
+  // ⚠️ And since #1627 it is not the label at all: a sorted, searched or filtered grid would give a record
+  // without an ID the name of whichever stood in its place, so the server sends the record's own number.
+  const recordLabel = recordLabelOf(row)
 
   // #532: the row's identity for create-from-row — the identifier column's
   // value when the dataset has one (trim-then-exact, the linking seam's rule),
@@ -1187,6 +1217,8 @@ export const DataRow = memo(function DataRow({
     (idCol ? row.values[String(idCol.id)]?.value_text?.trim() : undefined)
     || row.row_identifier?.trim()
     || null
+  // Row 62 — a blank code cell says why, where the reason is the coding.
+  const whyBlank = blankCodeCells(columns, id => row.values[String(id)]?.value_text)
 
   return (
     <ContextMenu>
@@ -1219,7 +1251,7 @@ export const DataRow = memo(function DataRow({
             * overrides the bold. */}
           <th
             scope="row"
-            className="px-3 py-2 text-left text-sm font-medium font-mono whitespace-nowrap sticky left-0 z-10 bg-mm-surface group-hover:bg-mm-surface-hover w-[96px] min-w-[96px]"
+            className={`px-3 py-2 text-left text-sm font-medium font-mono whitespace-nowrap sticky left-0 z-10 bg-mm-surface group-hover:bg-mm-surface-hover w-[96px] min-w-[96px] ${row.found?.record ? FOUND_TABLE_CELL : ''}`}
             title={recordLabel}
           >
             {recordLabel}
@@ -1256,6 +1288,8 @@ export const DataRow = memo(function DataRow({
                 onTabNav={(dir) => onTabNav(row.id, q.id, dir)}
                 onEnterNav={() => onEnterNav(row.id, q.id)}
                 onOpenText={onOpenText}
+                emptyText={whyBlank.get(q.id)}
+                isFound={row.found?.column_ids.includes(q.id)}
               />
             )
           })}

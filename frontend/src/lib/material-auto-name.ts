@@ -6,6 +6,10 @@
  * ("Freq Dist · …") because the old derivation only looked at `metricType`.
  * Labels are stored FULL (auto_name is String(500) server-side) — display
  * surfaces CSS-truncate; storage must not bake in an ellipsis.
+ *
+ * ⚠️ The server READS these names back to follow a renamed dataset (#2248,
+ * `backend/app/services/chart_names.py`). A new wording goes into
+ * `material-auto-name.cases.json`, which a test on each side reads.
  */
 
 export interface MaterialAutoNameInput {
@@ -28,6 +32,12 @@ export interface MaterialAutoNameInput {
   descriptiveChartType?: string | null
   /** The cross-tab's second axis, when there is one. */
   crossTabColumnLabel?: string | null
+  /**
+   * What a Descriptives chart is grouped by (row 62, 3c): two charts of one variable by two codes
+   * were saved under one name. `dataset` for *By Dataset*.
+   */
+  groupByLabel?: string | null
+  groupBy2Label?: string | null
 }
 
 const DESCRIPTIVE_TYPE_LABELS: Record<string, string> = {
@@ -51,14 +61,15 @@ function joinLabels(labels: string[]): string {
   return `${shown.join(', ')}${suffix}`
 }
 
+export function byLabel(first: string | null | undefined, second?: string | null): string {
+  return first ? ` by ${first}${second ? ` × ${second}` : ''}` : ''
+}
+
 export function generateMaterialAutoName(input: MaterialAutoNameInput): string {
   let name: string
   if (input.activeTab === 'rc' && input.rcView === 'comparisons') {
     const typeLabel = RC_CHART_LABELS[input.rcChartType ?? ''] ?? 'Comparison'
-    const by = input.compareByLabel
-      ? ` by ${input.compareByLabel}${input.compareBy2Label ? ` × ${input.compareBy2Label}` : ''}`
-      : ''
-    name = `${typeLabel} · ${joinLabels(input.metricLabels)}${by}`
+    name = `${typeLabel} · ${joinLabels(input.metricLabels)}${byLabel(input.compareByLabel, input.compareBy2Label)}`
   } else if (input.activeTab === 'rc') {
     name = `${input.showScatter ? 'Scatter Matrix' : 'Correlations'} · ${joinLabels(input.metricLabels)}`
   } else if (input.descriptiveChartType === 'cross_tab') {
@@ -72,7 +83,9 @@ export function generateMaterialAutoName(input: MaterialAutoNameInput): string {
     name = `Cross-tab · ${joinLabels(input.metricLabels)}${by}`
   } else {
     const typeLabel = DESCRIPTIVE_TYPE_LABELS[input.metricType] || input.metricType
-    name = `${typeLabel} · ${joinLabels(input.metricLabels)}`
+    // A histogram draws every group as one, so it is not named for them.
+    const by = input.descriptiveChartType === 'histogram' ? '' : byLabel(input.groupByLabel, input.groupBy2Label)
+    name = `${typeLabel} · ${joinLabels(input.metricLabels)}${by}`
   }
   // Server cap, not display truncation — only trips on pathological label sets.
   return name.length > 500 ? name.slice(0, 499) + '…' : name

@@ -88,10 +88,12 @@ jobs:
     # preinstalls CRAN R 4.6.1, which apt will not downgrade. Moving off 24.04 is a
     # deliberate re-anchor, done together with ci.yml's backend job.
     runs-on: ubuntu-24.04
-    # 60 since #2009 (v1.9.0-rc1, 2026-12-13): the backend suite alone took 23.5 min here and the
-    # 30-minute cap cancelled the frontend step before any packaging; the whole job runs ~40 min.
+    # 90 since 2026-12-28: this job runs the backend and frontend suites one after the other, and
+    # on a slow runner that day ci.yml's two jobs came to ~70 min (backend ~40, estimated from a
+    # run cut off at 35; frontend 29:48). It was 60 since #2009 (v1.9.0-rc1, 2026-12-13), when the
+    # 30-minute cap cancelled the frontend step before any packaging.
     # Includes the R toolchain install (#642). Measure the job's length at each cut.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -663,7 +665,7 @@ jobs:
       #       above reads the built .app, not the zip. electron-builder 26.15.4 changed the tool
       #       that makes it (Info-ZIP `zip -y` → 7-Zip 24.09 with `-snl`); upstream's regression
       #       test checks symlinks on an unsigned x64 app and nothing else. Squirrel.Mac (Electron
-      #       44.9.3, 44.11.2 and 44.12.1 vendor it at fffea30e plus #54844's ShipIt patch, the same patch tree;
+      #       44.9.3, 44.11.2, 44.12.1 and 44.13.3 vendor it at fffea30e plus #54844's ShipIt patch, the same patch tree;
       #       44.5.1 had 8d808803, and
       #       neither change touches the two files named here) runs `/usr/bin/ditto -xk` with only DITTOABORT=1 in
       #       its environment (SQRLZipArchiver.m), then accepts the bundle only if

@@ -459,6 +459,58 @@ def mark_pairing_stale(
     return marked
 
 
+def mark_person_grouped_metrics_stale(db: Session, project_id: int, dataset_ids) -> int:
+    """After a record of one of these datasets was linked to a participant, or unlinked: the
+    metrics that group its dataset by a variable of the participant table, and their tests.
+
+    🔴 Such a metric reads each record's group from its participant (`metrics._groups_of_metric`,
+    row 62's session 3c), so a link moves its numbers though no cell did. `mark_metrics_stale`
+    cannot see that. Every door that writes `DatasetRow.participant_id` calls this, and so does
+    deleting a participant: the database clears the link and the record stays. Before this, a
+    chart went on showing 8 people where 7 were left.
+
+    Nothing else is marked: a metric of another dataset, or of one grouped by its own variable,
+    cannot have moved (#1149).
+    """
+    from .metrics import _apply_decompose_filter, _domain_member_column_ids
+    from .participant_dataset import MANAGED_KIND_PARTICIPANTS
+
+    moved = {int(d) for d in dataset_ids}
+    if not moved:
+        return 0
+    of_a_person = (
+        db.query(DatasetColumn.id)
+        .join(Dataset, DatasetColumn.dataset_id == Dataset.id)
+        .filter(
+            Dataset.project_id == project_id,
+            Dataset.managed_kind == MANAGED_KIND_PARTICIPANTS,
+        )
+    )
+    metrics = (
+        db.query(MetricDefinition)
+        .filter(
+            MetricDefinition.project_id == project_id,
+            or_(
+                MetricDefinition.grouping_column_id.in_(of_a_person),
+                MetricDefinition.grouping_column_id_2.in_(of_a_person),
+            ),
+        )
+        .all()
+    )
+    reads = {
+        m.id: _apply_decompose_filter(m, _domain_member_column_ids(db, m.input_source_id))
+        if m.input_source_type == "dataset_domain" else [m.input_source_id]
+        for m in metrics
+    }
+    column_ids = sorted({c for cols in reads.values() for c in cols})
+    dataset_of = dict(
+        db.query(DatasetColumn.id, DatasetColumn.dataset_id)
+        .filter(DatasetColumn.id.in_(column_ids)).all()
+    ) if column_ids else {}
+    return _mark_metric_ids_stale(
+        db, [mid for mid, cols in reads.items() if any(dataset_of.get(c) in moved for c in cols)])
+
+
 def mark_dataset_grouped_metrics_stale(
     db: Session, project_id: int, dataset_id: int,
 ) -> int:

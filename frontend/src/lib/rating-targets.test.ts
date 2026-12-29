@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { liveRatingCode, ratableCodes } from './rating-targets'
+import { liveRatingCode, ratableCodes, ratedPassageWords } from './rating-targets'
 import type { Code } from '@/lib/api'
 
 const scale = { min: 0, max: 10, step: 1, anchors: [] } as unknown as Code['magnitude_scale']
@@ -77,5 +77,20 @@ describe('liveRatingCode — an open strip shows the code as it is NOW (#1112)',
   it('falls back to the captured copy only while the list has no such code', () => {
     const captured = code({ id: 9 })
     expect(liveRatingCode(captured, mapOf(code({ id: 1 })))).toBe(captured)
+  })
+})
+
+describe('ratedPassageWords — what an open scale calls a passage that is not selected (#2221)', () => {
+  it('who and the words; the words alone; a clip with no label by its time; never empty quotation marks', () => {
+    expect(ratedPassageWords('Ana', 'Turn 1\n of   the talk')).toBe('Ana: “Turn 1 of the talk”')
+    expect(ratedPassageWords(null, 'A paragraph.')).toBe('“A paragraph.”')
+    expect(ratedPassageWords('0:00.0–0:04.0', '  ')).toBe('0:00.0–0:04.0')
+    expect(ratedPassageWords(null, null)).toBe('a segment with no words')
+  })
+
+  it('a long passage is cut: a reader hears it as the scale’s description', () => {
+    const said = ratedPassageWords('Ana', 'word '.repeat(200))
+    expect(said.length).toBeLessThan(95)
+    expect(said).toMatch(/…”$/)
   })
 })

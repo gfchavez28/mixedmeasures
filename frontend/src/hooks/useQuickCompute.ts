@@ -12,6 +12,12 @@ interface UseQuickComputeReturn {
   isComputing: boolean
   /** Error message from the last failed request, if any */
   error: string | null
+  /** #2036 — the latest answer's `participant_table_out_of_date`: the charts read a participant
+   *  table marked out of date. False before an answer, and after `clear`. */
+  participantTableOutOfDate: boolean
+  /** #2188 — the parameters `metrics` is the answer to, as JSON; null before an answer. `metrics` stays
+   *  the last answer until the next one lands, so whoever judges a setting by it asks this first. */
+  answeredFor: string | null
   /** Trigger a quick-compute with the given parameters */
   compute: (params: QuickComputeParams) => void
   /** Clear all metrics and reset state */
@@ -36,6 +42,8 @@ export function useQuickCompute(projectId: number): UseQuickComputeReturn {
   const [metrics, setMetrics] = useState<MetricDefinitionResponse[]>([])
   const [isComputing, setIsComputing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [participantTableOutOfDate, setParticipantTableOutOfDate] = useState(false)
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -53,8 +61,10 @@ export function useQuickCompute(projectId: number): UseQuickComputeReturn {
       abortRef.current = null
     }
     setMetrics([])
+    setAnsweredFor(null)
     setIsComputing(false)
     setError(null)
+    setParticipantTableOutOfDate(false)
   }, [])
 
   const compute = useCallback((params: QuickComputeParams) => {
@@ -112,6 +122,8 @@ export function useQuickCompute(projectId: number): UseQuickComputeReturn {
         // Only apply if this is still the latest request
         if (currentRequestId === requestIdRef.current) {
           setMetrics(response.metrics)
+          setAnsweredFor(JSON.stringify(params))
+          setParticipantTableOutOfDate(!!response.participant_table_out_of_date)
           setIsComputing(false)
           setError(null)
         }
@@ -138,5 +150,5 @@ export function useQuickCompute(projectId: number): UseQuickComputeReturn {
     }
   }, [])
 
-  return { metrics, isComputing, error, compute, clear }
+  return { metrics, isComputing, error, participantTableOutOfDate, answeredFor, compute, clear }
 }

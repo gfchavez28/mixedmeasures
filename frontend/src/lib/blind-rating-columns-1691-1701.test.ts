@@ -54,7 +54,7 @@ describe('withheldRatingColumnsNoticeAcross (#1701, D381)', () => {
   })
   it('contexts that disagree — texts from two datasets — are said without a number', () => {
     const said = withheldRatingColumnsNoticeAcross([2, 0, 2])
-    expect(said).toBe("Rating columns are hidden while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
+    expect(said).toBe("Columns worked out from coding are hidden while blind. They include your colleagues' work, so they would show their judgements.")
     expect(withheldRatingColumnsNoticeAcross([2, 3])).toBe(said)
   })
 })

@@ -32,7 +32,7 @@
  * beside it does. jsdom computes no layout, so no unit test can see it — measure
  * at 640×360 before putting anything else in either row.
  */
-import { ChevronDown, CornerDownRight, FileInput, FunctionSquare, Plus } from 'lucide-react'
+import { ChevronDown, CornerDownRight, FileInput, FunctionSquare, Plus, Tags } from 'lucide-react'
 import { MODE_DISABLED_CLASS, modeDisabledProps } from '@/lib/mode-disabled'
 import { Button } from '@/components/ui/button'
 import {
@@ -52,6 +52,8 @@ interface Props {
   onAddComputed: () => void
   /** Opens `PickRuleToDeriveDialog` — the third kind needs an existing rule. */
   onAddRecoded: () => void
+  /** Opens the code variables window — null on every dataset but the participant table. */
+  onCodeVariables: (() => void) | null
   /** Navigates to the append-from-file wizard. */
   onAppendRecords: () => void
   /** Adds ONE empty record to this dataset (queue row 47). A menu ITEM and not
@@ -72,7 +74,7 @@ interface Props {
 }
 
 export default function AddVariableMenu({
-  onAddVariable, onAddComputed, onAddRecoded, onAppendRecords, appendRefusal,
+  onAddVariable, onAddComputed, onAddRecoded, onCodeVariables, onAppendRecords, appendRefusal,
   onAddRecord, addRecordRefusal,
 }: Props) {
   return (
@@ -116,6 +118,15 @@ export default function AddVariableMenu({
             <CornerDownRight className="w-4 h-4 mr-2" aria-hidden="true" />
             Recoded variable...
           </DropdownMenuItem>
+          {/* ROADMAP row 62 (D407) — only on the participant table, whose records are the
+              people a code is applied to: on any other dataset it would add to a different
+              table from the one this menu belongs to. */}
+          {onCodeVariables && (
+            <DropdownMenuItem onSelect={onCodeVariables}>
+              <Tags className="w-4 h-4 mr-2" aria-hidden="true" />
+              Code variables...
+            </DropdownMenuItem>
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup aria-labelledby="add-menu-records">

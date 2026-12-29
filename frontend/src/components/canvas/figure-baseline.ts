@@ -46,6 +46,8 @@
  * correct here: a baseline is a working signal for the author, not something a
  * reader of the exported document should see.
  */
+import { statedChartN } from '@/lib/chart-data'
+import { isAdjusted, type ListBasis } from '@/lib/list-correction'
 
 /** Finer than any chart's display precision, coarse enough to kill float noise. */
 const PRECISION = 4
@@ -95,8 +97,9 @@ export interface FigureFingerprint {
    * `figurePredatesBaseline`.
    */
   epoch: number
-  /** For a projection with `epoch > 0`: what changed for embeds placed before it. */
-  epochNote?: string
+  /** What an update changed about this figure, and in which generation. An embed is told the
+   *  ones newer than itself (`figureDrift`) — so one with a baseline learns WHY it moved. */
+  updates: { epoch: number; note: string }[]
 }
 
 /**
@@ -105,22 +108,24 @@ export interface FigureFingerprint {
  * chart kind its first fingerprint, and give that projection the new value; until
  * then every embed of that kind placed earlier would adopt today's figures silently,
  * which is exactly how #1323's comparison would have changed its numbers under every
- * canvas with no word. ⚠️ A test pins that no projection's epoch exceeds this one.
+ * canvas with no word. 🔴 Raise it too when an update changes the numbers of a kind that
+ * already has one (#1607): an embed's baseline then says THAT its figures moved, and the
+ * new generation's note is the only thing that says the app moved them and not the data.
+ * ⚠️ A test pins that no projection's epoch exceeds this one.
  */
-export const CURRENT_FIGURE_EPOCH = 3
+export const CURRENT_FIGURE_EPOCH = 4
 
-interface Generation { epoch: number; note?: string }
-const FIRST_GENERATION: Generation = { epoch: 0 }
+interface Generation { epoch: number; note: string }
 
 /** `[key, ...numbers]` rows, sorted by key, hashed together. */
 function fingerprintOf(
-  rows: [string, ...number[]][], headline: string, generation: Generation = FIRST_GENERATION,
+  rows: [string, ...number[]][], headline: string, ...updates: Generation[]
 ): FigureFingerprint {
   const body = rows
     .map(([key, ...nums]) => `${key}:${nums.map(round).join(',')}`)
     .sort()
     .join('|')
-  return { hash: hash(body), headline, epoch: generation.epoch, epochNote: generation.note }
+  return { hash: hash(body), headline, epoch: Math.max(0, ...updates.map(u => u.epoch)), updates }
 }
 
 /**
@@ -131,7 +136,18 @@ function fingerprintOf(
  */
 const QUAL_COMPARISON_GENERATION: Generation = {
   epoch: 1,
-  note: 'An update changed how this comparison is counted: it now counts participants, not passages, and adjusts its p-values across the codes compared.',
+  note: 'An update changed how this comparison is counted: it now counts participants, not passages, and adjusts its p-values for the number of codes.',
+}
+
+/**
+ * #1607 D414 — the p-values are adjusted across every code that could be tested, where they
+ * were adjusted across the codes chosen for the chart. Attached only to a figure that shows
+ * fewer codes than were tested: with none chosen the numbers did not move, and the note would
+ * blame the update for a change in the data.
+ */
+const QUAL_COMPARISON_FAMILY_GENERATION: Generation = {
+  epoch: 4,
+  note: 'An update changed how its p-values are adjusted: across every code tested, not only the codes chosen for this chart.',
 }
 
 /**
@@ -155,12 +171,22 @@ const SATURATION_GENERATION: Generation = {
   note: 'An update changed which sources this saturation curve counts: now only the ones selected. Before, it also counted every source of a kind with nothing selected — every document and clip beside the interviews chosen, for example.',
 }
 
+/**
+ * #1859 D413 — a comparison's stars read a p adjusted for how many variables were tested,
+ * and that p is drawn beside the variable's own. Attached only to a figure the list moved:
+ * one variable is not a list, and a chart saved with no correction draws what it drew.
+ */
+const COMPARISON_LIST_GENERATION: Generation = {
+  epoch: 4,
+  note: 'An update changed what its stars read: a p-value adjusted for the number of variables tested, now shown beside each variable’s own, which has not changed.',
+}
+
 interface GroupStatLike { group: string; n: number; mean?: number | null; sd?: number | null }
 interface ComparisonRowLike {
   label: string
   full_label?: string
   group_stats: GroupStatLike[]
-  test?: { test_type: string; statistic: number; p: number } | null
+  test?: { test_type: string; statistic: number; p: number; p_adjusted: number } | null
 }
 
 /**
@@ -169,21 +195,27 @@ interface ComparisonRowLike {
  * Mirrors what `GroupComparisonTable` prints — the SD and the effect size ride
  * along because they are on screen too, and a change in either is a change the
  * prose may be wrong about.
+ *
+ * #1859: so does the adjusted p, where the list was corrected — its own key, so a figure
+ * with nothing to adjust hashes as it did before and keeps quiet.
  */
 export function fingerprintComparison(
-  data: { groups: string[]; rows: ComparisonRowLike[] },
+  data: { groups: string[]; rows: ComparisonRowLike[] } & ListBasis,
 ): FigureFingerprint {
+  const adjusted = isAdjusted(data)
   const rows: [string, ...number[]][] = []
   for (const row of data.rows) {
     for (const g of row.group_stats) {
       rows.push([`${row.label}/${g.group}`, g.n, g.mean ?? 0, g.sd ?? 0])
     }
     if (row.test) rows.push([`${row.label}/test`, row.test.statistic, row.test.p])
+    if (row.test && adjusted) rows.push([`${row.label}/adjusted`, row.test.p_adjusted])
   }
   const first = data.rows[0]?.test
   return fingerprintOf(
     rows,
     first ? `${first.test_type === 'one_way_anova' ? 'F' : 'statistic'} = ${display(first.statistic)}` : '',
+    ...(adjusted ? [COMPARISON_LIST_GENERATION] : []),
   )
 }
 
@@ -224,8 +256,10 @@ export function fingerprintMetrics(metrics: MetricLike[]): FigureFingerprint {
       rows.push([`${m.id}/${r.group_value ?? ''}`, ...nums])
     }
   }
-  const firstN = metrics[0]?.results[0]?.valid_n
-  return fingerprintOf(rows, firstN != null ? `n = ${firstN}` : '')
+  // #1441: the first variable's n as the figure draws it, its groups together — never `results[0]`,
+  // which on a grouped payload is whoever is in no group.
+  const n = metrics.length > 0 ? statedChartN(metrics.slice(0, 1)).chartN : 0
+  return fingerprintOf(rows, metrics[0]?.results.length ? `n = ${n}` : '')
 }
 
 /**
@@ -303,7 +337,7 @@ export function fingerprintQualComparison(
         can_reach_significance?: boolean | null
       } | null
     }[]
-    basis?: { unit: string; correction: string; family_size: number } | null
+    basis?: { unit: string; correction: string; family_size: number; family_shown: number } | null
   },
 ): FigureFingerprint {
   const rows: [string, ...number[]][] = []
@@ -311,8 +345,11 @@ export function fingerprintQualComparison(
     const n = data.group_totals?.[g]?.n
     if (n != null) rows.push([`n/${g}`, n])
   }
+  const tested = data.basis?.family_size ?? 0
+  const shown = data.basis?.family_shown ?? 0
   if (data.basis) {
-    rows.push([`basis/${data.basis.unit}/${data.basis.correction}`, data.basis.family_size])
+    // As the note prints it: with no tested row on the chart, the family is not mentioned.
+    rows.push([`basis/${data.basis.unit}/${data.basis.correction}`, shown > 0 ? tested : 0])
   }
   let starred = 0
   for (const c of data.codes) {
@@ -332,10 +369,14 @@ export function fingerprintQualComparison(
       if (t.significant) starred += 1
     }
   }
-  // The headline is what the table makes of it: how many codes carry a star, of
-  // how many tested. No test (passages, or under two groups) has no headline.
-  const tested = data.basis?.family_size ?? 0
-  return fingerprintOf(rows, tested > 0 ? `${starred} of ${tested} codes starred` : '', QUAL_COMPARISON_GENERATION)
+  // The headline is what the table makes of it: how many codes carry a star, of how many
+  // tested codes it SHOWS (#1607 — the stars are counted among those, so "0 of 30" over a
+  // three-row chart would be a claim about 27 codes nobody can see). No test, no headline.
+  return fingerprintOf(
+    rows, shown > 0 ? `${starred} of ${shown} codes starred` : '',
+    QUAL_COMPARISON_GENERATION,
+    ...(shown > 0 && shown < tested ? [QUAL_COMPARISON_FAMILY_GENERATION] : []),
+  )
 }
 
 /**
@@ -405,7 +446,7 @@ export function fingerprintSaturation(
  */
 export function fingerprintJointDisplayRow(cells: Record<string, string>): FigureFingerprint {
   const body = Object.keys(cells).sort().map(k => `${k}=${cells[k]}`).join('|')
-  return { hash: hash(body), headline: '', epoch: FIRST_GENERATION.epoch }
+  return { hash: hash(body), headline: '', epoch: 0, updates: [] }
 }
 
 /**
@@ -435,13 +476,21 @@ export function figurePredatesBaseline(
  * have changed and `note` says how. A matching baseline says nothing —
  * silence is the signal that everything is fine, and a green tick on every
  * embed would be the noise this feature must not become.
+ *
+ * #1607: a DIFFERING baseline carries a `note` too, when an update newer than the embed
+ * changed this kind of figure: the updates it has not been told about, in order. *Mark as
+ * reviewed* stamps the current generation, so a later change in the data carries none.
  */
 export function figureDrift(
   stored: { hash?: string | null; headline?: string | null; stampedAt?: string | null; epoch?: number | null },
   current: FigureFingerprint | null,
 ): { changed: boolean; was: string; now: string; stampedAt: string | null; note: string } | null {
+  const note = (current?.updates ?? [])
+    .filter(u => u.epoch > (stored.epoch ?? 0))
+    .map(u => u.note)
+    .join(' ')
   if (figurePredatesBaseline(stored, current)) {
-    return { changed: true, was: '', now: current!.headline, stampedAt: null, note: current!.epochNote ?? '' }
+    return { changed: true, was: '', now: current!.headline, stampedAt: null, note }
   }
   if (!stored.hash || !current) return null
   if (stored.hash === current.hash) return null
@@ -450,6 +499,6 @@ export function figureDrift(
     was: stored.headline ?? '',
     now: current.headline,
     stampedAt: stored.stampedAt ?? null,
-    note: '',
+    note,
   }
 }

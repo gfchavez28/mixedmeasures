@@ -25,6 +25,10 @@ vi.mock('@/components/qualitative-analysis/QualComparisonTable', () => ({ defaul
 vi.mock('@/components/qualitative-analysis/QualComparisonBar', () => ({ default: () => null }))
 
 import { RelationshipsContent, type RelationshipsContentProps } from './RelationshipsPanel'
+import { groupingVariables } from '@/test-support/grouping-variables'
+import { resetTriedCacheForTests, triedStorageKey } from '@/lib/groupings-tried'
+// #1607 session E: the page keeps the groupings this visit tried per signed-in person (`useGroupingsTried`).
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 1 } }) }))
 
 afterEach(() => { cleanup(); csv.mockReset() })
 
@@ -33,7 +37,7 @@ const DATA = { groups: ['A', 'B'], group_totals: {}, codes: [] } as unknown as D
 
 function exportWith(qaOver: Record<string, unknown>, ratingsFollowCoderIds = false) {
   const qa = {
-    relView: 'comparisons', groupBy: 'role', comparisonChartMode: 'table',
+    relView: 'comparisons', grouping: { kind: 'attribute', subtype: 'role' }, comparisonChartMode: 'table',
     selectedCodeIds: new Set(), selectedConversationIds: new Set(), selectedTextColumnIds: new Set(),
     selectedDocumentIds: new Set(), selectedObservationIds: new Set(),
     excludeFacilitator: true, participantIds: [], formatting: {},
@@ -43,6 +47,7 @@ function exportWith(qaOver: Record<string, unknown>, ratingsFollowCoderIds = fal
     <MemoryRouter>
       <RelationshipsContent
         pid={1} qa={qa} codes={[]} filterParams={{}} cooccurrenceParams={{}} demoFilters={[FILTER]} participantFilterLabel={undefined}
+        attributesStatus="ready" groupingVariables={groupingVariables()}
         ratingsFollowCoderIds={ratingsFollowCoderIds} cooccurrenceN={null} comparisonData={DATA} comparisonLoading={false}
         comparisonN={null} onCooccurrenceDataLoad={vi.fn()}
       />
@@ -77,5 +82,30 @@ describe('the comparison CSV sends what the screen counted', () => {
   // worked out from participant scores while blind — a lead's coder FILTER alone must not.
   it('#1615: while blind the CSV sends ratings_follow_coder_ids, as the page’s copy does', () => {
     expect(exportWith({}, true).ratings_follow_coder_ids).toBe('true')
+  })
+
+  it('#1357 LIVE-07: grouped by a column, the file names the column and no subtype', () => {
+    const params = exportWith({ grouping: { kind: 'column', columnId: 91 } })
+    expect(params.group_by_column_id).toBe('91')
+    expect('group_by_subtype' in params).toBe(false)
+    cleanup()
+    csv.mockReset()
+    expect(exportWith({}).group_by_subtype).toBe('role')   // control: an attribute as before
+  })
+
+  it('#1607 E-2: the file is sent the visit, the grouping on screen marked; no visit, no parameter', () => {
+    resetTriedCacheForTests()
+    sessionStorage.setItem(triedStorageKey(1, 1, 'qualitative-comparison'), JSON.stringify({
+      groupings: [{ token: 'a:role', name: 'Role' }, { token: 'c:17', name: 'School' }], variables: [] }))
+    try {
+      expect(JSON.parse(exportWith({}).groupings_tried)).toEqual(
+        { groupings: ['Role', 'School'], current: 'Role', variables: null })
+    } finally {
+      cleanup()
+      csv.mockReset()
+      sessionStorage.clear()
+      resetTriedCacheForTests()
+    }
+    expect('groupings_tried' in exportWith({})).toBe(false)
   })
 })

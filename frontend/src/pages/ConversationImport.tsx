@@ -54,6 +54,7 @@ import {
   getSpeakerInitials,
   getInitialsBadgeColors,
   extractSpeakerMappings,
+  subtitleNames,
   isOrphanedParticipant,
   syncAutoNames,
   UNREADABLE_FILE_PREFIX,
@@ -61,7 +62,9 @@ import {
   namingTheFile,
   fileCheckRefusal,
 } from '@/lib/conversation-import-utils'
+import { SubtitleReadNotice } from '@/components/SubtitleReadNotice'
 import { TranscriptOverlongNotice } from '@/components/TranscriptOverlongNotice'
+import { WindowsTextNotice } from '@/components/WindowsTextNotice'
 
 type Step = 'upload' | 'columns' | 'speakers' | 'importing' | 'results'
 
@@ -332,6 +335,14 @@ export default function ConversationImport() {
     () => files.map((f, i) => ({ name: f.name, report: filePreviews[i]?.overlong_records })),
     [files, filePreviews],
   )
+  // #1233: the words to check in each file read as Windows text. On both steps, as above: on
+  // Columns only the first file has been read.
+  const windowsTextNotice = (
+    <WindowsTextNotice
+      files={files.map((f, i) => ({ name: f.name, words: filePreviews[i]?.words_to_check }))}
+      resaveAs={filePreviews.some(p => p?.subtitle && p.words_to_check?.length) ? 'UTF-8 text' : 'CSV UTF-8'}
+    />
+  )
 
   // Pending facilitator change for shared-speaker dialog
   const [pendingFacChange, setPendingFacChange] = useState<{
@@ -343,8 +354,19 @@ export default function ConversationImport() {
 
   // --- File handling ---
 
+  /**
+   * A file is read ONCE (#2222). A step back and on again read it anew, and the new reading had none
+   * of what was done to the first: the names ticked in a subtitle file, the columns chosen by hand.
+   * Kept by the File itself, so removing another file moves nothing. A refused file is not kept: it
+   * is read again.
+   */
+  const readings = useRef(new WeakMap<File, PreviewData>())
   const previewFile = useCallback(async (file: File): Promise<PreviewData> => {
-    return conversationsApi.preview(id, file)
+    const kept = readings.current.get(file)
+    if (kept) return kept
+    const reading = await conversationsApi.preview(id, file)
+    readings.current.set(file, reading)
+    return reading
   }, [id])
 
   const handleFilesSelected = useCallback(async (selectedFiles: File[]) => {
@@ -412,17 +434,12 @@ export default function ConversationImport() {
       setIsLoading(true)
       previewFile(newFiles[0])
         .then(result => {
+          // Its speakers are listed by Continue, which keeps the names typed for it (#2222).
           setFirstPreview(result)
           setColumnMapping(result.detected_columns)
-          const speakerCol = result.detected_columns.speaker
           setFilePreviews(prev => {
             const copy = [...prev]
             copy[0] = result
-            return copy
-          })
-          setFileSpeakerMappings(prev => {
-            const copy = [...prev]
-            copy[0] = extractSpeakerMappings(result, speakerCol)
             return copy
           })
         })
@@ -503,36 +520,26 @@ export default function ConversationImport() {
       })
     }
     newMapping[type] = colName
+    // The speakers are listed by Continue, for every file at once: another column tried here and put
+    // back must not cost the first file its typed names (#2222).
     setColumnMapping(newMapping)
-
-    // If speaker column changed on first file, update its speaker mappings
-    if (type === 'speaker' && firstPreview) {
-      if (colName) {
-        setFileSpeakerMappings(prev => {
-          const copy = [...prev]
-          copy[0] = extractSpeakerMappings(firstPreview, colName)
-          return copy
-        })
-      } else {
-        setFileSpeakerMappings(prev => {
-          const copy = [...prev]
-          copy[0] = []
-          return copy
-        })
-      }
-    }
-  }, [columnMapping, firstPreview])
+  }, [columnMapping])
 
   // Preview remaining files and check column compatibility
   const handleColumnsNext = useCallback(async () => {
     // #1127 — Continue stays focusable while it checks (`aria-disabled`), so this
     // guard is the refusal (#754: `aria-disabled` changes what a button says, not
     // what it does).
-    if (isLoading) return
+    if (isLoading || !firstPreview) return
+    // #2222 — the ONE place a file's speakers are listed, and it is passed the list so far, so
+    // however often a researcher comes back here, the IDs they typed over the names stay.
+    const speakersOf = (preview: PreviewData, fileIdx: number) =>
+      extractSpeakerMappings(preview, columnMapping.speaker, fileSpeakerMappings[fileIdx] ?? [])
     if (files.length <= 1) {
       // #1259: no `setError('')` here, deliberately — the refusal that used to ride
       // into Speakers is recomposed (to nothing) by the Remove that left one file,
       // and a clear here survived mutation-testing: there is nothing left for it to do.
+      setFileSpeakerMappings([speakersOf(firstPreview, 0)])
       setStep('speakers')
       return
     }
@@ -547,6 +554,7 @@ export default function ConversationImport() {
     const CONCURRENCY = 5
     const newPreviews = [...filePreviews]
     const newMappings = [...fileSpeakerMappings]
+    newMappings[0] = speakersOf(firstPreview, 0)
     // #1127: a file the reader REFUSED carries its sentence as a blocking warning
     // (`UNREADABLE_FILE_PREFIX`), named in the refusal below. Before, a refused file
     // 2..N only carried an "Error:" warning, the wizard went on to Speakers and the
@@ -576,8 +584,7 @@ export default function ConversationImport() {
             newWarnings[fileIdx] = `Missing required columns: ${missingRequired.join(', ')}`
           } else {
             newWarnings[fileIdx] = null
-            // Extract speakers
-            newMappings[fileIdx] = extractSpeakerMappings(preview, speakerCol)
+            newMappings[fileIdx] = speakersOf(preview, fileIdx)
           }
 
           // Check optional columns
@@ -610,14 +617,51 @@ export default function ConversationImport() {
     }
 
     setStep('speakers')
-  }, [files, filePreviews, fileSpeakerMappings, columnWarnings, columnMapping, previewFile, isLoading])
+  }, [files, firstPreview, filePreviews, fileSpeakerMappings, columnWarnings, columnMapping, previewFile, isLoading])
+
+  // #1234 — a name ticked or unticked in a subtitle file: read it again, since the names decide
+  // where its turns divide. Import and Back wait for it, so neither acts on the old reading.
+  const [isRereading, setIsRereading] = useState(false)
+  const handlePossibleName = useCallback(async (index: number, name: string, used: boolean) => {
+    const report = filePreviews[index]?.subtitle
+    if (!report) return  // a press while one is being read is refused by the notice (`busy`)
+    const names = report.possible_names.filter(p => (p.name === name ? used : p.used)).map(p => p.name)
+    setIsRereading(true)
+    setError('')
+    try {
+      const preview = await conversationsApi.preview(id, files[index], names)
+      readings.current.set(files[index], preview)
+      setFilePreviews(prev => prev.map((p, i) => (i === index ? preview : p)))
+      if (index === 0) setFirstPreview(preview)
+      setFileSpeakerMappings(prev => prev.map((m, i) => (
+        i === index ? extractSpeakerMappings(preview, columnMapping.speaker, m) : m)))
+    } catch (err: unknown) {
+      setError(namingTheFile(
+        files[index].name, err instanceof Error ? err.message : 'It could not be read again.', files.length > 1))
+    } finally {
+      setIsRereading(false)
+    }
+  }, [filePreviews, files, id, columnMapping.speaker])
+
+  const renderSubtitleNotice = (index: number) => {
+    const preview = filePreviews[index]
+    return preview?.subtitle && (
+      <SubtitleReadNotice
+        report={preview.subtitle}
+        turns={preview.total_rows}
+        speaker={preview.unique_speakers[0] ?? ''}
+        busy={isRereading || isLoading}
+        onToggle={(name, used) => void handlePossibleName(index, name, used)}
+      />
+    )
+  }
 
   // --- Speaker step continue ---
 
   const handleSpeakersContinue = useCallback(() => {
     // #1127 — Import stays focusable while it works (`aria-disabled`): this is the
     // refusal of a second press.
-    if (isLoading) return
+    if (isLoading || isRereading) return
     const finalMappings = [...fileSpeakerMappings]
     // #410: the visible name field wins — auto-naming happens live on the
     // Speakers step (effect above), never as a post-submission override.
@@ -630,7 +674,7 @@ export default function ConversationImport() {
       setStep('importing')
       handleBatchImport(newNames, finalMappings)
     }
-  }, [fileSpeakerMappings, files, fileConversationNames, isLoading]) // eslint-disable-line react-hooks/exhaustive-deps -- handleBatchImport/handleSingleImport defined below; adding would cause TDZ error
+  }, [fileSpeakerMappings, files, filePreviews, fileConversationNames, isLoading, isRereading]) // eslint-disable-line react-hooks/exhaustive-deps -- handleBatchImport/handleSingleImport defined below; adding would cause TDZ error
 
   // --- Import ---
 
@@ -642,6 +686,7 @@ export default function ConversationImport() {
         name,
         column_mapping: columnMapping,
         speaker_mappings: speakers,
+        subtitle_names: subtitleNames(filePreviews[0]),
       })
       const { conversation, warnings } = result
       queryClient.invalidateQueries({ queryKey: ['project', id] })
@@ -739,7 +784,7 @@ export default function ConversationImport() {
       setError(errorMessage)
       setIsLoading(false)
     }
-  }, [files, id, columnMapping, queryClient, navigate, mediaFile])
+  }, [files, filePreviews, id, columnMapping, queryClient, navigate, mediaFile])
 
   // Retry a failed recording attach against the already-created conversation.
   const handleRetryAttach = useCallback(async () => {
@@ -814,6 +859,7 @@ export default function ConversationImport() {
           name: names[i],
           column_mapping: columnMapping,
           speaker_mappings: speakerSets[i],
+          subtitle_names: subtitleNames(filePreviews[i]),
         })
         const { conversation, warnings } = result
         results.push({
@@ -843,7 +889,7 @@ export default function ConversationImport() {
     void invalidateAfterParticipantLinkChange(queryClient, id)
 
     setStep('results')
-  }, [files, id, columnMapping, queryClient])
+  }, [files, filePreviews, id, columnMapping, queryClient])
 
   // --- Facilitator propagation handlers ---
 
@@ -1425,17 +1471,14 @@ export default function ConversationImport() {
                         setError('')
                         try {
                           const result = await previewFile(files[0])
-                          setFirstPreview(result)
-                          setColumnMapping(result.detected_columns)
-                          const speakerCol = result.detected_columns.speaker
+                          // #2222: the same reading as before keeps the columns chosen for it.
+                          if (result !== firstPreview) {
+                            setFirstPreview(result)
+                            setColumnMapping(result.detected_columns)
+                          }
                           setFilePreviews(prev => {
                             const copy = [...prev]
                             copy[0] = result
-                            return copy
-                          })
-                          setFileSpeakerMappings(prev => {
-                            const copy = [...prev]
-                            copy[0] = extractSpeakerMappings(result, speakerCol)
                             return copy
                           })
                           setStep('columns')
@@ -1641,7 +1684,8 @@ export default function ConversationImport() {
               </div>
 
               {/* #1127: rows an unquoted comma split — said before the import, by line. */}
-              <div className="mt-4">
+              <div className="mt-4 space-y-4">
+                {windowsTextNotice}
                 <TranscriptOverlongNotice files={overlongByFile} />
               </div>
 
@@ -1704,8 +1748,10 @@ export default function ConversationImport() {
             <CardHeader>
               <CardTitle>Map Speakers</CardTitle>
               <CardDescription>
-                Identify/anonymize speakers and, if applicable, mark who is the
-                facilitator (optional — excluded from analysis by default).
+                {/* #2052: the promise is the project's, so it is said as that — and its limit. */}
+                Type an ID over a name to replace it in the project; names spoken in the
+                text stay. You can also mark the facilitator (excluded from analysis by
+                default).
                 {isMultiFile
                   ? ` Configure speakers for each of the ${files.length} files.`
                   : ' At least one participant (non-facilitator) is required.'}
@@ -1718,6 +1764,7 @@ export default function ConversationImport() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {windowsTextNotice}
               {/* #1127: by now every file is previewed, so every file's rows are known. */}
               <TranscriptOverlongNotice files={overlongByFile} />
               {/* Shared speakers info banner (multi-file only) */}
@@ -1778,6 +1825,8 @@ export default function ConversationImport() {
                     )}
                   </div>
 
+                  {renderSubtitleNotice(0)}
+
                   {fileSpeakerMappings[0]?.length === 0 ? (
                     <div className="p-4 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 rounded-lg flex items-center gap-2">
                       <CircleAlert className="w-5 h-5" />
@@ -1828,6 +1877,8 @@ export default function ConversationImport() {
                           <FileText className="w-4 h-4 text-mm-text-faint flex-shrink-0" />
                           <span className="flex-1 text-sm font-medium truncate">{f.name}</span>
                           <span className="text-xs text-mm-text-muted">
+                            {/* #1234: a closed panel says it holds a question. */}
+                            {(filePreviews[i]?.subtitle?.possible_names.length ?? 0) > 0 && 'names to check · '}
                             {(fileSpeakerMappings[i] || []).length} speakers
                           </span>
                           {hasWarning ? (
@@ -1884,6 +1935,8 @@ export default function ConversationImport() {
                               )}
                             </div>
 
+                            {renderSubtitleNotice(i)}
+
                             {/* Speaker list */}
                             {(fileSpeakerMappings[i] || []).length === 0 ? (
                               <div className="p-3 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 rounded text-sm flex items-center gap-2">
@@ -1937,13 +1990,13 @@ export default function ConversationImport() {
               )}
 
               <div className="flex justify-end gap-2 pt-4">
-                <Button variant="outline" onClick={() => setStep('columns')}>
+                <Button variant="outline" onClick={() => { if (!isRereading) setStep('columns') }}>
                   Back
                 </Button>
                 <Button
                   onClick={handleSpeakersContinue}
                   disabled={!speakersStepValid}
-                  aria-disabled={isLoading || undefined}
+                  aria-disabled={isLoading || isRereading || undefined}
                   aria-busy={isLoading || undefined}
                   className="aria-busy:cursor-wait aria-busy:opacity-50"
                 >

@@ -33,6 +33,9 @@ const TAG_DOT_COLORS: Record<string, string> = {
 const PRESET_TAGS = ['confirms', 'contradicts', 'expands', 'complements'] as const
 
 interface MaterialsTagInlineProps {
+  /** What is being tagged, as its own box is named (*"Chart: Score gain"*): a canvas has one of these
+   *  buttons to an embed, and each said only *Add tag* (#2271 b). Never the tag itself (#770). */
+  embedName: string
   tag: string | null
   tagNote: string | null
   onTagChange: (tag: string | null) => void
@@ -53,6 +56,7 @@ interface MaterialsTagInlineProps {
 }
 
 export default function MaterialsTagInline({
+  embedName,
   tag,
   tagNote,
   onTagChange,
@@ -142,7 +146,7 @@ export default function MaterialsTagInline({
             : 'opacity-0 group-hover/material:opacity-100 focus:opacity-100 print:opacity-100'
         }`}
         title={tag ?? 'Add tag'}
-        aria-label={tag ? `Tag: ${tag}. Click to change` : 'Add tag'}
+        aria-label={tag ? `Tag: ${tag}. Click to change, ${embedName}` : `Add tag, ${embedName}`}
       >
         {tag ?? 'Tag'}
       </button>

@@ -27,7 +27,7 @@ The rules each part follows, so the case view and the row's cells cannot disagre
   so "used" here is the cell's numerator and "has material" its denominator (D168.1). A
   person with no material in the strand's sources has no answer to "used it?" (None),
   never "no" (#1421's four doors); ``coded`` says whether any of their material carries
-  a coding in scope (#1626 D243 — "did not use" is true only once it is coded).
+  a coding in scope (#1626 D243 — "not applied" is true only once it is coded).
 - **A variable fact** is the person's value from their ONE row of the column's dataset,
   missing through the column's rules (`missing_values`), a category named by
   `answer_label_resolver` (#1332), numbers only for `SCALE_SCORE_ELIGIBLE_TYPES` (the

@@ -29,11 +29,18 @@ export type WhoIsYou = { kind: 'person'; originalId: number } | { kind: 'none' }
 
 /**
  * 🔴 D2 (#1321 / #1352) — the file's people the question lists: PEOPLE (not a machine; the
- * server already leaves "Unattributed" and the consensus layer out of the preview) who
- * CODED something in the file, and whom this install does not already know by IDENTITY
- * (`local_match.basis === 'identity'` — the same coder, who needs no answer). A coder whose
- * only link to someone here is a shared NAME is listed: a name never answers it (every
- * install's first coder is "Researcher"). In file order.
+ * server already leaves "Unattributed" and the consensus layer out of the preview) whom this
+ * install does not already know by IDENTITY (`local_match.basis === 'identity'` — the same
+ * coder, who needs no answer). A coder whose only link to someone here is a shared NAME is
+ * listed: a name never answers it (every install's first coder is "Researcher"). In file
+ * order.
+ *
+ * 🔴 **Everyone the file names, whether or not they coded (#2017).** A file also names a
+ * person who only marked sources fully coded, wrote a joint display's meta-inference or was
+ * a chart's coder, and a coding copy makes each one who is not you a person of their own. A
+ * lead who codes nothing, moving their project to another computer, could not choose
+ * themselves: they arrived as a second person, which also turns blind mode on. Each row says
+ * what the person brings (`fileCoderWork`).
  */
 export function codingCopyCandidates(
   fileCoders: MergeCoderPreview[] | null | undefined,
@@ -41,7 +48,6 @@ export function codingCopyCandidates(
   if (!fileCoders) return []
   return fileCoders.filter(c =>
     c.coder_type === PERSON_CODER_TYPE
-    && c.file_app_count > 0
     && c.local_match?.basis !== 'identity',
   )
 }

@@ -97,7 +97,7 @@ from ..services.staleness import (
     mark_regrouped_metrics_stale,
 )
 from ..services.column_retype import plan_rederived_cells, write_rederived_cells  # #1079 (b)
-from ..services.participant_scores import withheld_rating_column_ids  # #1615
+from ..services.participant_scores import mark_stale_if_question, withheld_rating_column_ids
 from .helpers import _get_project_or_404, parse_int_list
 
 logger = logging.getLogger(__name__)
@@ -1591,6 +1591,8 @@ def bulk_type_update(
             .first()
         )
         if col:
+            if col.column_type != new_type:
+                mark_stale_if_question(db, project_id, col.column_type, new_type)
             col.column_type = new_type
             if new_type != ColumnType.DEMOGRAPHIC:
                 col.demographic_subtype = None

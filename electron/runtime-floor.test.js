@@ -61,15 +61,31 @@ const path = require('node:path')
 // `taskkill`), a new way of generating LICENSES.chromium.html (the file check-notices.js
 // reads) and four Chromium-patch removals touching the sandboxed renderer — no security fix
 // (its three cherry-pick patch files changed only by offsets).
+// The release after 1.9.0 takes 44.13.3 (2026-12-28, that day's /security-audit's B2), the line's
+// newest, past the 7-day window with no override. A judgment, not a named floor: no Electron
+// advisory names 44.12.1 and no Chrome post reports an exploit. What it adds:
+//   - two media-reader fixes in ffmpeg's mov.c (#56361: heap-buffer-overflow, in its own words).
+//     This app plays MP4, MOV and M4A files other people send, so this is the reachable part;
+//   - #56261 and #56356, the backports of Chrome's 12-08 and 12-15 security updates, and Node
+//     24.24.0 (its 13 CVEs reach no Node API this shell calls).
+//   - 44.13.1 to 44.13.3 have EMPTY release notes: read the commits between the tags, not the notes.
+//   - Squirrel.Mac did not move (DEPS pin fffea30e, patches/squirrel.mac identical).
+// Known to be missing: most of Chrome's 12-17 update (2 of its 16 bug ids are cited in patches/).
 //
 // A MAJOR move fails here until FLOOR moves with it, deliberately. A patched version is
 // per LINE (qmv3 is fixed in 42.10.0, 43.5.0 and 44.0.0-beta.6; jr5w in 42.11.16, 43.8.1,
-// 44.9.1 and 45.0.0-beta.6), so a bare "44.12.1 or higher" would wave through the next
+// 44.9.1 and 45.0.0-beta.6), so a bare "44.13.3 or higher" would wave through the next
 // line's early releases, which can lack a fix that was backported here.
 // Whoever changes the major reads that line's advisories and sets FLOOR to the version
 // they took. ⚠️ The move after 44 also needs #1121 first: Electron 46 removes the
 // synchronous safeStorage calls key-manager.js uses.
-const FLOOR = '44.12.1'
+const FLOOR = '44.13.3'
+
+// The shipped updater's YAML reader has a floor of the same kind. GHSA-2xrw-5p2q-h55j (high,
+// js-yaml's own repository, 2026-12-06: aliases in list-shaped keys use unbounded memory) is
+// fixed in 4.3.3 and returned 404 from GitHub's global database on 2026-12-28, so the
+// production audit passed 4.3.2. electron-updater declares ^4.1.0, which admits both.
+const JS_YAML_FLOOR = '4.3.3'
 
 const ELECTRON_DIR = __dirname
 const pkg = JSON.parse(fs.readFileSync(path.join(ELECTRON_DIR, 'package.json'), 'utf8'))
@@ -110,6 +126,23 @@ test('the locked electron is a stable release on FLOOR\'s line, at or above it',
     `electron ${entry.version} is below FLOOR ${FLOOR} — the runtime has gone back below security ` +
     `fixes no audit gate can see (#1093).`,
   )
+})
+
+test('every shipped js-yaml is at or above its floor', () => {
+  // Every copy in the production tree, not only the hoisted one: a parent that pins its own
+  // would nest a second. `dev` marks the packages electron-builder leaves out.
+  const shipped = Object.entries(lock.packages)
+    .filter(([where, entry]) => where.endsWith('node_modules/js-yaml') && !entry.dev)
+  assert.ok(shipped.length > 0, 'no shipped js-yaml found; if electron-updater dropped it, drop this floor')
+  const least = parse(JS_YAML_FLOOR)
+  for (const [where, entry] of shipped) {
+    const locked = parse(entry.version)
+    assert.ok(locked && locked.pre === '', `${where} ${entry.version} is not a stable release`)
+    assert.ok(
+      compareCore(locked.core, least.core) >= 0,
+      `${where} is ${entry.version}, below ${JS_YAML_FLOOR} (GHSA-2xrw-5p2q-h55j)`,
+    )
+  }
 })
 
 test('the declared range cannot resolve below FLOOR', () => {

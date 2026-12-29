@@ -59,7 +59,7 @@ live participant goes. Idempotent, bounded by participant count, and immune to a
 new participant-creating path.
 
 ⚠️ **Reaping is not optional.** `DatasetRow.participant_id` is `SET NULL`, and
-`withdrawal_redaction.py:299` deletes the participant outright — so without the
+`withdrawal_redaction.apply_withdrawal` deletes the participant outright — so without the
 reap a withdrawal leaves an orphan row that the refusals above make undeletable.
 """
 from __future__ import annotations
@@ -74,6 +74,8 @@ from sqlalchemy.orm import Session
 from ..models.dataset import ColumnType, Dataset, DatasetColumn, DatasetRow, DatasetValue
 from ..models.participant import Participant
 from .dataset_rows import materialise_manual_cells
+from .managed_spec import CODE_SPEC_KINDS, parse_managed_spec
+from .staleness import mark_metrics_stale
 
 #: The only managed kind today. A second would be a new value here plus its own
 #: builder — never a boolean, which could not tell two spines apart.
@@ -219,7 +221,7 @@ def managed_kind_refusal(managed_kind: str | None, action: str) -> str | None:
 # 🔴 THE PREDICATE IS `source == "managed"` AND NOTHING WIDER. The obvious
 # `!= "manual"` would also refuse `imported`, and retyping an imported column is
 # a shipped feature (the import wizard's per-column override and the Variables
-# view's type control both depend on it). `test_managed_columns.py` pins that
+# view's type control both depend on it). `test_participant_dataset.py` pins that
 # an imported column can still be retyped, so the wider predicate fails loudly.
 
 ACTION_CHANGE_TYPE = "change_type"
@@ -261,6 +263,29 @@ _COLUMN_REFUSALS: dict[str, str] = {
         "This variable is maintained by the tool, so a rule applied to it "
         "would be overwritten by the next refresh. Derive a new variable from "
         "it instead — the derived one is yours to recode."
+    ),
+}
+
+# Row 62 — a CODE column's own sentences (*Applied / Not applied*, *Fully coded*), where a
+# score's would be false: it holds no computed score, it does carry labels, and its empty
+# cell means something else. Told apart by its `managed_spec` kind. Keys as above.
+_CODE_REFUSALS: dict[str, str] = {
+    **_COLUMN_REFUSALS,
+    ACTION_VALUE_LABELS: (
+        "This variable is maintained by the tool, and its two answers are part "
+        "of what it says, so they cannot be relabelled. Add a computed variable "
+        "that uses it if you need other words."
+    ),
+    ACTION_MISSING_VALUES: (
+        "This variable is maintained by the tool. An empty cell already means "
+        "that the person’s material is not fully coded, or that they have none, "
+        "so it takes no missing values of its own."
+    ),
+    # #2019: a derived variable needs a saved rule, and making that rule is what is refused.
+    ACTION_RECODE: (
+        "This variable is maintained by the tool, so a rule applied to it "
+        "would be overwritten by the next refresh. Add a computed variable that "
+        "uses it if you need its answers grouped another way."
     ),
 }
 
@@ -319,6 +344,9 @@ def managed_column_refusal(column: DatasetColumn | None, action: str) -> str | N
         return None
     if column.column_type == ColumnType.IDENTIFIER:
         return _IDENTIFIER_REFUSALS[action]
+    spec = parse_managed_spec(column.managed_spec)
+    if spec is not None and spec["kind"] in CODE_SPEC_KINDS:
+        return _CODE_REFUSALS[action]
     return _COLUMN_REFUSALS[action]
 
 
@@ -448,6 +476,110 @@ def create_participant_dataset(
     return dataset
 
 
+@dataclass(frozen=True)
+class _OldLabels:
+    """The records and ID cells that no longer carry their participant's identifier."""
+
+    rows: list[dict]
+    cells: list[dict]
+    #: How many records are affected, and whether one of them has no ID cell at all.
+    records: int
+    cell_missing: bool
+
+
+def _read_old_labels(
+    db: Session, dataset: Dataset, column_id: int | None, participant_id: int | None = None,
+) -> _OldLabels:
+    """THE rule for an edited identifier: the row label and the cell both follow it, or the
+    table names people by a stale code. Reads only, as tuples, so a caller takes no write
+    lock to find nothing to do. Of this project's participants' existing rows, or of one's."""
+    rows_t = DatasetRow.__table__
+    values_t = DatasetValue.__table__
+    current = select(
+        rows_t.c.id, rows_t.c.row_identifier, Participant.identifier,
+    ).join(
+        Participant,
+        and_(Participant.id == rows_t.c.participant_id,
+             Participant.project_id == dataset.project_id),
+    ).where(rows_t.c.dataset_id == dataset.id)
+    if participant_id is not None:
+        current = current.where(rows_t.c.participant_id == participant_id)
+    if column_id is not None:
+        current = current.add_columns(values_t.c.id, values_t.c.value_text).outerjoin(
+            values_t,
+            and_(values_t.c.row_id == rows_t.c.id, values_t.c.column_id == column_id),
+        )
+    rows: list[dict] = []
+    cells: list[dict] = []
+    records = 0
+    cell_missing = False
+    for row_id, row_identifier, identifier, *cell in db.execute(current):
+        touched = False
+        if row_identifier != identifier:
+            rows.append({"b_id": row_id, "b_text": identifier})
+            touched = True
+        if column_id is not None:
+            cell_id, cell_text = cell
+            if cell_id is None:
+                cell_missing = touched = True
+            elif cell_text != identifier:
+                cells.append({"b_id": cell_id, "b_text": identifier})
+                touched = True
+        records += touched
+    return _OldLabels(rows, cells, records, cell_missing)
+
+
+def _write_labels(db: Session, old: _OldLabels) -> None:
+    """Write what `_read_old_labels` found, around the identity map: the caller expires it."""
+    rows_t = DatasetRow.__table__
+    values_t = DatasetValue.__table__
+    if old.rows:
+        db.execute(
+            update(rows_t)
+            .where(rows_t.c.id == bindparam("b_id"))
+            .values(row_identifier=bindparam("b_text")),
+            old.rows,
+        )
+    if old.cells:
+        db.execute(
+            update(values_t)
+            .where(values_t.c.id == bindparam("b_id"))
+            .values(value_text=bindparam("b_text")),
+            old.cells,
+        )
+
+
+def relabel_participant(db: Session, participant: Participant) -> bool:
+    """Bring one person's record in the participant table up to their identifier (#2055).
+
+    For the rename itself: left to the next refresh, a name replaced by an ID stayed in the
+    Data view, the dataset exports and the project file, and nothing said to refresh. Returns
+    whether the record moved; a project with no table, or a person who joined it since the
+    last refresh, has nothing to move.
+
+    ⚠️ It does NOT mark the table out of date: no code or score moved, and that mark puts a
+    line on every result that reads one (#1149). It marks what reads the ID column itself,
+    which is a computed variable built on it, and nothing where there is none.
+
+    Flushes; the caller owns the transaction.
+    """
+    db.flush()
+    dataset = get_participant_dataset(db, participant.project_id)
+    if dataset is None:
+        return False
+    column = _identifier_column(db, dataset)
+    old = _read_old_labels(
+        db, dataset, column.id if column is not None else None, participant.id)
+    if not (old.rows or old.cells):
+        return False
+    _write_labels(db, old)
+    if old.cells:
+        mark_metrics_stale(db, participant.project_id, column_ids=[column.id])
+    db.flush()
+    db.expire_all()  # the writes went around the identity map, as `sync_rows`' do
+    return True
+
+
 def sync_rows(db: Session, dataset: Dataset) -> SyncReport:
     """Reconcile the row set against `Participant`. Idempotent.
 
@@ -510,40 +642,10 @@ def sync_rows(db: Session, dataset: Dataset) -> SyncReport:
     )
     reap = db.execute(select(exists().where(orphaned))).scalar()
 
-    # (3) an identifier can be edited on the Participants page; the row label and
-    # the cell both follow it, or the table names people by a stale code. Asked
-    # of this project's participants' existing rows — a row (1) adds is born
-    # correct, and a row the reap removes is not relabelled first — as tuples.
-    current = select(
-        rows_t.c.id, rows_t.c.row_identifier, Participant.identifier,
-    ).join(
-        Participant,
-        and_(Participant.id == rows_t.c.participant_id, Participant.project_id == project_id),
-    )
-    if column_id is not None:
-        current = current.add_columns(values_t.c.id, values_t.c.value_text).outerjoin(
-            values_t,
-            and_(values_t.c.row_id == rows_t.c.id, values_t.c.column_id == column_id),
-        )
-    relabel_rows: list[dict] = []
-    relabel_cells: list[dict] = []
-    relabelled = 0
-    cell_missing = False
-    for row_id, row_identifier, identifier, *cell in db.execute(
-        current.where(rows_t.c.dataset_id == dataset_id)
-    ):
-        touched = False
-        if row_identifier != identifier:
-            relabel_rows.append({"b_id": row_id, "b_text": identifier})
-            touched = True
-        if column_id is not None:
-            cell_id, cell_text = cell
-            if cell_id is None:
-                cell_missing = touched = True  # written by the insert below
-            elif cell_text != identifier:
-                relabel_cells.append({"b_id": cell_id, "b_text": identifier})
-                touched = True
-        relabelled += touched
+    # (3) an identifier edited on the Participants page. The rename brings the record with
+    # it since #2055; a file or an older version can still leave one behind. A row (1) adds
+    # is born correct, and a row the reap removes is not relabelled first.
+    old_labels = _read_old_labels(db, dataset, column_id)
 
     # (1) the missing, in a stable order so record identifiers are deterministic
     # across a rebuild.
@@ -586,20 +688,7 @@ def sync_rows(db: Session, dataset: Dataset) -> SyncReport:
         )
     removed = (db.execute(delete(rows_t).where(orphaned)).rowcount or 0) if reap else 0
 
-    if relabel_rows:
-        db.execute(
-            update(rows_t)
-            .where(rows_t.c.id == bindparam("b_id"))
-            .values(row_identifier=bindparam("b_text")),
-            relabel_rows,
-        )
-    if relabel_cells:
-        db.execute(
-            update(values_t)
-            .where(values_t.c.id == bindparam("b_id"))
-            .values(value_text=bindparam("b_text")),
-            relabel_cells,
-        )
+    _write_labels(db, old_labels)
 
     # (1) ONE `executemany`: the Table's Python-side defaults (`uuid`,
     # `created_at`) are applied per row, as the ORM applied them.
@@ -613,7 +702,7 @@ def sync_rows(db: Session, dataset: Dataset) -> SyncReport:
     # an older row missing it (counted by (3)). One `INSERT … SELECT`, so it
     # binds no row ids, and the unique `(row_id, column_id)` index is never
     # offered a duplicate.
-    if column_id is not None and (missing or cell_missing):
+    if column_id is not None and (missing or old_labels.cell_missing):
         db.execute(
             insert(values_t).from_select(
                 ["row_id", "column_id", "value_text"],
@@ -647,4 +736,4 @@ def sync_rows(db: Session, dataset: Dataset) -> SyncReport:
     # pending was flushed at the top, so expiring discards nothing.
     db.expire_all()
 
-    return SyncReport(added=len(missing), removed=removed, relabelled=relabelled)
+    return SyncReport(added=len(missing), removed=removed, relabelled=old_labels.records)

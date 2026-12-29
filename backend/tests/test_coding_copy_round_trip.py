@@ -210,12 +210,14 @@ def _coding_copy(b: Install, blob: bytes, coder_mapping: dict | None = None) -> 
 
 def _who_is_you_listed(v: dict, me: int) -> list[str] | None:
     """The import dialog's D2 question, as `lib/coding-copy.ts` derives it from validate's
-    `file_coders` (the brief's contract): the file's PEOPLE with codings whom this install
-    does not know by identity — or None when it is skipped (nobody listed, or a file coder
-    already IS you by identity). The server half of the contract is these fields."""
+    `file_coders` (the brief's contract): the file's PEOPLE whom this install does not know
+    by identity — or None when it is skipped (nobody listed, or a file coder already IS you
+    by identity). The server half of the contract is these fields. Since #2017 a file names
+    people who coded nothing (a mark, a meta-inference, a chart's coder), and a coding copy
+    creates each one who is not you, so the question lists them too."""
     listed = [
         c["username"] for c in v["file_coders"]
-        if c["coder_type"] == "human" and c["file_app_count"] > 0
+        if c["coder_type"] == "human"
         and (c["local_match"] or {}).get("basis") != "identity"
     ]
     if not listed or any(
@@ -556,6 +558,39 @@ class TestWhoIsYou:
         bpid = _coding_copy(b, blob, coder_mapping=_is_me(v, "Researcher", me))
         # Researcher's two codings are B-Ana's now; A's Ana is a coder of her own.
         assert _codings_by_coder(b, bpid) == {"Ana": 2, "Ana (2)": 1}
+
+    def _lead_who_only_marks(self, a: Install) -> bytes:
+        """The lead's project, where "Lead" applied no code and marked the interview fully
+        coded — #2017: the code variables window lets one person tick every source."""
+        a_pid, a_cid, _ = _lead(a)                     # "Researcher" codes turns 2 and 4
+        a.become("Lead")
+        a.ok("PUT", f"/api/projects/{a_pid}/coding-marks", json={
+            "sources": [{"source_type": "conversation", "source_id": a_cid}], "marked": True})
+        return _export(a, a_pid)
+
+    def test_a_person_who_only_marked_is_asked_about_and_their_count_is_said(self, installs):
+        """#2017 — the question lists a person with no codings, and the row's count of their
+        marks rides the preview (the dialog and the merge screen say it beside the codings)."""
+        a, b = installs
+        blob = self._lead_who_only_marks(a)
+        me = b.ok("GET", "/api/auth/status")["user"]["id"]
+        v = b.ok("POST", "/api/projects/validate-import", files=_file(blob))
+        assert sorted(_who_is_you_listed(v, me)) == ["Lead", "Researcher"]
+        work = {c["username"]: (c["file_app_count"], c["file_mark_count"]) for c in v["file_coders"]}
+        assert work == {"Researcher": (2, 0), "Lead": (0, 1)}
+
+    def test_X_is_me_lands_a_marker_s_marks_on_the_importing_coder(self, installs):
+        """Your own project moved to a new computer, where you only marked: "Lead is me"
+        lands the mark on you, and no second person is made of you (which would also turn
+        blind mode on: two people on the install)."""
+        a, b = installs
+        blob = self._lead_who_only_marks(a)
+        me = b.ok("GET", "/api/auth/status")["user"]["id"]
+        v = b.ok("POST", "/api/projects/validate-import", files=_file(blob))
+        bpid = _coding_copy(b, blob, coder_mapping=_is_me(v, "Lead", me))
+        assert b.rows("SELECT user_id FROM coding_marks WHERE project_id = :p", p=bpid) == [(me,)]
+        people = {n for (n,) in b.rows("SELECT username FROM users WHERE coder_type = 'human'")}
+        assert people == {"Researcher", "Researcher (2)"}   # you, and the file's coder
 
 
 class TestTheWholeRoundTrip:

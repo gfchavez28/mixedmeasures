@@ -100,6 +100,10 @@ export function describeMissingRefs(refs: { type: MaterialRefKind }[]): string {
   return `${list} referenced here no longer ${refs.length === 1 ? 'exists' : 'exist'}.`
 }
 
+/** What a chart embed calls a variable it needs recomputed: in its notice and on the notice's link. */
+export const staleInputName = (c: { column_name?: string | null; column_text?: string | null }): string =>
+  c.column_name?.trim() || c.column_text?.trim() || 'An unnamed variable'
+
 /**
  * #795 — name the variables a chart embed needs recomputed.
  *
@@ -113,9 +117,7 @@ export function describeStaleInputs(
   columns: { column_name?: string | null; column_text?: string | null }[],
 ): string {
   if (columns.length === 0) return ''
-  const names = columns.map(
-    c => (c.column_name?.trim() || c.column_text?.trim() || 'An unnamed variable'),
-  )
+  const names = columns.map(staleInputName)
   if (names.length === 1) return `${names[0]} has changed since it was last computed.`
   const SHOWN = 2
   if (names.length <= SHOWN) {

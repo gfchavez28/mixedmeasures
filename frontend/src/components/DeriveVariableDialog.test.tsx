@@ -135,6 +135,18 @@ describe('DeriveVariableDialog', () => {
     expect(screen.getByText(/nothing is lost/i)).toBeInTheDocument()
   })
 
+  it('🔴 #2125 — a category rule keeps the words of a response with no group, and warns of nothing', () => {
+    renderDialog({
+      ...PLAN, output_type: 'categorical', mapped: [['Frankin', 'Franklin']],
+      unmapped_values: ['Adams', 'Baker', 'Carver', 'Douglass', 'Ellison', 'Franklin'],
+    })
+    expect(screen.getByText(
+      '6 responses have no group and keep their own words: Adams, Baker, Carver, Douglass, Ellison and 1 more.',
+    )).toBeInTheDocument()
+    // Untrue of names: they do have a value, and every analysis counts them.
+    expect(screen.queryByText(/does not cover|not be counted/i)).toBeNull()
+  })
+
   it('says the missing rules travel with the values', () => {
     renderDialog({ ...PLAN, missing_values_carried: ['.n:', '.i:'] })
     expect(screen.getByText(/missing-value rules/i)).toBeInTheDocument()

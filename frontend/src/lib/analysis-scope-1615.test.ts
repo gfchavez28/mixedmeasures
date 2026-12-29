@@ -79,21 +79,21 @@ describe('a selection that names a hidden score', () => {
 describe('the words', () => {
   it('the picker reuses the Data view’s sentence (#1608)', () => {
     expect(withheldRatingColumnsNotice(2)).toBe(
-      "2 rating columns are hidden while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
+      "2 columns worked out from coding are hidden while blind. They include your colleagues' work, so they would show their judgements.")
   })
   it('the page says it once for a selection, singular and plural, and nothing for none', () => {
     expect(withheldSelectionNotice(0)).toBeNull()
     expect(withheldSelectionNotice(1)).toBe(
-      "1 selected variable is a rating score, left out while blind. A participant score combines every coder's ratings, so it would show your colleagues' judgements.")
-    expect(withheldSelectionNotice(3)).toMatch(/^3 selected variables are rating scores, left out while blind\. /)
+      "1 selected variable is worked out from coding, and left out while blind. It includes your colleagues' work, so it would show their judgements.")
+    expect(withheldSelectionNotice(3)).toMatch(/^3 selected variables are worked out from coding, and left out while blind\. /)
   })
   it('a grouping option keeps its name and says why it cannot be chosen', () => {
-    expect(WITHHELD_OPTION_NOTE).toBe('a rating score, hidden while blind')
+    expect(WITHHELD_OPTION_NOTE).toBe('worked out from coding, hidden while blind')
   })
   it('a comparison the server refuses for a hidden score says so (the new reason)', () => {
     expect(describeUnavailable('rating_withheld_blind')).toEqual({
-      title: 'This comparison uses a rating score, which is hidden while blind.',
-      detail: 'A participant score combines every coder’s ratings, so it would show your colleagues’ judgements.',
+      title: 'This comparison uses a variable worked out from coding, which is hidden while blind.',
+      detail: 'It includes your colleagues’ work, so it would show their judgements.',
     })
   })
 })

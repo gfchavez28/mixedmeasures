@@ -3,11 +3,27 @@ import {
   PARTICIPANT_LIST_LIMIT, PARTICIPANT_SEARCH_LABEL, PARTICIPANT_SEARCH_PLACEHOLDER,
   noParticipantsMatch, searchParticipants, shownOfTotal,
 } from '@/lib/participant-search'
+import {
+  PARTICIPANT_SORTS, isParticipantSort, sortParticipants, type ParticipantSort,
+} from '@/lib/participant-sort'
+import { flushSync } from 'react-dom'
 import { Link } from 'react-router'
-import { FOCUS_RING, SELECTED_ROW } from '@/lib/selection'
+import {
+  PersonCodes, PersonMemos, PersonQuotes, useParticipantCodeCounts,
+  type MemoDrafts, type ParticipantCodeCountsQuery,
+} from '@/components/participant-page'
+import { ParticipantAvatar } from '@/components/participant-page/ParticipantAvatar'
+import { ParticipantNames } from '@/components/participant-page/ParticipantNames'
+import { PASSAGE_LINK } from '@/components/participant-page/passage-link'
+import { useParticipantEditor, type SaveParticipant } from '@/components/participant-page/useParticipantEditor'
+import { useComposableSearchParams } from '@/hooks/useComposableSearchParams'
+import type { CompareWith } from '@/lib/participant-codes'
+import { PERSON_PARAM, personInUrl } from '@/lib/person-page'
+import { FOCUS_RING } from '@/lib/selection'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
+  ArrowUpDown,
   Plus,
   Users,
   Pencil,
@@ -27,6 +43,7 @@ import {
   datasetsApi,
   speakersApi,
   type Participant,
+  type ParticipantDetail,
   type Dataset,
   type LinkableRow,
   type WithdrawalReport,
@@ -54,6 +71,7 @@ import { getSpeakerInitials, getInitialsBadgeColors, isOrphanedParticipant, isUn
 import { getContrastColor } from '@/lib/utils'
 import {
   withdrawalLocations, describeDeleteConsequence, withdrawalHeadline, withdrawalDoneNote,
+  memosKeptOnDeleteNote, memosRemovedNote,
   WITHDRAWAL_SCOPE_NOTE,
   WITHDRAWAL_SCOPE_DETAILS,
   WITHDRAWAL_SCOPE_DETAILS_LABEL,
@@ -69,6 +87,7 @@ import { NoticeDetails } from '@/components/NoticeDetails'
 import { ColorSwatchPicker } from '@/components/ColorSwatchPicker'
 import { useBlindScope } from '@/hooks/useBlindScope'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   deleteConfirmTitle, participantNameWithId, type ParticipantNaming,
 } from '@/lib/participant-naming'
@@ -138,28 +157,31 @@ function resetCanvasContent(queryClient: QueryClient, projectId: number) {
 }
 
 /**
- * #1088 — the table and the detail panel share a row only when there is room
- * for both. Measured at 640×360: the panel kept its 384px beside a table whose
- * narrowest form was 613px in a 593px column, so it was drawn OVER the Role and
- * Conversations columns, and its height cap (`100vh - 200px`) left it 160px.
+ * Row 63 (D419) — while somebody is open the list is a column of names with their page
+ * beside it; with nobody open it is the full table, as before.
  *
- * So the layout asks the CONTAINER (`@container/participants`), never the
- * viewport (#899: a scrollbar takes width no media query sees). Below 960px the
- * panel stacks under the table's scroll box at its natural height and the page
- * scrolls; from 960px it is a sticky column beside the table, bounded to the
- * same 70vh as the table box rather than to a guess about the window. The
- * classes are literal strings in ONE place so the two halves cannot drift.
+ * #1088's rule stands: the layout asks the CONTAINER (`@container/participants`), never the
+ * viewport (#899: a scrollbar takes width no media query sees). Below 760px there is no room
+ * for both, so the page takes the names' place and *All participants* goes back to them. The
+ * names stay in view beside a long page, bounded to the table box's own 70vh rather than to a
+ * guess about the window. Literal strings in ONE place, so the halves cannot drift.
  */
-const DETAIL_LAYOUT =
-  'flex flex-col gap-4 @min-[960px]/participants:flex-row @min-[960px]/participants:items-start'
-const DETAIL_PANEL =
-  'w-full shrink-0 bg-mm-surface rounded-lg border border-mm-border-subtle '
-  + '@min-[960px]/participants:w-96 @min-[960px]/participants:sticky @min-[960px]/participants:top-4 '
-  + '@min-[960px]/participants:max-h-[70vh] @min-[960px]/participants:overflow-y-auto'
-/** The id the open row's `aria-controls` names. */
-const DETAIL_PANEL_ID = 'participant-detail-panel'
+const OPEN_LAYOUT =
+  '@min-[760px]/participants:grid @min-[760px]/participants:grid-cols-[14.75rem_minmax(0,1fr)] '
+  + '@min-[760px]/participants:items-start @min-[760px]/participants:gap-4'
+const NAMES_COLUMN =
+  'hidden @min-[760px]/participants:block @min-[760px]/participants:sticky @min-[760px]/participants:top-4'
+/** Their page asks its own width: its two columns stack where the page is narrow. `relative`
+ *  holds its `sr-only` text (#1156): uncontained, a caption made the window itself scroll. */
+const PERSON_PAGE =
+  'relative @container/person min-w-0 bg-mm-surface rounded-lg border border-mm-border-subtle'
+const PERSON_COLUMNS =
+  '@min-[720px]/person:grid @min-[720px]/person:grid-cols-[minmax(0,1fr)_19rem]'
+const PERSON_SIDE =
+  'border-t border-mm-border-subtle @min-[720px]/person:border-t-0 @min-[720px]/person:border-l'
+const SECTION_HEADING = 'text-sm font-semibold text-mm-text'
 
-/** #1769 (F-6) — the row's Withdraw button: a word and its own colour, so it never
+/** #1769 (F-6) — the Withdraw button: a word and its own colour, so it never
  *  reads as the grey Delete icon beside it. Literal strings, for Tailwind; the word
  *  collapses to `sr-only` below a 40rem container (jsdom computes no layout). */
 const WITHDRAW_BUTTON = 'h-8 gap-1 px-2 text-mm-orange-text hover:text-destructive'
@@ -210,7 +232,46 @@ export default function ParticipantsPage() {
   const [duplicateConfirmed, setDuplicateConfirmed] = useState(false)
 
   // Selection + confirm state
-  const [selectedParticipantId, setSelectedParticipantId] = useState<number | null>(null)
+  const [searchParams, setSearchParams] = useComposableSearchParams()
+  /**
+   * 🔴 Withdrawn or deleted while this page was here. State, not only the URL: a URL write renders
+   * a transition LATER than the state set beside it (`url-state.md` §2), and in the render between
+   * the two the open page asked the server about somebody who no longer exists. It also answers
+   * Back, which can still reach their address.
+   */
+  const [goneIds, setGoneIds] = useState<ReadonlySet<number>>(() => new Set())
+  const askedFor = personInUrl(searchParams)
+  const selectedParticipantId = askedFor !== null && !goneIds.has(askedFor) ? askedFor : null
+  /** The one writer of `?person=`. */
+  const showPerson = (participantId: number | null, options?: { replace?: boolean }) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (participantId === null) next.delete(PERSON_PARAM)
+      else next.set(PERSON_PARAM, String(participantId))
+      return next
+    }, options)
+  }
+  // An act can finish after the researcher has left (a withdrawal has no client timeout), and a
+  // URL write then would bring them back here.
+  const onThisPage = useRef(false)
+  useEffect(() => {
+    onThisPage.current = true
+    return () => { onThisPage.current = false }
+  }, [])
+  /**
+   * 🔴 Their page is off the screen when this returns, and it is called BEFORE the act refreshes
+   * anything: a refresh asks every query on screen again, and theirs would ask the server about
+   * somebody who no longer exists (a 404 after each delete, driven 2026-12-22). `flushSync`, not a
+   * list of their keys to remove: a list misses the next section somebody adds to the page.
+   */
+  const personGone = (participantId: number) => {
+    flushSync(() => setGoneIds((prev) => new Set(prev).add(participantId)))
+    if (onThisPage.current && askedFor === participantId) showPerson(null, { replace: true })
+  }
+  // Row 63 (D420) — held HERE: it reads everybody's passages, and each person's page is keyed.
+  const codeCounts = useParticipantCodeCounts(projectId, selectedParticipantId !== null)
+  const [compareWith, setCompareWith] = useState<CompareWith>('role')
+  const [memoDrafts] = useState<MemoDrafts>(() => new Map())
   const [deleteParticipant, setDeleteParticipant] = useState<ConfirmTarget | null>(null)
   // The person each confirm's TITLE names (#1139), kept after it closes: the
   // content fades out for 200 ms once `open` goes false, and a title built from
@@ -224,37 +285,36 @@ export default function ParticipantsPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
 
   /**
-   * 🔴 #1091 — WHERE FOCUS GOES when the detail panel opens and closes.
+   * 🔴 #1091 — WHERE FOCUS GOES when somebody's page opens and closes.
    *
-   * The panel renders after the whole table in the DOM, so a keyboard user who
-   * opened row 17 of 30 was 65 Tab presses from it (measured, run before this
-   * fix) — and at 200 rows, several hundred: linking a dataset record and the
-   * withdrawal report were out of reach in practice. Closing it dropped focus to
-   * `<body>`, back at the top of the page.
+   * - Opened from the TABLE, their page takes focus (its heading), by click or by key: the
+   *   table has given way to the names, and the row that was pressed went with it.
+   * - Opened from the NAMES, only a key moves focus: the page comes after the whole list in the
+   *   DOM, 200 names at most. A click leaves focus on the name, which is still there.
+   * - Closed while focus was inside it, on a name, or already lost, focus returns to their row
+   *   in the table, whose Enter opens them again; if that row is not shown, to the search box.
+   *   Focus that is somewhere real is never moved.
    *
-   * - Opened from the KEYBOARD, the panel takes focus (its heading). Opened by a
-   *   click it does not — the pointer is already where the reader is looking —
-   *   but a stacked panel below the fold is scrolled into view.
-   * - Closed while focus was INSIDE it (or already lost), focus returns to the
-   *   row that opened it, whose Enter re-opens it; if that row is no longer
-   *   shown, to the search box. Focus that is somewhere real is never moved.
+   * A ref, never state: set beside the URL write it would render first, under the old person.
    */
-  const [panelTakesFocus, setPanelTakesFocus] = useState(false)
+  const pageTakesFocus = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const focusRowAfterClose = useRef<number | null>(null)
-  const openPanel = (participantId: number, viaKeyboard: boolean) => {
-    setPanelTakesFocus(viaKeyboard)
-    setSelectedParticipantId(participantId)
+  const focusSearchAfterClose = useRef(false)
+  const openPanel = (participantId: number, takeFocus: boolean) => {
+    pageTakesFocus.current = takeFocus
+    showPerson(participantId)
   }
-  const closePanel = useCallback(() => {
+  const closePanel = () => {
     const active = document.activeElement
-    const focusLost = !active || active === document.body
-    if (selectedParticipantId !== null && (focusLost || panelRef.current?.contains(active))) {
-      focusRowAfterClose.current = selectedParticipantId
-    }
-    setSelectedParticipantId(null)
-  }, [selectedParticipantId])
+    const focusGoes = !active || active === document.body
+      || panelRef.current?.contains(active) || active.matches('button[data-participant-row]')
+    if (selectedParticipantId !== null && focusGoes) focusRowAfterClose.current = selectedParticipantId
+    // The search and the sort move back to the header, so the one in use is a new element there.
+    focusSearchAfterClose.current = !!active?.closest('[data-list-controls]')
+    showPerson(null)
+  }
 
   // Mutations
   // #1190 (D12) — an ID that belongs to someone who withdrew is refused with its own
@@ -288,25 +348,30 @@ export default function ParticipantsPage() {
           projectId, participantId, confirm ? { ...data, confirm_withdrawn: true } : data),
         (sentence) => askWithdrawn(sentence, WITHDRAWN_RENAME_WORDING),
       ),
-    onSuccess: (result, { participantId }) => {
+    onSuccess: (result) => {
       if (result === null) return
-      queryClient.invalidateQueries({ queryKey: ['participants', projectId] })
-      queryClient.invalidateQueries({ queryKey: ['speakers', projectId] })
-      queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === 'segments' })
-      // #1152 — the open panel and the withdrawal report both carry the name. A
-      // rename refreshed the list alone: CONFIRMED live, the panel heading still
-      // said "Jonas Berg" while the withdrawal confirm's title said "Remove Jonas
-      // Bergström's data?" over a body naming "Jonas Berg".
-      queryClient.invalidateQueries({ queryKey: ['participant-detail', participantId] })
-      queryClient.invalidateQueries({ queryKey: ['withdrawal-report', projectId] })
+      // #2199 — nearly every page names people: records, turns, quotes, notes, joint displays. A list
+      // of the pages to refresh was added to five times (#1152, #2055, #2099) and still missed three,
+      // which went on showing a name an ID had replaced. So every page not on screen is forgotten, as
+      // after a withdrawal, and the ones that are (the list, the open panel) ask again.
+      forgetCachedProjectPages(queryClient, { refreshActive: true })
     },
   })
+  /** Row 63 — who is in a group, and what is written about them: the page's counts, the memos. */
+  const peopleChanged = () => {
+    void queryClient.invalidateQueries({ queryKey: ['participant-codes', projectId] })
+    void queryClient.invalidateQueries({ queryKey: ['participant-code-counts', projectId] })
+    void queryClient.invalidateQueries({ queryKey: ['memos', projectId] })
+  }
 
   const deleteParticipantMutation = useMutation({
     mutationFn: (participantId: number) => participantsApi.delete(projectId, participantId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['participants', projectId] })
-      setSelectedParticipantId(null)
+    onSuccess: (_data, participantId) => {
+      personGone(participantId)
+      // A delete unlinks their speakers, records and documents. The names that open this page
+      // (D422) must stop being links with it, or each leads to somebody who is not there.
+      void invalidateAfterParticipantLinkChange(queryClient, projectId)
+      peopleChanged()
     },
     // Joint display slice 2 (D314): a delete rewrites the canvas — it removes the person's
     // entries from every list of cases that don't fit — so the canvas is reset as after a
@@ -333,9 +398,9 @@ export default function ParticipantsPage() {
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['participants', projectId] })
+      void invalidateAfterParticipantLinkChange(queryClient, projectId)  // as the single delete
       setSelectedIds(new Set())
-      setSelectedParticipantId(null)
+      peopleChanged()
       resetCanvasContent(queryClient, projectId)  // D314, as the single delete
     },
   })
@@ -406,9 +471,10 @@ export default function ParticipantsPage() {
         },
       )
       setWithdrawParticipant(null)
-      // Their panel would otherwise ask for a participant that no longer exists
-      // and say "Loading…" until the page was left.
-      setSelectedParticipantId((open) => (open === participantId ? null : open))
+      // Their page would otherwise ask for a participant that no longer exists
+      // and say "Loading…" until it was left.
+      personGone(participantId)
+      memoDrafts.delete(participantId)
     },
     onError: (err: unknown) => {
       // #1738: a backup refused by its check leaves a record the status carries, and
@@ -430,7 +496,10 @@ export default function ParticipantsPage() {
   })
 
   const deleteConfirm = useConfirmReport(projectId, deleteParticipant?.id ?? null)
-  const deleteLocations = deleteConfirm.report ? withdrawalLocations(deleteConfirm.report) : []
+  const deleteLocations = deleteConfirm.report
+    ? [...withdrawalLocations(deleteConfirm.report), memosKeptOnDeleteNote(deleteConfirm.report)]
+      .filter((line): line is string => line !== null)
+    : []
 
   const orphanCount = participants.filter(isOrphanedParticipant).length
 
@@ -450,9 +519,16 @@ export default function ParticipantsPage() {
    */
   const [search, setSearch] = useState('')
   const [shownLimit, setShownLimit] = useState(PARTICIPANT_LIST_LIMIT)
+  // #1166 — the order is chosen before the search, which ranks its matches and keeps this order
+  // within each rank: a typed ID still comes first.
+  const [sort, setSort] = useState<ParticipantSort>('name-asc')
+  const sortedParticipants = useMemo(
+    () => sortParticipants(participants, sort, (p) => linkedSources(p).length),
+    [participants, sort],
+  )
   const filterBase = useMemo(
-    () => (showOrphansOnly ? participants.filter(isOrphanedParticipant) : participants),
-    [participants, showOrphansOnly],
+    () => (showOrphansOnly ? sortedParticipants.filter(isOrphanedParticipant) : sortedParticipants),
+    [sortedParticipants, showOrphansOnly],
   )
   const visibleParticipants = useMemo(() => searchParticipants(filterBase, search), [filterBase, search])
   const renderedParticipants = useMemo(
@@ -469,13 +545,14 @@ export default function ParticipantsPage() {
   // "Show more" unmounts itself when it reveals the last rows, which would drop
   // a keyboard user's focus to <body> (#955's class). Every press therefore
   // moves focus to the FIRST row it revealed — where reading continues anyway.
-  const tableBodyRef = useRef<HTMLTableSectionElement>(null)
+  // `peopleRef` holds the table's rows, or the names while somebody is open (row 63).
+  const peopleRef = useRef<HTMLDivElement>(null)
   const focusRowAfterReveal = useRef<number | null>(null)
   useEffect(() => {
     const index = focusRowAfterReveal.current
     if (index === null) return
     focusRowAfterReveal.current = null
-    const row = tableBodyRef.current?.querySelectorAll<HTMLTableRowElement>('tr[data-participant-row]')[index]
+    const row = peopleRef.current?.querySelectorAll<HTMLElement>('[data-participant-row]')[index]
     row?.focus()
   }, [shownLimit])
   const showMore = () => {
@@ -483,14 +560,37 @@ export default function ParticipantsPage() {
     setShownLimit((n) => n + PARTICIPANT_LIST_LIMIT)
   }
 
-  // #1091 — the close half: back to the row that opened the panel.
+  // #1091 — the close half: back to their row. The browser's Back closes too, without
+  // `closePanel`; it took the focused control with the page, so it lands here as well.
+  const lastOpen = useRef<number | null>(null)
   useEffect(() => {
+    const was = lastOpen.current
+    lastOpen.current = selectedParticipantId
+    const toSearch = focusSearchAfterClose.current
+    focusSearchAfterClose.current = false
     const id = focusRowAfterClose.current
-    if (id === null || selectedParticipantId !== null) return
+      ?? (document.activeElement === document.body ? was : null)
     focusRowAfterClose.current = null
-    const row = tableBodyRef.current?.querySelector<HTMLElement>(`tr[data-participant-id="${id}"]`)
+    if (selectedParticipantId !== null || id === null) return
+    if (toSearch) {
+      const box = searchRef.current
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+      return
+    }
+    // Somebody just deleted or withdrawn still has a row until the list answers.
+    const row = goneIds.has(id) ? null
+      : peopleRef.current?.querySelector<HTMLElement>(`tr[data-participant-id="${id}"]`)
     ;(row ?? searchRef.current)?.focus()
-  }, [selectedParticipantId])
+  }, [selectedParticipantId, goneIds])
+  // The names scroll in their own box: bring the open one into it, once there are names
+  // (a link opens somebody before the list has answered).
+  const listReady = participantsLoad.status === 'ready'
+  useEffect(() => {
+    if (selectedParticipantId === null || !listReady) return
+    peopleRef.current?.querySelector(`[data-participant-id="${selectedParticipantId}"]`)
+      ?.scrollIntoView?.({ block: 'nearest' })
+  }, [selectedParticipantId, listReady])
 
   /**
    * 🔴 #1072 — THE selection every act reads: the checked rows that are SHOWN.
@@ -607,21 +707,67 @@ export default function ParticipantsPage() {
   const selectedParticipant = selectedParticipantId === null
     ? null
     : participants.find((p) => p.id === selectedParticipantId) ?? null
+  const someoneOpen = selectedParticipantId !== null
+
+  // The three acts on one person: a row of the table offers them, and the header of their page.
+  const askToWithdraw = (person: Participant) => {
+    const target = confirmTarget(person)
+    setWithdrawParticipant(target)
+    setWithdrawShown(target)
+  }
+  const askToDelete = (person: Participant) => {
+    const target = confirmTarget(person)
+    setDeleteParticipant(target)
+    setDeleteShown(target)
+  }
+  const saveParticipant = (participantId: number): SaveParticipant => (data) =>
+    updateParticipantMutation.mutateAsync({ participantId, data }).then((result) => result !== null)
+
+  // In the page's header over the table, above the names while somebody is open.
+  const listControls = (
+    <>
+      {/* #1052 — what reaches a participant the bounded table does not show. Named for what it
+          matches (#1008: a bare "Search…" was read as searching more than it did); the wording is
+          shared with the two participant pickers (#1092). */}
+      <div className={someoneOpen ? 'relative' : 'relative w-60'}>
+        <Search
+          className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-mm-text-muted"
+          aria-hidden="true"
+        />
+        <Input
+          ref={searchRef}
+          value={search}
+          onChange={(e) => changeSearch(e.target.value)}
+          placeholder={PARTICIPANT_SEARCH_PLACEHOLDER}
+          aria-label={PARTICIPANT_SEARCH_LABEL}
+          className="pl-8 h-8 text-sm"
+        />
+      </div>
+      {/* One person has no order (#1761 LP-1). `participants`, not the matches: the choice
+          outlives a search. */}
+      {participants.length >= 2 && (
+        <Select value={sort} onValueChange={(value) => { if (isParticipantSort(value)) setSort(value) }}>
+          {/* #892: the choice shown is the trigger's VALUE, never its name. */}
+          <SelectTrigger className={`h-8 text-sm ${someoneOpen ? 'w-full' : 'w-[172px]'}`} aria-label="Sort participants">
+            <ArrowUpDown className="w-3.5 h-3.5 mr-1.5 shrink-0 text-mm-text-faint" aria-hidden="true" />
+            <span className="flex-1 text-left"><SelectValue /></span>
+          </SelectTrigger>
+          <SelectContent>
+            {PARTICIPANT_SORTS.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>{label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </>
+  )
 
   return (
-    <div className="h-full overflow-auto">
-      <div className="max-w-5xl mx-auto p-4 space-y-4">
-        {/* Back link */}
-        <Link
-          to={`/projects/${projectId}/overview`}
-          className="inline-flex items-center gap-1.5 text-sm text-mm-text-muted hover:text-mm-text transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Overview
-        </Link>
-
-        {/* Header + Add button */}
-        <div className="flex items-center justify-between gap-3">
+    <div className="h-full overflow-auto" data-participants-scroll="">
+      <div className={`${someoneOpen ? 'max-w-7xl' : 'max-w-5xl'} mx-auto p-4 space-y-4`}>
+        {/* #1166 — one row, as the four source lists have: heading, search, sort, the way to add.
+            While somebody is open the two list controls go with the names. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <h1 className="text-lg font-semibold text-mm-text">
             Participants
             {/* #908's rule: the space is a text node in the HEADING's own child
@@ -631,10 +777,15 @@ export default function ParticipantsPage() {
               <>{' '}<span className="text-mm-text-muted font-normal ml-1">({participants.length.toLocaleString()})</span></>
             )}
           </h1>
-          <Button onClick={() => setIsAddingParticipant(true)} size="sm" className="shrink-0">
-            <Plus className="w-4 h-4 mr-1.5" />
-            Add Participant
-          </Button>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {participants.length > 0 && !someoneOpen && (
+              <div data-list-controls="" className="flex flex-wrap items-center justify-end gap-2">{listControls}</div>
+            )}
+            <Button onClick={() => setIsAddingParticipant(true)} size="sm" className="shrink-0">
+              <Plus className="w-4 h-4 mr-1.5" />
+              Add Participant
+            </Button>
+          </div>
         </div>
 
         {/* Add participant form */}
@@ -753,30 +904,15 @@ export default function ParticipantsPage() {
             </Button>
           </div>
         ) : participants.length > 0 && (
-          <div className="@container/participants space-y-3">
-            {/* #1052 — what reaches a participant the bounded table does not
-                show. Named for what it matches (#1008: a bare "Search…" was
-                read as searching more than it did); the wording is shared
-                with the two participant pickers (#1092). */}
-            <div className="relative max-w-xs">
-              <Search
-                className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-mm-text-muted"
-                aria-hidden="true"
-              />
-              <Input
-                ref={searchRef}
-                value={search}
-                onChange={(e) => changeSearch(e.target.value)}
-                placeholder={PARTICIPANT_SEARCH_PLACEHOLDER}
-                aria-label={PARTICIPANT_SEARCH_LABEL}
-                className="pl-8 h-8 text-sm"
-              />
-            </div>
+          <div className="@container/participants">
+          <div className={someoneOpen ? OPEN_LAYOUT : undefined}>
+          <div ref={peopleRef} className={`space-y-3 ${someoneOpen ? NAMES_COLUMN : ''}`}>
+            {someoneOpen && <div data-list-controls="" className="space-y-2">{listControls}</div>}
             {/* Orphan filter + bulk actions (#1090 — see `filterAvailable`). */}
-            {(filterAvailable || selectedCount > 0) && (
+            {(filterAvailable || (selectedCount > 0 && !someoneOpen)) && (
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 {filterAvailable && (
-                  <div className="flex items-center gap-1.5" role="group" aria-label="Show participants">
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show participants">
                     {/* a11y-name-sweep run 10: which filter is on was shown by
                         colour alone; `aria-pressed` says it to a screen reader. */}
                     <button
@@ -806,7 +942,9 @@ export default function ParticipantsPage() {
                     </button>
                   </div>
                 )}
-                {selectedCount > 0 && (
+                {/* Row 63 — not while somebody is open: the names have no tick boxes, and an act
+                    never takes people nobody can see ticked (#1072). The ticks are kept. */}
+                {selectedCount > 0 && !someoneOpen && (
                   <div className="flex items-center gap-2 ml-auto">
                     <span className="text-sm text-mm-text-muted">{selectedCount.toLocaleString()} selected</span>
                     <Button size="sm" variant="ghost" onClick={clearSelection}>
@@ -825,11 +963,21 @@ export default function ParticipantsPage() {
                 )}
               </div>
             )}
-          <div className={DETAIL_LAYOUT}>
             {/* Table — #1088: it scrolls in its own box (the house rule for a
                 table that can be wider than its column), so a long name or a
                 narrow window scrolls the table, never the page. */}
-            <div className="bg-mm-surface rounded-lg border border-mm-border-subtle min-w-0 flex-1 overflow-hidden">
+            <div className="bg-mm-surface rounded-lg border border-mm-border-subtle min-w-0 overflow-hidden">
+              {selectedParticipantId !== null ? (
+              <div className="relative max-h-[70vh] overflow-y-auto">
+                {visibleParticipants.length === 0 ? (
+                  <p className="px-3 py-6 text-center text-sm text-mm-text-muted">
+                    {search.trim() ? noParticipantsMatch(search) : 'No participants without linked sources.'}
+                  </p>
+                ) : (
+                  <ParticipantNames participants={renderedParticipants} openId={selectedParticipantId} onOpen={openPanel} />
+                )}
+              </div>
+              ) : (
               <ScrollableTable maxHeight="70vh">
               <table className="w-full">
                 <caption className="sr-only">Participants with their role and what each is linked to: conversations, dataset records and documents.</caption>
@@ -866,7 +1014,7 @@ export default function ParticipantsPage() {
                     <th scope="col" className="px-3 py-3 text-right text-sm font-medium text-mm-text-secondary w-24">Actions</th>
                   </tr>
                 </thead>
-                <tbody ref={tableBodyRef} className="divide-y divide-mm-border-subtle">
+                <tbody className="divide-y divide-mm-border-subtle">
                   {visibleParticipants.length === 0 && (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-center text-sm text-mm-text-muted">
@@ -887,27 +1035,16 @@ export default function ParticipantsPage() {
                         else next.add(participant.id)
                         return next
                       })}
-                      isSelected={selectedParticipantId === participant.id}
-                      onSelect={(viaKeyboard) => {
-                        if (selectedParticipantId === participant.id) closePanel()
-                        else openPanel(participant.id, viaKeyboard)
-                      }}
-                      onUpdate={(data) => updateParticipantMutation.mutate({ participantId: participant.id, data })}
-                      onWithdraw={() => {
-                        const target = confirmTarget(participant)
-                        setWithdrawParticipant(target)
-                        setWithdrawShown(target)
-                      }}
-                      onDelete={() => {
-                        const target = confirmTarget(participant)
-                        setDeleteParticipant(target)
-                        setDeleteShown(target)
-                      }}
+                      onSelect={() => openPanel(participant.id, true)}
+                      onUpdate={saveParticipant(participant.id)}
+                      onWithdraw={() => askToWithdraw(participant)}
+                      onDelete={() => askToDelete(participant)}
                     />
                   ))}
                 </tbody>
               </table>
               </ScrollableTable>
+              )}
               {/* #1052 — the table stops early, and says so. */}
               {tableNote && (
                 <div className="flex items-center justify-between gap-3 flex-wrap px-4 py-3 border-t border-mm-border-subtle">
@@ -920,22 +1057,28 @@ export default function ParticipantsPage() {
                 </div>
               )}
             </div>
+          </div>
 
-            {/* Detail panel — keyed, so switching participants starts it afresh:
+            {/* Their page — keyed, so switching participants starts it afresh:
                 a half-made link to one person's dataset record must not carry
-                over to the next person's panel. */}
+                over to the next person's page. What does carry over is held above. */}
             {selectedParticipantId !== null && (
               <ParticipantDetailPanel
                 key={selectedParticipantId}
                 panelRef={panelRef}
                 participantId={selectedParticipantId}
-                fallbackName={selectedParticipant
-                  ? (selectedParticipant.display_name || selectedParticipant.identifier)
-                  : null}
-                takeFocus={panelTakesFocus}
+                listed={selectedParticipant}
+                takesFocus={pageTakesFocus}
                 projectId={projectId}
                 datasets={datasets}
                 onClose={closePanel}
+                onUpdate={saveParticipant(selectedParticipantId)}
+                onWithdraw={askToWithdraw}
+                onDelete={askToDelete}
+                codeCounts={codeCounts}
+                compareWith={compareWith}
+                onCompareWith={setCompareWith}
+                memoDrafts={memoDrafts}
               />
             )}
           </div>
@@ -1042,70 +1185,38 @@ function ParticipantRow({
   onUpdate,
   onDelete,
   onWithdraw,
-  isSelected,
   onSelect,
   checked = false,
   onToggleChecked,
 }: {
   participant: Participant
-  onUpdate: (data: { identifier?: string; display_name?: string; role?: string }) => void
+  onUpdate: SaveParticipant
   onDelete: () => void
   onWithdraw: () => void
-  isSelected?: boolean
-  /** `viaKeyboard` decides whether the opened panel takes focus (#1091). */
-  onSelect?: (viaKeyboard: boolean) => void
+  onSelect: () => void
   checked?: boolean
   onToggleChecked?: () => void
 }) {
-  const [isEditing, setIsEditing] = useState(false)
-  const [editName, setEditName] = useState(participant.display_name || participant.identifier)
-  const [editRole, setEditRole] = useState(participant.role || '')
+  const edit = useParticipantEditor(participant, onUpdate)
 
   const rawName = participant.display_name || participant.identifier
-  const currentName = rawName
   // #396: unnamed participants (no name, or an imported "..." placeholder)
   // render a clear label instead of literal dots.
   const isUnnamed = isUnnamedLabel(rawName)
   const displayName = isUnnamed ? UNNAMED_LABEL : rawName
 
-  const handleSave = () => {
-    const data: { identifier?: string; display_name?: string; role?: string } = {}
-    const trimmedName = editName.trim()
-    if (trimmedName && trimmedName !== currentName) {
-      data.display_name = trimmedName
-      data.identifier = trimmedName
-    }
-    if (editRole.trim() !== (participant.role || '')) data.role = editRole.trim() || undefined
-    if (Object.keys(data).length > 0) onUpdate(data)
-    setIsEditing(false)
-  }
-
-  const handleCancel = () => {
-    setEditName(currentName)
-    setEditRole(participant.role || '')
-    setIsEditing(false)
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') { e.preventDefault(); handleSave() }
-    // Marked handled, so the open detail panel (which closes on an unhandled
-    // Escape) stays open while an edit is cancelled (#1091).
-    else if (e.key === 'Escape') { e.preventDefault(); handleCancel() }
-  }
-
   const sources = linkedSources(participant)
 
-  // #353: keyboard activation for the (now-expandable) row. Enter/Space
-  // toggles the detail panel exactly like a click. The whole row stays a
-  // semantic <tr> — only adds tabIndex + aria-expanded; no role override
-  // that would break table semantics in screen readers.
+  // #353: keyboard activation for the row. Enter/Space opens their page exactly
+  // like a click. The whole row stays a semantic <tr> — only adds tabIndex +
+  // aria-expanded; no role override that would break table semantics in screen readers.
   const handleRowKeyDown = (e: React.KeyboardEvent<HTMLTableRowElement>) => {
-    if (isEditing) return  // don't intercept while inline-editing the name
+    if (edit.isEditing) return  // don't intercept while inline-editing the name
     // Don't fire when focus is inside an interactive child (checkbox, button)
     if (e.target !== e.currentTarget) return
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      onSelect?.(true)
+      onSelect()
     }
   }
 
@@ -1113,14 +1224,14 @@ function ParticipantRow({
     <tr
       // #1052 — "Show more" moves focus to the first row it revealed.
       data-participant-row=""
-      // #1091 — closing the detail panel returns focus to this row.
+      // #1091 — closing their page returns focus to this row.
       data-participant-id={participant.id}
-      className={`hover:bg-mm-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? SELECTED_ROW : ''}`}
-      onClick={() => onSelect?.(false)}
-      // #353 — keyboard + screen-reader affordance for row expansion
+      className="hover:bg-mm-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      onClick={onSelect}
+      // #353 — the affordance for keyboard and screen reader. Never `true`: the table
+      // gives way to the names while somebody is open (row 63).
       tabIndex={0}
-      aria-expanded={isSelected}
-      aria-controls={isSelected ? DETAIL_PANEL_ID : undefined}
+      aria-expanded={false}
       onKeyDown={handleRowKeyDown}
     >
       <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
@@ -1132,31 +1243,11 @@ function ParticipantRow({
       </td>
       <td className="px-3 py-3 text-sm text-mm-text">
         <div className="flex items-center gap-2">
-          {/* #353: chevron affordance — rotates to indicate the detail
-            * panel state. aria-hidden because the <tr>'s aria-expanded
-            * carries the semantic. transition-transform so reduced-motion
-            * users get the global media-query suppression. */}
-          <ChevronRight
-            className={`w-3.5 h-3.5 text-mm-text-muted shrink-0 transition-transform ${isSelected ? 'rotate-90' : ''}`}
-            aria-hidden
-          />
-          {participant.linked_speakers.length > 0 && (() => {
-            const s = participant.linked_speakers[0]
-            return (
-              <span
-                className={`w-6 h-6 rounded-full text-[10px] font-semibold flex items-center justify-center ring-1 shrink-0 ${
-                  s.color ? 'ring-black/10 dark:ring-white/20' : getInitialsBadgeColors(s.is_facilitator)
-                }`}
-                style={s.color ? { backgroundColor: s.color, color: getContrastColor(s.color) } : undefined}
-                title={s.speaker_name}
-                aria-hidden="true"
-              >
-                {getSpeakerInitials(currentName)}
-              </span>
-            )
-          })()}
-          {isEditing ? (
-            <Input value={editName} onChange={(e) => setEditName(e.target.value)} onKeyDown={handleKeyDown} className="h-8 text-sm" autoFocus onClick={(e) => e.stopPropagation()} aria-label={`Name for ${rawName}`} />
+          {/* #353: the row opens. aria-hidden because the <tr>'s aria-expanded carries it. */}
+          <ChevronRight className="w-3.5 h-3.5 text-mm-text-muted shrink-0" aria-hidden />
+          <ParticipantAvatar participant={participant} />
+          {edit.isEditing ? (
+            <Input value={edit.name} onChange={(e) => edit.setName(e.target.value)} onKeyDown={edit.onKeyDown} className="h-8 text-sm" autoFocus onClick={(e) => e.stopPropagation()} aria-label={`Name for ${rawName}`} />
           ) : (
             // #1088 — `anywhere`, not `break-word`: only `anywhere` lowers the
             // cell's MIN width, so a 30-character identifier with no space wraps
@@ -1167,8 +1258,8 @@ function ParticipantRow({
         </div>
       </td>
       <td className="px-3 py-3 text-sm text-mm-text">
-        {isEditing ? (
-          <Input value={editRole} onChange={(e) => setEditRole(e.target.value)} onKeyDown={handleKeyDown} className="h-8 text-sm" placeholder="Role" onClick={(e) => e.stopPropagation()} aria-label={`Role for ${rawName}`} />
+        {edit.isEditing ? (
+          <Input value={edit.role} onChange={(e) => edit.setRole(e.target.value)} onKeyDown={edit.onKeyDown} className="h-8 text-sm" placeholder="Role" onClick={(e) => e.stopPropagation()} aria-label={`Role for ${rawName}`} />
         ) : (
           <span className={participant.role ? '[overflow-wrap:anywhere]' : 'text-mm-text-faint italic'}>{participant.role || '-'}</span>
         )}
@@ -1194,12 +1285,13 @@ function ParticipantRow({
       </td>
       <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end gap-1">
-          {isEditing ? (
+          {edit.isEditing ? (
             <>
-              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={handleSave} aria-label="Save">
+              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => void edit.submit()} aria-label="Save"
+                aria-disabled={edit.busy || undefined} aria-busy={edit.busy || undefined}>
                 <Check className="w-4 h-4 text-green-600" />
               </Button>
-              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={handleCancel} aria-label="Cancel">
+              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={edit.cancel} aria-label="Cancel">
                 <X className="w-4 h-4 text-mm-text-muted" />
               </Button>
             </>
@@ -1215,7 +1307,7 @@ function ParticipantRow({
                 controls. #785's rule: the NAME must carry the row. `title` stays for the
                 sighted hover; it is a last-resort naming route, not the name.
               */}
-              <Button size="icon" variant="ghost" className="h-8 w-8 text-mm-text-secondary hover:text-mm-text" onClick={() => setIsEditing(true)} aria-label={`Edit ${rawName}`} title="Edit participant">
+              <Button ref={edit.editRef} size="icon" variant="ghost" className="h-8 w-8 text-mm-text-secondary hover:text-mm-text" onClick={edit.start} aria-label={`Edit ${rawName}`} title="Edit participant">
                 <Pencil className="w-4 h-4" aria-hidden />
               </Button>
               {/*
@@ -1248,26 +1340,40 @@ function ParticipantRow({
   )
 }
 
-// ── Participant detail side panel ──────────────────────────────────────
+// ── One participant's page ─────────────────────────────────────────────
 
 function ParticipantDetailPanel({
   panelRef,
   participantId,
-  fallbackName,
-  takeFocus,
+  listed,
+  takesFocus,
   projectId,
   datasets,
   onClose,
+  onUpdate,
+  onWithdraw,
+  onDelete,
+  codeCounts,
+  compareWith,
+  onCompareWith,
+  memoDrafts,
 }: {
   panelRef: React.RefObject<HTMLDivElement | null>
   participantId: number
-  /** The list's name for them, so the heading exists before the detail loads. */
-  fallbackName: string | null
-  /** Opened from the keyboard — move focus into the panel (#1091). */
-  takeFocus: boolean
+  /** The list's row for them, so the heading exists before the detail loads. */
+  listed: Participant | null
+  /** #1091 — read once, as the page opens: whether focus comes here (see `pageTakesFocus`). */
+  takesFocus: React.RefObject<boolean>
   projectId: number
   datasets: Dataset[]
   onClose: () => void
+  onUpdate: SaveParticipant
+  onWithdraw: (person: Participant) => void
+  onDelete: (person: Participant) => void
+  codeCounts: ParticipantCodeCountsQuery
+  compareWith: CompareWith
+  onCompareWith: (value: CompareWith) => void
+  memoDrafts: MemoDrafts
 }) {
   const queryClient = useQueryClient()
   const [linkingDatasetId, setLinkingDatasetId] = useState<number | null>(null)
@@ -1295,21 +1401,14 @@ function ParticipantDetailPanel({
   /** #963 — a failed load said "Loading..." for as long as the panel was open. */
   const detailLoad = useListLoad(detailQuery)
 
-  // #1091 — on open: the keyboard's focus comes here; a stacked panel (below
-  // 960px it sits under the table box) is scrolled into view for the pointer.
-  // A side-by-side panel is sticky and already in view, so it is left alone.
+  // #1091 — on open: the reading starts at the top of their page, wherever the last
+  // person's was left, and focus comes to the heading when the opening asked for it.
+  // Once per participant: the page is keyed on them, and both inputs are refs.
   useEffect(() => {
-    if (takeFocus) {
-      headingRef.current?.focus()
-      return
-    }
-    const panel = panelRef.current
-    if (panel && getComputedStyle(panel).position !== 'sticky') {
-      panel.scrollIntoView?.({ block: 'nearest' })
-    }
-    // Once per participant: the panel is keyed on it, and both inputs are
-    // fixed for the life of one panel.
-  }, [takeFocus, panelRef])
+    const scroller = panelRef.current?.closest('[data-participants-scroll]')
+    if (scroller) scroller.scrollTop = 0
+    if (takesFocus.current) headingRef.current?.focus()
+  }, [takesFocus, panelRef])
 
   /**
    * #1130 — a link or an unlink unmounts the control that made it (the record
@@ -1395,46 +1494,86 @@ function ParticipantDetailPanel({
     requestAnimationFrame(() => linkSelectRef.current?.focus())
   }
 
-  const rawName = detail ? (detail.display_name || detail.identifier) : (fallbackName ?? '')
+  const person: Participant | null = detail ?? listed
+  const rawName = person ? (person.display_name || person.identifier) : ''
   const isUnnamed = isUnnamedLabel(rawName)  // #396
   const currentName = isUnnamed ? UNNAMED_LABEL : rawName
+  const edit = useParticipantEditor(person ?? { identifier: '', display_name: null, role: null }, onUpdate)
 
   return (
     <div
       ref={panelRef}
-      id={DETAIL_PANEL_ID}
-      className={DETAIL_PANEL}
-      role="complementary"
+      className={PERSON_PAGE}
+      role="region"
       aria-label="Participant details"
     >
-      {/* Header — the panel's heading is h2 under the page's h1, and the focus
-          target when the keyboard opens it. */}
-      <div className="p-4 border-b border-mm-border-subtle flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      {/* Below 760px the names are not beside it: this is the way back to them. */}
+      <button type="button" onClick={onClose}
+        className="flex min-h-8 items-center gap-1.5 px-4 pt-2 text-sm text-mm-text-muted hover:text-mm-text @min-[760px]/participants:hidden">
+        <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+        All participants
+      </button>
+      {/* Header — h2 under the page's h1, and where focus lands on opening. */}
+      <div className="p-4 border-b border-mm-border-subtle flex flex-wrap items-center gap-3">
+        {person && <ParticipantAvatar participant={person} className="w-9 h-9 text-xs" />}
+        <div className={`min-w-0 flex-1 basis-40 ${edit.isEditing ? 'hidden' : ''}`}>
           <h2
             ref={headingRef}
             tabIndex={-1}
-            // A keyboard open lands here, so it shows where focus went (the
-            // house ring; `outline-none` alone left the landing invisible).
-            className={`font-medium text-sm truncate rounded-sm ${FOCUS_RING} ${isUnnamed ? 'text-mm-text-faint italic' : 'text-mm-text'}`}
-            title={currentName}
+            // Opening lands here, so it shows where focus went (the house ring;
+            // `outline-none` alone left the landing invisible).
+            className={`w-fit max-w-full font-semibold text-base rounded-sm [overflow-wrap:anywhere] ${FOCUS_RING} ${isUnnamed ? 'text-mm-text-faint italic' : 'text-mm-text'}`}
           >
             {currentName}
           </h2>
-          {detail && <p className="text-xs text-mm-text-faint">{detail.identifier}</p>}
-          {detail?.role && (
+          {person && person.identifier !== rawName && (
+            <p className="text-xs text-mm-text-faint">{person.identifier}</p>
+          )}
+          {person?.role && (
             <p className="text-xs text-mm-text-secondary mt-0.5">
-              {detail.role}
-              {detail.role_auto_filled_from && (
-                <span className="text-mm-text-faint ml-1">(from {detail.role_auto_filled_from})</span>
+              {person.role}
+              {person.role_auto_filled_from && (
+                <span className="text-mm-text-faint ml-1">(from {person.role_auto_filled_from})</span>
               )}
             </p>
           )}
         </div>
+        {person && (edit.isEditing ? (
+          <div className="flex flex-1 flex-wrap items-center gap-2">
+            <Input value={edit.name} onChange={(e) => edit.setName(e.target.value)} onKeyDown={edit.onKeyDown}
+              className="h-8 min-w-32 flex-1 text-sm" autoFocus aria-label={`Name for ${rawName}`} />
+            <Input value={edit.role} onChange={(e) => edit.setRole(e.target.value)} onKeyDown={edit.onKeyDown}
+              className="h-8 min-w-32 flex-1 text-sm" placeholder="Role" aria-label={`Role for ${rawName}`} />
+            <Button size="sm" onClick={() => void edit.submit()} aria-disabled={edit.busy || undefined}
+              aria-busy={edit.busy || undefined}>
+              {edit.busy ? 'Saving…' : 'Save'}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={edit.cancel}>Cancel</Button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1">
+            {/* The row's three acts, named for the person as they are there (#891, #1769). */}
+            <Button ref={edit.editRef} size="sm" variant="ghost" className="h-8 gap-1 px-2 text-mm-text-secondary hover:text-mm-text"
+              onClick={edit.start} aria-label={`Edit ${rawName}`} title="Edit participant">
+              <Pencil className="w-4 h-4" aria-hidden />
+              <span className={WITHDRAW_LABEL}>Edit</span>
+            </Button>
+            <Button size="sm" variant="ghost" className={WITHDRAW_BUTTON} onClick={() => onWithdraw(person)}
+              aria-label={`Withdraw ${rawName} — remove their data`} title="Remove this participant's data (withdrawal request)">
+              <UserMinus className="w-4 h-4" aria-hidden />
+              <span className={WITHDRAW_LABEL}>Withdraw</span>
+            </Button>
+            <Button size="icon" variant="ghost" className="h-8 w-8 text-mm-text-faint hover:text-destructive"
+              onClick={() => onDelete(person)} aria-label={`Delete ${rawName}'s participant record but keep their data`}
+              title="Delete participant record but keep their data">
+              <Trash2 className="w-4 h-4" aria-hidden />
+            </Button>
+          </div>
+        ))}
         <button
           type="button"
           onClick={onClose}
-          className="inline-flex items-center justify-center w-6 h-6 rounded shrink-0 text-mm-text-faint hover:text-mm-text-secondary"
+          className="hidden @min-[760px]/participants:inline-flex items-center justify-center w-8 h-8 rounded shrink-0 text-mm-text-faint hover:text-mm-text-secondary"
           aria-label="Close participant details"
           title="Close"
         >
@@ -1450,104 +1589,28 @@ function ParticipantDetailPanel({
           size="panel"
         />
       ) : (
-      <>
-      {/* Speakers & Conversations */}
-      {detail.linked_speakers.length > 0 && (
-        <div className="p-4 border-b border-mm-border-subtle">
-          <h3 className="text-xs font-medium text-mm-text-muted mb-2">Speakers</h3>
-          <div className="space-y-2">
-            {detail.linked_speakers.map(s => (
-              <div key={s.speaker_id} className="flex items-center gap-2">
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      className={`w-6 h-6 rounded-full text-[10px] font-semibold flex items-center justify-center ring-1 shrink-0 cursor-pointer hover:ring-2 transition-all ${
-                        s.color ? 'ring-black/10 dark:ring-white/20' : getInitialsBadgeColors(s.is_facilitator)
-                      }`}
-                      style={s.color ? { backgroundColor: s.color, color: getContrastColor(s.color) } : undefined}
-                      // #1124 — its name was its initials ("P0").
-                      aria-label={`Change ${s.speaker_name}'s color`}
-                      title="Change color"
-                    >
-                      <span aria-hidden="true">{getSpeakerInitials(s.speaker_name)}</span>
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-3" align="start" aria-label="Speaker color">
-                    <ColorSwatchPicker
-                      value={s.color || ''}
-                      onChange={(color: string) => {
-                        speakersApi.updateColor(Number(projectId), s.speaker_id, color || null).then(() => {
-                          queryClient.invalidateQueries({ queryKey: ['participant-detail', participantId] })
-                          queryClient.invalidateQueries({ queryKey: ['participants', projectId] })
-                          queryClient.invalidateQueries({ queryKey: ['speakers', projectId] })
-                        })
-                      }}
-                    />
-                  </PopoverContent>
-                </Popover>
-                <div className="min-w-0">
-                  <p className="text-xs text-mm-text">{s.speaker_name}</p>
-                  {s.conversations.length > 0 && (
-                    <p className="text-[10px] text-mm-text-faint truncate" title={s.conversations.map(c => c.name).join(', ')}>
-                      {s.conversations.map((c, i) => (
-                        <span key={c.id}>
-                          {i > 0 && ', '}
-                          <Link
-                            to={`/projects/${projectId}/conversations/${c.id}`}
-                            className="hover:text-mm-blue-text hover:underline"
-                            title={`Open conversation "${c.name}"`}
-                          >
-                            {c.name}
-                          </Link>
-                        </span>
-                      ))}
-                    </p>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <div className={PERSON_COLUMNS}>
+      <div className="divide-y divide-mm-border-subtle">
+        <PersonCodes projectId={projectId} detail={detail} countsQuery={codeCounts}
+          compareWith={compareWith} onCompareWith={onCompareWith} />
+        <PersonQuotes projectId={projectId} participantId={participantId} />
+      </div>
+      <div className={`divide-y divide-mm-border-subtle ${PERSON_SIDE}`}>
+      <PersonMemos projectId={projectId} participantId={participantId} name={currentName} drafts={memoDrafts} />
 
-      {/* #1110 — the documents this participant is the subject of. The panel
-          listed speakers and dataset records and had no word for a document,
-          so its subject looked linked to nothing at all. Changing the subject
-          stays on the document ("Who is this document about?"). */}
-      {detail.linked_documents.length > 0 && (
-        <div className="p-4 border-b border-mm-border-subtle">
-          <h3 className="text-xs font-medium text-mm-text-muted mb-2">Documents about them</h3>
-          <ul className="space-y-1">
-            {detail.linked_documents.map(d => (
-              <li key={d.id}>
-                <Link
-                  to={`/projects/${projectId}/documents/${d.id}`}
-                  className="group/doclink inline-flex items-center gap-1 min-w-0 text-xs text-mm-text hover:text-mm-blue-text"
-                  title={`Open document "${d.name}"`}
-                >
-                  <FileText className="w-3 h-3 shrink-0 text-mm-text-muted" aria-hidden="true" />
-                  <span className="truncate group-hover/doclink:underline">{d.name}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Linked datasets */}
-      <div className="p-4 border-b border-mm-border-subtle">
+      {/* Their records */}
+      <div className="p-4">
         {/* #1130 — the landing after a link or an unlink (`tabIndex -1`, the
-            house ring, like the panel's own heading). */}
+            house ring, like the page's own heading). */}
         <h3
           ref={linkedHeadingRef}
           tabIndex={-1}
-          className={`text-xs font-medium text-mm-text-muted mb-2 rounded-sm ${FOCUS_RING}`}
+          className={`${SECTION_HEADING} mb-2 rounded-sm ${FOCUS_RING}`}
         >
-          Linked Datasets
+          Records
         </h3>
         {detail.dataset_rows.length === 0 ? (
-          <p className="text-xs text-mm-text-faint italic">No linked datasets</p>
+          <p className="text-xs text-mm-text-faint italic">No linked records</p>
         ) : (
           <div className="space-y-3">
             {detail.dataset_rows.map(dr => {
@@ -1685,7 +1748,7 @@ function ParticipantDetailPanel({
         if (demoOnly.length === 0) return null
         return (
         <div className="p-4">
-          <h3 className="text-xs font-medium text-mm-text-muted mb-1">Demographics</h3>
+          <h3 className={`${SECTION_HEADING} mb-1`}>Demographics</h3>
           <div className="space-y-0.5">
             {(() => {
               const bySubtype = new Map<string, Array<{ value: string | null; dataset: string }>>()
@@ -1724,6 +1787,8 @@ function ParticipantDetailPanel({
         )
       })()}
 
+      <AppearsIn projectId={projectId} detail={detail} />
+
       {/*
         * #702(2) — what a withdrawal would actually involve.
         *
@@ -1733,12 +1798,99 @@ function ParticipantDetailPanel({
         * no answer to "what would I have to remove?", and deleting the record
         * first DESTROYS the link that answers it.
         *
-        * It lives in the detail panel rather than as a per-row control so it
+        * It lives on their page rather than as a per-row control so it
         * costs no extra tab stop per participant (#771), and so it is reachable
         * without going anywhere near the delete button.
         */}
       <WithdrawalSection projectId={projectId} participantId={participantId} />
-      </>
+      </div>
+      </div>
+      )}
+    </div>
+  )
+}
+
+/** Where they speak, and the documents about them, each with the way there. */
+function AppearsIn({ projectId, detail }: { projectId: number; detail: ParticipantDetail }) {
+  const queryClient = useQueryClient()
+  if (detail.linked_speakers.length === 0 && detail.linked_documents.length === 0) return null
+  return (
+    <div className="p-4 space-y-2">
+      <h3 className={SECTION_HEADING}>Appears in</h3>
+      {detail.linked_speakers.map(s => (
+        <div key={s.speaker_id} className="flex items-center gap-2">
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className={`w-6 h-6 rounded-full text-[10px] font-semibold flex items-center justify-center ring-1 shrink-0 cursor-pointer hover:ring-2 transition-all ${
+                  s.color ? 'ring-black/10 dark:ring-white/20' : getInitialsBadgeColors(s.is_facilitator)
+                }`}
+                style={s.color ? { backgroundColor: s.color, color: getContrastColor(s.color) } : undefined}
+                // #1124 — its name was its initials ("P0").
+                aria-label={`Change ${s.speaker_name}'s color`}
+                title="Change color"
+              >
+                <span aria-hidden="true">{getSpeakerInitials(s.speaker_name)}</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent className="w-auto p-3" align="start" aria-label="Speaker color">
+              <ColorSwatchPicker
+                value={s.color || ''}
+                onChange={(color: string) => {
+                  speakersApi.updateColor(Number(projectId), s.speaker_id, color || null).then(() => {
+                    queryClient.invalidateQueries({ queryKey: ['participant-detail', detail.id] })
+                    queryClient.invalidateQueries({ queryKey: ['participants', projectId] })
+                    queryClient.invalidateQueries({ queryKey: ['speakers', projectId] })
+                  })
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+          <div className="min-w-0 text-xs">
+            <p className="text-mm-text">{s.speaker_name}</p>
+            {s.conversations.length > 0 && (
+              <p className="text-mm-text-muted [overflow-wrap:anywhere]">
+                {s.conversations.map((c, i) => (
+                  <span key={c.id}>
+                    {i > 0 && ', '}
+                    <Link
+                      to={`/projects/${projectId}/conversations/${c.id}`}
+                      className={PASSAGE_LINK}
+                      title={`Open conversation "${c.name}"`}
+                    >
+                      {c.name}
+                    </Link>
+                  </span>
+                ))}
+              </p>
+            )}
+          </div>
+        </div>
+      ))}
+
+      {/* #1110 — the documents this participant is the subject of. The page
+          listed speakers and dataset records and had no word for a document,
+          so its subject looked linked to nothing at all. Changing the subject
+          stays on the document ("Who is this document about?"). */}
+      {detail.linked_documents.length > 0 && (
+        <div className="text-xs">
+          <h4 className="font-medium text-mm-text-muted mb-1">Documents about them</h4>
+          <ul className="space-y-1">
+            {detail.linked_documents.map(d => (
+              <li key={d.id} className="flex items-baseline gap-1">
+                <FileText className="w-3 h-3 shrink-0 self-center text-mm-text-muted" aria-hidden="true" />
+                <Link
+                  to={`/projects/${projectId}/documents/${d.id}`}
+                  className={`${PASSAGE_LINK} [overflow-wrap:anywhere]`}
+                  title={`Open document "${d.name}"`}
+                >
+                  {d.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   )
@@ -1756,6 +1908,7 @@ function WithdrawalSection({
   })
   const load = useListLoad(query)
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const [open, setOpen] = useState(false)
   const report = query.data
   // #1667 (D342) — a report that could not be read is SAID, never a section that vanishes: a
   // damaged canvas copy refuses it (409, the copy named) for every participant, and the
@@ -1765,29 +1918,38 @@ function WithdrawalSection({
   if (report === undefined && load.status !== 'failed' && !load.retrying) return null
 
   return (
-    <div className="p-4 border-t border-mm-border-subtle">
+    <div className="p-4">
       {/* The SAME element in both branches, so a successful Retry lands here (#955 b). */}
       <h3 ref={headingRef} tabIndex={-1}
-        className={`text-xs font-medium text-mm-text-secondary mb-1 rounded-sm ${FOCUS_RING}`}>
-        If this person withdraws
+        className={`${SECTION_HEADING} mb-1 rounded-sm ${FOCUS_RING}`}>
+        {report === undefined ? 'If this person withdraws' : (
+          // Row 63 — folded to its one-line answer; both confirms read the report afresh.
+          <button type="button" aria-expanded={open} onClick={() => setOpen(v => !v)}
+            className={`inline-flex min-h-6 items-center gap-1 rounded-sm text-left ${FOCUS_RING}`}>
+            <ChevronRight aria-hidden="true"
+              className={`w-3.5 h-3.5 shrink-0 text-mm-text-muted transition-transform ${open ? 'rotate-90' : ''}`} />
+            If this person withdraws
+          </button>
+        )}
       </h3>
       {report === undefined ? (
         <LoadFailedNotice title={WITHDRAWAL_SECTION_FAILED_TITLE} load={load} size="panel"
           landingRef={headingRef} />
       ) : (
-        <WithdrawalSectionBody report={report} />
+        <>
+          <p className="text-xs text-mm-text-muted leading-snug">{withdrawalHeadline(report)}</p>
+          {open && <WithdrawalSectionBody report={report} />}
+        </>
       )}
     </div>
   )
 }
 
 function WithdrawalSectionBody({ report }: { report: WithdrawalReport }) {
-  const locations = withdrawalLocations(report)
+  const locations = [...withdrawalLocations(report), memosRemovedNote(report)]
+    .filter((line): line is string => line !== null)
   return (
     <>
-      <p className="text-xs text-mm-text-faint leading-snug">
-        {withdrawalHeadline(report)}
-      </p>
       {locations.length > 0 && (
         <ul className="mt-2 space-y-0.5">
           {locations.map(line => (

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload, contains_eager
-from sqlalchemy import func, nulls_last
+from sqlalchemy import delete, exists, func, nulls_last
 
 from sqlalchemy.exc import IntegrityError
 from ..database import get_db
@@ -42,8 +42,9 @@ from ..services.coding_layers import (
 )
 from ..services.consensus import consensus_enabled
 from ..services.consensus_staleness import mark_consensus_stale
-from ..services.participant_scores import mark_participant_scores_stale
-from ..services import magnitude
+from ..services.code_uses import code_uses, in_use_sentence
+from ..services.participant_scores import mark_participant_scores_stale, relabel_code_columns
+from ..services import coding_marks, magnitude
 from ..services import code_sets as code_set_rules
 from .helpers import _get_project_or_404
 
@@ -306,7 +307,8 @@ async def update_code(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Update a code (never delete, use is_active=False to deactivate)."""
+    """Update a code. One in use is retired with is_active=False; `delete_code` takes only an
+    unused one."""
     _get_project_or_404(db, project_id, user.id)
     code = db.query(Code).options(
         joinedload(Code.category),
@@ -354,8 +356,17 @@ async def update_code(
         else:
             code.category_order = None
 
+    # D408 — a "fully coded" mark covers a synonym group only when it lists every ACTIVE member
+    # (`coding_marks.codes_needed`), so this moves who a code variable is filled in for.
+    if "is_active" in update_data and update_data["is_active"] != code.is_active:
+        mark_participant_scores_stale(db, project_id)
+
+    old_name = code.name
     for field, value in update_data.items():
         setattr(code, field, value)
+    # #924 — this is the only door that renames a code, and the only moment its old name is known.
+    if code.name != old_name:
+        relabel_code_columns(db, code, old_name)
 
     log_action(
         db,
@@ -370,6 +381,59 @@ async def update_code(
     db.refresh(code)
 
     return code_to_response(code, db)
+
+
+@router.delete("/{code_id}")
+def delete_code(  # def, not async: `code_uses` reads every chart and canvas of the project
+    project_id: int,
+    code_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete a code nobody has used (#2061). 409 names what uses it; that one is deactivated.
+
+    A copy of the project that still has the code brings it up when it is merged: the merge
+    asks what to do with a code that is not in this codebook.
+    """
+    _get_project_or_404(db, project_id, user.id)
+    code = db.query(Code).filter(
+        Code.id == code_id, Code.project_id == project_id
+    ).first()
+    if not code:
+        raise HTTPException(status_code=404, detail="Code not found")
+    if code.is_universal:
+        raise HTTPException(status_code=400, detail="Universal codes cannot be deleted.")
+
+    uses = code_uses(db, code)
+    if uses:
+        raise HTTPException(status_code=409, detail=in_use_sentence(code, uses))
+
+    log_action(
+        db,
+        action="deleted",
+        entity_type="code",
+        entity_id=code_id,
+        user_id=user.id,
+        project_id=project_id,
+        details={"name": code.name, "numeric_id": code.numeric_id},
+    )
+    db.flush()
+    # The coding is asked once more, in the statement that deletes: the foreign key takes a
+    # code's coding with it, so a coding saved since the question above would go too.
+    deleted = db.execute(
+        delete(Code)
+        .where(Code.id == code_id)
+        .where(~exists().where(CodeApplication.code_id == code_id))
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if not deleted:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Someone has just used this code, so it was not deleted.",
+        )
+    db.commit()
+    return {"status": "ok", "deleted_id": code_id}
 
 
 @router.put("/{code_id}/magnitude-scale", response_model=CodeResponse)
@@ -693,6 +757,10 @@ async def merge_codes(
     contradictions = code_set_rules.contradictions_held(
         db, target, segment_pairs=moved_segments, value_pairs=moved_values,
     )
+
+    # #1629 — the target means both codes now, so a coder's "fully coded" mark keeps it
+    # only if it listed both.
+    coding_marks.apply_code_merge(db, project_id, source_code_id, target_code_id)
 
     # Deactivate or delete source
     if delete_source:

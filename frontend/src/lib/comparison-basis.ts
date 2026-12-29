@@ -24,11 +24,14 @@ export const CORRECTION_HOLM = 'holm'
 export const CORRECTION_BH = 'bh'
 export const CORRECTION_NONE = 'none'
 export const CORRECTION_DISCRETE_HOLM = 'discrete_holm'
+/** Only for a correlation matrix saved with it (`lib/list-correction.ts`). */
+export const CORRECTION_BONFERRONI = 'bonferroni'
 export type ComparisonCorrection =
   | typeof CORRECTION_HOLM
   | typeof CORRECTION_BH
   | typeof CORRECTION_NONE
   | typeof CORRECTION_DISCRETE_HOLM
+  | typeof CORRECTION_BONFERRONI
 
 export const TEST_FISHER_EXACT = 'fisher_exact'
 export const TEST_FREEMAN_HALTON = 'freeman_halton'
@@ -49,7 +52,7 @@ const UNIT_NOUN = {
 /** What a count means, said once under the table and the bar. */
 const UNIT_SENTENCE = {
   [COMPARISON_UNIT_PARTICIPANT]:
-    'Each participant counts once: a participant used a code when at least one of their passages in the material compared carries it. The share is of the participants in the group who have material here.',
+    'Each participant counts once: a code is applied to a participant when at least one of their passages in the material compared carries it. The share is of the participants in the group who have material here.',
   [COMPARISON_UNIT_PASSAGE]:
     'Counts passages. Passages from one participant are not independent, so no test is shown.',
 } satisfies Record<ComparisonUnit, string>
@@ -60,6 +63,7 @@ const CORRECTION_NAME = {
   [CORRECTION_BH]: 'Benjamini–Hochberg',
   [CORRECTION_NONE]: 'no correction',
   [CORRECTION_DISCRETE_HOLM]: 'discrete Holm',
+  [CORRECTION_BONFERRONI]: 'Bonferroni',
 } satisfies Record<ComparisonCorrection, string>
 
 /** The correction as the method note says it — the name, and for discrete Holm what it does. */
@@ -68,6 +72,7 @@ const CORRECTION_WORDS = {
   [CORRECTION_BH]: 'Benjamini–Hochberg',
   [CORRECTION_NONE]: 'no correction',
   [CORRECTION_DISCRETE_HOLM]: 'discrete Holm, which leaves out codes these group sizes cannot test',
+  [CORRECTION_BONFERRONI]: 'Bonferroni',
 } satisfies Record<ComparisonCorrection, string>
 
 const TEST_WORDS = {
@@ -80,16 +85,9 @@ const OMITTED_WORDS = {
   passage_unit: 'Passages are counted for description only, so no test is run.',
   insufficient_groups: 'Fewer than two groups have participants with material here, so no test is run.',
   universal_code: 'Not tested: a universal code marks the transcript, not a finding.',
-  no_variance: 'Not tested: nobody, or everybody, in the groups compared used it.',
+  no_variance: 'Not tested: it was applied to nobody, or to everybody, in the groups compared.',
 } satisfies Record<ComparisonTestOmitted, string>
 
-/**
- * D13 (the 1.5.9 review): the literature's main point is restraint — numbers from a
- * qualitative study describe the people studied, and a small study's silence is not
- * a finding. Said whenever a test ran.
- */
-export const COMPARISON_RESTRAINT_SENTENCE =
-  'These tests are exploratory and describe the participants studied; a code without a star is not evidence that the groups do not differ.'
 
 /** "3 participants" / "1 passage"; an unknown unit is named verbatim. */
 export function unitCount(unit: string | undefined, n: number): string {
@@ -106,6 +104,30 @@ export function correctionName(correction: string): string {
 export function describeOmittedTest(reason: string | null | undefined): string | null {
   if (!reason) return null
   return (OMITTED_WORDS as Record<string, string>)[reason] ?? `No test: ${reason}.`
+}
+
+/**
+ * #1607 (D411) — the tail of the sentence naming the codes a comparison leaves out, because
+ * a code compared with itself is 100% against 0%. Mirrors `services/comparison_basis.py`
+ * (the CSV's), held equal by `tests/test_comparison_family_1607.py`.
+ */
+export const GROUPING_CODE_LEFT_OUT = 'is left out because its coding forms these groups.'
+export const GROUPING_CODES_LEFT_OUT = 'are left out because their coding forms these groups.'
+
+/** Which codes this comparison leaves out, or null. Its own line above the rows, not part of
+ *  the method note: a reader looking for that code is looking there (driven 2026-12-16). */
+export function groupingCodesNote(data: DemographicComparisonResponse): string | null {
+  const quoted = (data.basis?.grouping_codes ?? []).map(n => `“${n}”`)
+  if (quoted.length === 0) return null
+  if (quoted.length === 1) return `${quoted[0]} ${GROUPING_CODE_LEFT_OUT}`
+  return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]} ${GROUPING_CODES_LEFT_OUT}`
+}
+
+/** What stands in for a comparison with no rows: the reason, when leaving the grouping's own
+ *  code out is what emptied it (it was the only code ticked, or the only one there is). */
+export function emptyComparisonMessage(data: DemographicComparisonResponse): string {
+  const leftOut = groupingCodesNote(data)
+  return leftOut ? `${leftOut} There is no other code in this comparison.` : 'No comparison data available.'
 }
 
 /**
@@ -134,11 +156,16 @@ export function comparisonMethodNote(data: DemographicComparisonResponse): strin
     )
   }
   const corr = (CORRECTION_WORDS as Record<string, string>)[basis.correction] ?? basis.correction
-  if (basis.family_size > 0) {
+  // #1607 (D414): the correction covers every code that could be tested; ticking some only
+  // chooses the rows, so a narrower table says both numbers. No row with a test, nothing to say.
+  if (basis.family_shown > 0) {
+    const allShown = basis.family_shown >= basis.family_size
     parts.push(
       basis.correction === CORRECTION_NONE
-        ? `p is not corrected for the ${basis.family_size} codes tested.`
-        : `p is adjusted across the ${basis.family_size} code${basis.family_size === 1 ? '' : 's'} tested (${corr}); the stars read the adjusted p.`,
+        ? `p is not corrected for the ${basis.family_size} codes tested${allShown ? '' : `, ${basis.family_shown} shown`}.`
+        : allShown
+          ? `p is adjusted across the ${basis.family_size} code${basis.family_size === 1 ? '' : 's'} tested (${corr}); the stars read the adjusted p.`
+          : `p is adjusted across the ${basis.family_size} codes tested, ${basis.family_shown} shown (${corr}); the stars read the adjusted p.`,
     )
     // #1323 rider: said whenever SOME code cannot reach significance at these sizes —
     // at 6 v 6 with plain Holm over 40 codes, that is every code.
@@ -147,10 +174,9 @@ export function comparisonMethodNote(data: DemographicComparisonResponse): strin
       parts.push(
         basis.family_reachable === 0
           ? 'With these group sizes no code can reach p < .05 after the adjustment, whatever the data.'
-          : `${unreachable} of the ${basis.family_size} codes cannot reach p < .05 after the adjustment with these group sizes; they are marked.`,
+          : `${unreachable} of the ${basis.family_size} codes cannot reach p < .05 after the adjustment with these group sizes; ${allShown ? 'they' : 'any shown here'} are marked.`,
       )
     }
-    parts.push(COMPARISON_RESTRAINT_SENTENCE)
   }
   return parts.join(' ')
 }

@@ -23,6 +23,13 @@ interface UsePlaybackOptions<S extends TimelineUnit> {
   selectedSegments: number[]
   onSelectionChange: (ids: number[]) => void
   /**
+   * #2221 — where PLAYBACK's own selections go: the follow writes of both clock drivers, and Play's
+   * first unit when nothing is selected. A coding page tells them from the researcher's, so that an
+   * open rating scale outlives them (`hooks/useScaleClosesOnChoice`). A scrub is the researcher's
+   * act and goes to `onSelectionChange`. Default: `onSelectionChange`.
+   */
+  onFollow?: (ids: number[]) => void
+  /**
    * Media element ref (<audio> today, <video> once the pane ships) — when
    * present and the source has playable media, drives real playback.
    */
@@ -118,6 +125,7 @@ export function usePlayback<S extends TimelineUnit>({
   segments,
   selectedSegments,
   onSelectionChange,
+  onFollow = onSelectionChange,
   mediaRef,
   source,
   followPlayhead = true,
@@ -144,8 +152,8 @@ export function usePlayback<S extends TimelineUnit>({
   // refs keeps the subscription stable for the life of the media INSTANCE.
   const selectedSegmentsRef = useRef(selectedSegments)
   selectedSegmentsRef.current = selectedSegments
-  const onSelectionChangeRef = useRef(onSelectionChange)
-  onSelectionChangeRef.current = onSelectionChange
+  const onFollowRef = useRef(onFollow)
+  onFollowRef.current = onFollow
   const isPlayingRef = useRef(isPlaying)
   isPlayingRef.current = isPlaying
   const sourceRef = useRef(source)
@@ -172,13 +180,13 @@ export function usePlayback<S extends TimelineUnit>({
     if (finder) {
       const ids = finder(segs, time)
       if (!sameIds(ids, selectedSegmentsRef.current)) {
-        onSelectionChangeRef.current(ids)
+        onFollowRef.current(ids)
       }
       return
     }
     const targetSegment = findPlayingSegment(segs, time)
     if (targetSegment && targetSegment.id !== selectedSegmentsRef.current[0]) {
-      onSelectionChangeRef.current([targetSegment.id])
+      onFollowRef.current([targetSegment.id])
     }
   }, [selectable])
 
@@ -409,7 +417,7 @@ export function usePlayback<S extends TimelineUnit>({
     }
     // This effect OWNS the playing element (its cleanup pauses it), so its
     // deps are the media-instance identity ONLY. selectedSegments /
-    // onSelectionChange / isPlaying / offset / segmentsWithTime / the
+    // onFollow / isPlaying / offset / segmentsWithTime / the
     // conversation payload are all read via refs — listing any of them would
     // re-run this effect on refetch churn and pause playback (#557: every
     // code apply refetches segments; the offset popover refetches the
@@ -485,7 +493,7 @@ export function usePlayback<S extends TimelineUnit>({
         playbackIntervalRef.current = null
       }
     }
-    // selectedSegments / onSelectionChange read via refs — see media effect.
+    // selectedSegments / onFollow read via refs — see media effect.
     // followSelection is a stable [] useCallback — listing it adds no churn.
   }, [isPlaying, playbackSpeed, segmentsWithTime, segments, hasPlayableMedia, isTranscriptOnly, followSelection])
 
@@ -585,7 +593,7 @@ export function usePlayback<S extends TimelineUnit>({
         // to it is the same playback→selection coupling D14 makes opt-in.
         const first = selectable(segmentsWithTime)[0]
         if (followPlayhead && selectedSegments.length === 0 && first) {
-          onSelectionChange([first.id])
+          onFollow([first.id])
           const startTime = (first.start_time ?? 0) + offset
           seekMedia(media, startTime)
         }
@@ -607,7 +615,7 @@ export function usePlayback<S extends TimelineUnit>({
           && first
           && currentPlaybackTimeRef.current === null
         ) {
-          onSelectionChange([first.id])
+          onFollow([first.id])
           const startTime = first.start_time ?? 0
           currentPlaybackTimeRef.current = startTime
           setCurrentPlaybackTime(startTime)
@@ -615,7 +623,7 @@ export function usePlayback<S extends TimelineUnit>({
       }
       setIsPlaying(true)
     }
-  }, [isPlaying, selectedSegments, segmentsWithTime, onSelectionChange, mediaRef, hasPlayableMedia, isMediaReady, offset, reportPlaybackError, seekMedia, followPlayhead, selectable])
+  }, [isPlaying, selectedSegments, segmentsWithTime, onFollow, mediaRef, hasPlayableMedia, isMediaReady, offset, reportPlaybackError, seekMedia, followPlayhead, selectable])
 
   const cyclePlaybackSpeed = useCallback(() => {
     setPlaybackSpeed(current => {

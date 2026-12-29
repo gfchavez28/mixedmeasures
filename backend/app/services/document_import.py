@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 from ..models.document import SegmentationMode
+from .uploaded_text import TextFile, read_uploaded_text, windows_text_note
 
 #: #1372's one answer for a Word file that cannot be opened, whatever the reason.
 DOCX_UNREADABLE_MESSAGE = (
@@ -1002,25 +1003,18 @@ def extract_text_from_pdf(file_bytes: bytes) -> ExtractedDocument:
 
 def extract_text_from_txt(file_bytes: bytes) -> ExtractedDocument:
     """Extract paragraphs from a plain text file."""
-    try:
-        # "utf-8-sig", not "utf-8": Windows Notepad's "UTF-8 with BOM" is a
-        # routine way for a researcher to save a transcript, and a plain utf-8
-        # decode leaves U+FEFF at the head of the text. str.strip() does NOT
-        # remove it (U+FEFF is not whitespace), so it would survive into the
-        # FIRST paragraph as an invisible leading character — shifting char
-        # offsets and riding into coding, search and every export. Same root
-        # cause as the .qdc import defect in project_portability. #760.
-        text = file_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = file_bytes.decode("latin-1")
+    # The mark Notepad puts at the head of a UTF-8 file is taken off there (#760): left in, it
+    # is an invisible first letter that shifts every char offset and rides into every export.
+    read = read_uploaded_text(file_bytes, TextFile.TEXT)
+    note = windows_text_note(read, TextFile.TEXT)
 
     paragraphs: list[ExtractedParagraph] = []
-    for chunk in re.split(r'\n\s*\n', text):
+    for chunk in re.split(r'\n\s*\n', read.text):
         chunk = chunk.strip()
         if chunk:
             paragraphs.append(ExtractedParagraph(text=chunk))
 
-    return ExtractedDocument(paragraphs=paragraphs)
+    return ExtractedDocument(paragraphs=paragraphs, extraction_warnings=[note] if note else [])
 
 
 def extract_document(file_bytes: bytes, source_format: str) -> ExtractedDocument:

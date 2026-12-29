@@ -17,6 +17,7 @@
  * deep link — the "N implementations of one job" shape the Phase 4 synthesis
  * names. New surfaces MUST call these helpers, never rebuild the path.
  */
+import { keptRecordView } from '@/lib/record-view'
 
 /**
  * The Data view — records as rows. The dataset's default view.
@@ -27,14 +28,19 @@
  * column into view and selects the cell. That pair is what a universal-search
  * text hit carries (#834) — without it a hit could only reach the column, and
  * the record it actually found was discarded.
+ *
+ * `keep` is the address the link is drawn on, for a link BETWEEN the two views of one dataset: the
+ * records' sort and search go along (#1627, D444). A link to one record takes none (D442: it opens
+ * the dataset in its own order).
  */
 export function dataViewPath(
   projectId: number | string,
   datasetId: number | string,
-  focus?: { rowId?: number | string | null; columnId?: number | string | null },
+  focus?: { rowId?: number | string | null; columnId?: number | string | null } | null,
+  keep: string | URLSearchParams = '',
 ): string {
   const base = `/projects/${projectId}/datasets/${datasetId}`
-  const params = new URLSearchParams()
+  const params = new URLSearchParams(keptRecordView(keep))
   // `!= null` on purpose, twice: id 0 is a legal id and the falsy-zero check is
   // a shape this codebase has been bitten by repeatedly.
   if (focus?.rowId != null) params.set('row', String(focus.rowId))
@@ -46,15 +52,21 @@ export function dataViewPath(
 /**
  * The Variables view. Pass `columnId` to open it focused on one variable —
  * that is what every deep link into this surface wants, and the page reads it
- * from `?column=`.
+ * from `?column=`. `keep` as in `dataViewPath`: the Variables view shows no records, and hands the
+ * sort, the search and the filters back to the Data tab.
  */
 export function variableViewPath(
   projectId: number | string,
   datasetId: number | string,
   columnId?: number | string | null,
+  keep: string | URLSearchParams = '',
 ): string {
   const base = `/projects/${projectId}/datasets/${datasetId}/variables`
-  return columnId == null ? base : `${base}?column=${columnId}`
+  const params = new URLSearchParams(columnId == null ? '' : { column: String(columnId) })
+  // `append`: a filter has one parameter for each answer ticked, and `set` would keep the last alone.
+  new URLSearchParams(keptRecordView(keep)).forEach((value, key) => params.append(key, value))
+  const qs = params.toString()
+  return qs ? `${base}?${qs}` : base
 }
 
 /**

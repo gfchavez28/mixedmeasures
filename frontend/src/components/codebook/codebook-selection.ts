@@ -16,6 +16,28 @@ export function parseCatNodeId(nodeId: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/** The tree node a side-panel selection (`"code:42"`, `"cat:7"`) names. */
+export function selectionNodeId(selection: string | null): string | null {
+  return selection && /^(code|cat):\d+$/.test(selection) ? selection.replace(':', '-') : null
+}
+
+/**
+ * The set after a Ctrl/Cmd+click on `nodeId` (#1524). Whatever a plain click selected before it
+ * is the first member, as in a file manager. It was left out: two codes looked selected, the
+ * bar said "1 code", and *Merge* was not offered.
+ */
+export function toggledSelection(
+  several: ReadonlySet<string>,
+  selection: string | null,
+  nodeId: string,
+): Set<string> {
+  const next = new Set(several)
+  const first = selectionNodeId(selection)
+  if (next.size === 0 && first) next.add(first)
+  if (!next.delete(nodeId)) next.add(nodeId)
+  return next
+}
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 export interface SelectionAnalysis {

@@ -47,6 +47,7 @@ from app.models.user import User
 from app.services.project_portability import (
     CODER_INSTALL_FIELDS,
     CODER_PORTABLE_FIELDS,
+    NAMED_BY_KEY,
     export_project,
     import_project,
 )
@@ -184,7 +185,8 @@ class TestWhatStillTravels:
     def test_the_export_writes_only_the_portable_fields(self, db, tmp_path):
         _, f = _colleagues_file(db, tmp_path, carry_recency=False)
         (coder,) = archive_payload(f)["coders"]
-        assert set(coder) == set(CODER_PORTABLE_FIELDS) | {"_original_id"}
+        # `named_by` (#2017 / #2037) is no column: why the person is in the file.
+        assert set(coder) == set(CODER_PORTABLE_FIELDS) | {"_original_id", NAMED_BY_KEY}
         assert "last_active_at" not in coder and "is_admin" not in coder
 
 

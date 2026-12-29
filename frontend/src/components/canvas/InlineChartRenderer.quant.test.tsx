@@ -85,13 +85,13 @@ function comparisonResponse() {
         { group: '45 and over', n: 98, mean: 1.88, sd: 0.6, median: 2, ci_lower: 1.8, ci_upper: 2.0 },
       ],
       test: {
-        test_type: 'one_way_anova', statistic: 690.88, df: 1, p: 0.0001,
+        test_type: 'one_way_anova', statistic: 690.88, df: 1, p: 0.0001, p_adjusted: 0.0001,
         effect_size: 0.06, effect_size_type: 'eta_squared', omega_squared: 0.06,
       },
       test_omitted_reason: null,
     }],
-    bonferroni_warning: false,
-    bonferroni_threshold: null,
+    correction: 'holm',
+    family_size: 1,
     unavailable_reason: null,
   }
 }
@@ -203,6 +203,14 @@ describe('#817 — a comparison embed draws the comparison', () => {
     } as never)
     renderEmbed(comparisonConfig())
     expect(await screen.findByText(/None of these records/)).toBeInTheDocument()
+    cleanup()
+    // Row 62 (3b) — grouped by a person's answer, who was left out is the reason.
+    const left_out = { records: 12, of: 12, not_linked: 12, no_value: 0, variables: ['Trust (code)'], by_code: true }
+    vi.mocked(comparisonsApi.groupComparison).mockResolvedValue({
+      ...comparisonResponse(), rows: [], unavailable_reason: 'no_group_values', left_out,
+    } as never)
+    renderEmbed(comparisonConfig())
+    expect(await screen.findByText(/12 are not linked to a participant\.$/)).toBeInTheDocument()
   })
 })
 

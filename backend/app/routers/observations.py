@@ -42,7 +42,10 @@ from ..schemas.observation import (
 )
 from ..schemas.segment import SegmentNoteInfo
 from ..services import media_storage
-from ..services.audit import log_action
+from ..services.audit import log_action, without_words
+from ..services.canvas_quote_sources import (  # #2128, #2133
+    follow_rename, follow_words, quoted_as, words_on,
+)
 from ..services.coding_counts import (
     coded_segment_count as coded_segment_count_fn,
     coded_segment_counts,
@@ -51,6 +54,7 @@ from ..services.coding_counts import (
 from ..services.coding_layers import CONSENSUS_ORIGIN, layer_scope_filter, non_consensus_filter
 from ..services.consensus import consensus_enabled
 from ..services.consensus_staleness import mark_consensus_stale
+from ..services.note_passage import NotePassages
 from ..services.observation_segmentation import (
     MAX_CLIPS,
     coverage_extent,
@@ -315,10 +319,20 @@ async def update_observation(
     db: Session = Depends(get_db),
 ):
     observation = _get_observation_or_404(db, project_id, observation_id, user.id)
-    if data.name is not None:
-        observation.name = data.name
-    if data.description is not None:
-        observation.description = data.description
+    changed = {field: value for field, value in data.model_dump(exclude_none=True).items()
+               if value != getattr(observation, field)}
+    was = quoted_as(observation)
+    for field, value in changed.items():
+        setattr(observation, field, value)
+    follow_rename(db, project_id, observation, was)
+    if changed:
+        # #2105 — the new title, as a conversation's entry says it, and THAT the description changed:
+        # a description is prose, and prose is never logged (#2094).
+        log_action(
+            db, action="observation_update", entity_type="observation",
+            entity_id=observation.id, user_id=user.id, project_id=project_id,
+            details=without_words(changed, ("description",)),
+        )
     db.commit()
     db.refresh(observation)
     return observation_to_response(observation, db)
@@ -333,10 +347,10 @@ async def delete_observation(
 ):
     observation = _get_observation_or_404(db, project_id, observation_id, user.id)
     # Media dir removed AFTER the DB delete commits (mirrors delete_conversation). A
-    # leftover dir on rmtree failure is NOT harmless: SQLite hands this id to the next
-    # observation, which finds the folder. An import no longer adopts it (#1225 judges an
-    # imported recording by its staged file) and an upload replaces it; #1247 is the same
-    # residue at the document upload.
+    # leftover dir on rmtree failure is NOT harmless: it keeps a recording no screen shows, and
+    # until `c3a7e1f9b5d8` (#1639) the next observation took this id and found the folder. An
+    # import no longer adopts it (#1225 judges an imported recording by its staged file) and an
+    # upload replaces it; #1247 is the same residue at the document upload.
     media_dir = media_storage.media_owner_dir(
         project_id, media_storage.OBSERVATION, observation_id
     )
@@ -507,9 +521,11 @@ async def _resolve_segmentation(
         content = await read_upload_with_limit(cue_file)
         try:
             # Regex-heavy parse of untrusted input — off the event loop.
-            cues = await run_in_threadpool(parse_cue_bytes, content)
+            read = await run_in_threadpool(parse_cue_bytes, content)
         except SubtitleImportError as e:
             raise HTTPException(400, str(e)) from e
+        cues = read.cues
+        warnings += read.warnings
         if looks_like_a_transcript(cues, DEFAULT_SPEAKER):
             warnings.append(
                 "This looks like a transcript — the cues name speakers. To code what was "
@@ -953,7 +969,9 @@ async def update_clip(
         db.flush()
         resequence_observation_clips(db, observation.id)
     if data.text is not None:
+        said = words_on(db, project_id, segment)  # #2133
         segment.text = data.text
+        follow_words(db, project_id, segment, said)
 
     log_action(
         db, action="clip_update", entity_type="segment", entity_id=segment.id,
@@ -1021,8 +1039,8 @@ async def delete_clip(
 # services/segment_operations.py; here each endpoint contributes ownership
 # (_get_observation_or_404 BY NAME, the AST sweep's contract) + the D22 frozen
 # 409. unmerge REUSES the parent-generic unmerge_segment; unsplit is the
-# time-specific unsplit_clip (both half ids explicit — never the text op's
-# contiguity heuristic).
+# time-specific unsplit_clip (both half ids explicit; a text split's parts are
+# found by `services/split_parts.py`).
 
 
 @router.post(
@@ -1112,19 +1130,17 @@ async def unsplit_observation_clip(
 # clip note SURVIVE the clip's deletion as an observation-level note.
 
 
-def _observation_note_dict(note: Note) -> dict:
+def _observation_note_dict(note: Note, passages: NotePassages) -> dict:
     """Mirror the document-note response shape (documents.py::list_document_notes)."""
     seg = note.segment
     return {
         "id": note.id,
         "observation_id": note.observation_id,
         "segment_id": note.segment_id,
+        "shown_segment_id": passages.shown(note),  # #2242: where a jump goes
         "content": note.content,
         "segment_sequence_order": seg.sequence_order if seg else None,
-        "segment_text_snippet": (
-            (seg.text[:100] + "...") if seg and len(seg.text) > 100
-            else (seg.text if seg else None)
-        ),
+        "segment_text_snippet": passages.words(note, limit=100),
         "created_at": utc_wire(note.created_at),
         "updated_at": utc_wire(note.updated_at),
     }
@@ -1181,7 +1197,7 @@ async def create_observation_note(
     )
     db.commit()
     db.refresh(note)
-    return _observation_note_dict(note)
+    return _observation_note_dict(note, NotePassages(db, [note]))
 
 
 @router.get("/{observation_id}/notes")
@@ -1204,4 +1220,5 @@ async def list_observation_notes(
         .order_by(Note.id)
         .all()
     )
-    return [_observation_note_dict(n) for n in notes]
+    passages = NotePassages(db, notes)
+    return [_observation_note_dict(n, passages) for n in notes]

@@ -154,9 +154,9 @@ export default function DocumentsListPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, name }: { id: number; name: string }) =>
       documentsApi.update(projectId, id, { name }),
-    onSuccess: (_result, variables) => {
+    onSuccess: () => {
+      forgetCachedProjectPages(queryClient)  // #2199: a title is on many pages, and can be a name
       queryClient.invalidateQueries({ queryKey: ['documents', projectId] })
-      queryClient.invalidateQueries({ queryKey: ['document', projectId, variables.id] })
       queryClient.invalidateQueries({ queryKey: ['project-summary', projectId] })
     },
   })
@@ -398,6 +398,7 @@ function DocumentCard({
           <div className="flex items-start justify-between gap-2 mb-2">
             <div className="min-w-0 flex-1">
               <InlineEditableText
+                editOn="request"
                 value={doc.name}
                 onSave={(val) => { onUpdate(val); onEditEnd() }}
                 onEditEnd={onEditEnd}

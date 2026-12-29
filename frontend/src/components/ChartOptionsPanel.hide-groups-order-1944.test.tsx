@@ -14,13 +14,20 @@ import '@testing-library/jest-dom/vitest'
 
 import ChartOptionsPanel from './ChartOptionsPanel'
 import { DEFAULT_FORMATTING } from '@/lib/chart-data'
-import type { AnalysisDemographicItem } from '@/lib/api'
+import type { AnalysisColumnItem, AnalysisColumnsResponse } from '@/lib/api'
 
 afterEach(cleanup)
 
-const demo = (id: number, name: string): AnalysisDemographicItem => ({
-  id, column_name: name, column_text: name, dataset_id: 1, dataset_name: 'Survey', subtype: null,
+const variable = (id: number, name: string, over: Partial<AnalysisColumnItem> = {}): AnalysisColumnItem => ({
+  id, dataset_id: 1, dataset_name: 'Survey', column_code: null, column_name: name, column_text: name,
+  column_type: 'nominal', scale_labels: null, equivalence_group_id: null, domain_ids: [], ...over,
 })
+/** One survey's grouping variables, as the payload lists them. */
+const survey = (...columns: AnalysisColumnItem[]): AnalysisColumnsResponse => ({
+  datasets: [{ id: 1, name: 'Survey', columns }], demographics: [], domains: [], people_dataset_id: null,
+})
+/** Two variables of it are charted, neither of them one that groups. */
+const CHARTED = { datasetIds: new Set([1]), columnIds: new Set([101, 102]), domainIds: new Set<number>() }
 
 type Props = React.ComponentProps<typeof ChartOptionsPanel>
 
@@ -43,10 +50,10 @@ function renderPanel(over: Partial<Props>) {
     onHiddenGroupValuesChange: vi.fn(),
     groupOrganization: 'variable-first',
     onGroupOrganizationChange: vi.fn(),
-    demographics: [demo(7, 'Grade'), demo(8, 'Region')],
+    analysisColumns: survey(variable(7, 'Grade'), variable(8, 'Region')),
     responseLabels: ['Yes', 'No'],
     canGroupBy: true,
-    relevantDatasetIds: new Set([1]),
+    charted: CHARTED,
     chartTitle: '',
     chartSubtitle: '',
     chartFootnote: '',

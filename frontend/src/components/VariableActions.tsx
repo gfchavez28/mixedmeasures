@@ -232,6 +232,13 @@ export const MANAGED_NO_MISSING_VALUES =
   'An empty cell already means “no usable rating”, so it takes no missing values of its own.'
 
 /**
+ * #2019 (b) — the same sentence for a CODE variable, whose empty cell means something else
+ * (`_CODE_REFUSALS[ACTION_MISSING_VALUES]`), held equal by the same test.
+ */
+export const MANAGED_CODE_NO_MISSING_VALUES =
+  'An empty cell already means that the person’s material is not fully coded, or that they have none, so it takes no missing values of its own.'
+
+/**
  * #1894 — the participant table's ID column, in the server's terms (its refusals for
  * this column, `participant_dataset._IDENTIFIER_REFUSALS`, say the same two facts):
  * what the column holds, and where an ID is changed.
@@ -276,7 +283,16 @@ const RULES_UNAVAILABLE = {
       + 'To recode it, derive a new variable from it — the next refresh would overwrite what a '
       + 'rule wrote into this one.',
   }),
-  // #1894: the participant table's ID column. The arm above said its values were
+  // #2019 (b): *Applied / Not applied* and *Fully coded* are answers, not scores. What works
+  // is a computed variable: a recode rule is refused here, and deriving needs one.
+  managed_code: () => ({
+    lead: 'Value labels, missing-value rules and recodes apply to variables you collected or entered.',
+    detail:
+      'Its answers are worked out from coding and from what is marked as fully coded. '
+      + MANAGED_CODE_NO_MISSING_VALUES
+      + ' To group or word them another way, add a computed variable that uses this one.',
+  }),
+  // #1894: the participant table's ID column. The `managed` arm said its values were
   // "scores recomputed from your coding" — of a column of participant IDs.
   managed_identifier: () => ({
     lead: 'Value labels, missing-value rules and recodes apply to variables you collected or entered.',
